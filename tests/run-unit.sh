@@ -36,9 +36,9 @@ done
 # Each suite: name and sources (all of them run in every variant)
 declare -A SUITES=(
     [test_bcache]="tests/unit/test_bcache.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
-    [test_space]="tests/unit/test_space.c src/core/vol.c src/core/space.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
+    [test_space]="tests/unit/test_space.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
 )
-SUITES[test_fs]="tests/unit/test_fs.c src/fs/inode.c src/fs/dir.c src/fs/file.c src/fs/fs.c src/core/vol.c src/core/space.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
+SUITES[test_fs]="tests/unit/test_fs.c src/fs/inode.c src/fs/dir.c src/fs/file.c src/fs/fs.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
 SUITE_ORDER=(test_bcache test_space test_fs)
 stage() { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; }
 BASE="-std=c11 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Iinclude -pthread"
@@ -83,7 +83,7 @@ done
 # formatter stage needs this udf-inspect too
 if stage crosscheck || stage mkfs; then
 echo "-- [crosscheck] build udf-inspect" | tee -a "$LOG"
-gcc $BASE ${FLAGS[asan]} tools/udf-inspect.c src/core/vol.c src/core/space.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c \
+gcc $BASE ${FLAGS[asan]} tools/udf-inspect.c src/core/vol.c src/core/space.c src/core/zones.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c \
     -o build/udf-inspect >"$OUT/build-inspect.txt" 2>&1
 b=$?
 tee -a "$LOG" <"$OUT/build-inspect.txt"

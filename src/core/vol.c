@@ -983,9 +983,11 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
             udf_bc_set_append(vol->bc, true);
         }
     }
+    vol->sysdir_loc = vol->nas_loc = (udf_lbaddr_t){ 0, 0xFFFF };
     if (!err) err = read_fsd(vol, buf);
     if (!err) err = load_bitmaps(vol, buf);
     free(buf);
+    if (!err) err = udf_vol_load_zones(vol);
 
     if (!err && vol->rw) {
         udf_part_t *pp = &vol->parts[vol->pmaps[vol->phys_pref].part];
@@ -1069,6 +1071,7 @@ int udf_vol_close(udf_vol_t *vol)
     free(vol->iuvd);
     free(vol->lvid);
     free(vol->fsd);
+    free(vol->sysdir_data);
     free(vol);
     return err;
 }

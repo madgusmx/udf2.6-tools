@@ -90,15 +90,12 @@ Replaced: `io/sector_io.c`, the allocator in `udf201_write.c` (it ignored the sp
 - On a VAT volume nothing is freed: everything is appended at the NWA and the VAT remaps virtual blocks.
 - The allocator accepts a list of **excluded ranges** (hook for damaged zones, below).
 
-## Damaged zones (deferred, kept in scope)
+## Damaged zones (F6)
 
-Scratched discs and unreliable drives lock up if pushed: after 10–15 retries a disc is often lost for good. To be built on top of the new engine:
-
-- `dev.c` caps its own retries (e.g. 2) and, where the drive allows it, lowers the drive's internal retry counts with mode page 01h (*Read/Write Error Recovery*) via MODE SELECT.
-- A write failure marks a zone around the sector (±5 MiB by default, configurable) in the persistent `.udf.error` file; the allocator excludes it.
-- On rewritable media, the failed run is relocated outside the zone within the same commit, and metadata points to the new location.
-- On VAT media, the failure ends writing at that point; writing resumes past the zone if the medium allows it.
-- Failed reads return EIO immediately, with no retry loops.
+See [DAMAGED_ZONES.md](DAMAGED_ZONES.md): skip units discarded whole and
+recorded in the UDF Non-Allocatable Space Stream, verify after write with
+FUA reads, rescue with one read per block, next-fit allocation to spread
+wear, `fsck.udf26`.
 
 ## Phases
 
@@ -110,7 +107,7 @@ Scratched discs and unreliable drives lock up if pushed: after 10–15 retries a
 | F3 | FUSE operations on the in-RAM model | multi-GB rsync, unmount, remount, `diff -r`, cross-check with the kernel driver |
 | F4 | rewritable optical: profiles, alignment, SYNCHRONIZE CACHE | real DVD-RW (RO) and BD-RE; sustained throughput |
 | F5 | append-only: VAT read/write; DVD±R, BD-R | successive checkpoints readable on Linux and Windows |
-| F6 | damaged zones (deferred) | fault injection with `dm-flakey` / images with errors |
+| F6 | damaged zones ([DAMAGED_ZONES.md](DAMAGED_ZONES.md)) | fault injection in the device layer; a disc scratched on purpose |
 | F7 | kernel module, distributed with DKMS from our own apt repository: the volume layer, allocator and write engine in kernel C (on the page cache); packet writing for optical media derived from the last `pktcdvd` (Linux 6.4, GPL-2.0, copyrights kept) with BD-RE and no spare area; `udf26fs` remains the reference implementation and test oracle | the same batteries as F3–F6 against the module, on a matrix of kernels in VMs (Debian 12/13, backports, mainline), with real drives passed through; signed for Secure Boot (MOK) |
 
 Module names: `udf26` (file system) and `pktwrite` (packet writing), with their own device

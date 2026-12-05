@@ -244,10 +244,28 @@ static int append_alloc(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t 
     udf_pmap_t *pm = &vol->pmaps[vol->virt_pref];
     if (sp == UDF_SPACE_DATA) {
         uint64_t limit = udf_vol_append_limit(vol);
+        const udf_part_t *pp = &vol->parts[vol->pmaps[vol->phys_pref].part];
+        /* step over damaged zones: the next block after them */
+        while (vol->dev.nzones && vol->nwa < limit && udf_dev_in_zone(&vol->dev, (uint64_t)pp->start + vol->nwa, 1)) {
+            uint64_t s = (uint64_t)pp->start + vol->nwa;
+            for (unsigned z = 0; z < vol->dev.nzones; z++)
+                if (vol->dev.zones[z].start <= s && s < vol->dev.zones[z].start + vol->dev.zones[z].len) {
+                    vol->nwa = (uint32_t)(vol->dev.zones[z].start + vol->dev.zones[z].len - pp->start);
+                    break;
+                }
+        }
         if (vol->nwa >= limit)
             return -ENOSPC;
         *lbn = vol->nwa;
-        *got = (uint32_t)(limit - vol->nwa < want ? limit - vol->nwa : want);
+        uint64_t stop = limit;
+        for (unsigned z = 0; z < vol->dev.nzones; z++) {      /* ... and stop before the next one */
+            uint64_t zs = vol->dev.zones[z].start;
+            if (zs >= (uint64_t)pp->start + vol->nwa && zs - pp->start < stop) {
+                stop = zs - pp->start;
+                break;                              /* zones are sorted */
+            }
+        }
+        *got = (uint32_t)(stop - vol->nwa < want ? stop - vol->nwa : want);
         vol->nwa += *got;
         vol->changed = true;
         return 0;
@@ -494,6 +512,48 @@ static int write_meta_fes(udf_vol_t *vol)
     return err;
 }
 
+/* Is block lbn of space sp in a damaged zone? */
+static bool lbn_damaged(udf_vol_t *vol, udf_space_t sp, uint32_t lbn)
+{
+    if (!vol->dev.nzones)
+        return false;
+    uint64_t block;
+    uint32_t contig;
+    if (udf_vol_map(vol, udf_vol_space_pref(vol, sp), lbn, &block, &contig))
+        return false;
+    return udf_dev_in_zone(&vol->dev, block, 1);
+}
+
+int udf_vol_add_damaged(udf_vol_t *vol, uint64_t start, uint64_t len)
+{
+    int err = udf_dev_add_zone(&vol->dev, start, len);
+    if (err || vol->append)
+        return err;                 /* write-once: the append allocator skips zones */
+    vol->zones_dirty = true;
+    /* free blocks in the zone become allocated, in both spaces */
+    for (int s = 0; s < 2; s++) {
+        udf_space_t sp = s ? UDF_SPACE_META : UDF_SPACE_DATA;
+        udf_bitmap_t *bm = space_bm(vol, sp);
+        if (!bm->bits || (s && !vol->meta_bm.bits))
+            continue;
+        if (sp == UDF_SPACE_DATA) {
+            const udf_part_t *p = &vol->parts[vol->pmaps[vol->phys_pref].part];
+            uint64_t a = start > p->start ? start - p->start : 0, e = start + len - p->start;
+            if (start + len <= p->start)
+                continue;
+            for (uint64_t l = a; l < e && l < bm->nbits; l++)
+                if (bit_get(bm->bits, (uint32_t)l))
+                    take(vol, bm, (uint32_t)l, 1);
+        } else {
+            for (uint32_t l = 0; l < bm->nbits; l++)
+                if (bit_get(bm->bits, l) && lbn_damaged(vol, sp, l))
+                    take(vol, bm, l, 1);
+        }
+    }
+    changed(vol);
+    return 0;
+}
+
 int udf_vol_free(udf_vol_t *vol, udf_space_t sp, uint32_t lbn, uint32_t count)
 {
     udf_bitmap_t *bm = space_bm(vol, sp);
@@ -525,11 +585,15 @@ int udf_vol_free(udf_vol_t *vol, udf_space_t sp, uint32_t lbn, uint32_t count)
         vol->pending = np;
         vol->cap_pending = cap;
     }
+    uint32_t freed = 0;
     for (uint32_t i = 0; i < count; i++) {
+        if (lbn_damaged(vol, sp, lbn + i))
+            continue;               /* a damaged block stays allocated for good */
         bit_set(bm->bits, lbn + i);
         mark_dirty(vol, bm, lbn + i);
+        freed++;
     }
-    bm->nfree += count;
+    bm->nfree += freed;
     vol->pending[vol->npending++] = (struct udf_pending_free){
         udf_bc_current_epoch(vol->bc), (uint8_t)sp, lbn, count };
     changed(vol);
@@ -546,7 +610,8 @@ void udf_vol_committed_cb(void *arg, uint64_t epoch)
         if (p->epoch <= epoch) {
             udf_bitmap_t *bm = space_bm(vol, (udf_space_t)p->sp);
             for (uint32_t b = 0; b < p->count; b++)
-                bit_set(bm->avail, p->lbn + b);
+                if (bit_get(bm->bits, p->lbn + b))     /* not a damaged block kept allocated */
+                    bit_set(bm->avail, p->lbn + b);
         } else {
             vol->pending[k++] = *p;
         }
@@ -811,6 +876,7 @@ void udf_vol_snapshot_cb(udf_bcache_t *bc, void *arg)
         }
         freeze_appended(vol);
     } else if (vol->rw) {
+        udf_vol_write_zones(vol);
         write_meta_fes(vol);
         write_bitmap(vol, &vol->phys_bm);
         write_bitmap(vol, &vol->meta_bm);
