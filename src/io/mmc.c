@@ -127,7 +127,8 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
     /* write-once media append to their last (open) track; others use track 1 */
     bool wo = in->profile == MMC_PROF_DVD_R || in->profile == MMC_PROF_DVD_R_DL ||
               in->profile == MMC_PROF_DVD_PLUS_R || in->profile == MMC_PROF_DVD_PLUS_R_DL ||
-              in->profile == MMC_PROF_BD_R_SRM;
+              in->profile == MMC_PROF_BD_R_SRM || in->profile == MMC_PROF_CD_R ||
+              in->profile == MMC_PROF_CD_RW;
     if (!wo || in->track == 0)
         in->track = 1;
 
@@ -202,14 +203,29 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
         in->why_not = "DVD-RW is in sequential mode (quick-format it to restricted overwrite)";
         break;
     case MMC_PROF_CD_RW:
-        if (in->fixed_packet && in->packet_size) {
+        if (in->fixed_packet && in->packet_size && in->disc_status == 2) {
+            /* formatted in fixed packets (FORMAT UNIT 10h): written in place */
             in->write_unit = in->packet_size;
             in->align_base = in->track_start;
             in->writable = true;
-        } else {
-            in->write_unit = 32;
-            in->why_not = "CD-RW is not formatted with fixed packets";
+            break;
         }
+        /* blank or appendable: written once, like a CD-R */
+        __attribute__((fallthrough));
+    case MMC_PROF_CD_R:
+        in->write_once = true;
+        in->write_unit = in->cd_packet = 32;
+        in->align_base = in->track_start;
+        if (in->disc_status == 2)
+            in->why_not = in->profile == MMC_PROF_CD_RW
+                ? "the CD-RW is closed (blank it: udf-drive --blank, or format it in packets: --format)"
+                : "the disc is finalized (closed): nothing more can be written";
+        else if (!in->nwa_valid || in->last_session_state == 2)
+            in->why_not = "the disc has no open track to append to";
+        else if (in->packet && !in->fixed_packet && in->next_writable > in->track_start)
+            in->why_not = "the open track is written in variable packets (not by this driver)";
+        else
+            in->writable = true;
         break;
     case MMC_PROF_DVD_R:
     case MMC_PROF_DVD_R_DL:
@@ -278,7 +294,7 @@ int udf_mmc_quick_grow(int fd, uint8_t sense[3])
     return err ? err : udf_mmc_wait_ready(fd, 3600, sense);
 }
 
-int udf_mmc_set_incremental(int fd, uint8_t sense[3])
+int udf_mmc_set_incremental(int fd, uint32_t packet, uint8_t sense[3])
 {
     uint8_t m[8 + 64];
     uint8_t sns[10] = { 0x5A, 0x08, 0x05, 0, 0, 0, 0, 0, sizeof(m), 0 };    /* MODE SENSE(10), DBD */
@@ -297,10 +313,13 @@ int udf_mmc_set_incremental(int fd, uint8_t sense[3])
         return -EIO;
     p[0] &= 0x7F;                               /* PS is reserved in MODE SELECT */
     p[2] = (uint8_t)((p[2] & 0x80) | 0x40);     /* BUFE on, no test write, LS_V off, incremental */
-    p[3] = (uint8_t)(0xC0 | 5);                 /* multi-session, variable packets, track mode 5 */
+    /* multi-session, fixed or variable packets, track mode 5 (data, incremental) */
+    p[3] = (uint8_t)(0xC0 | (packet ? 0x20 : 0) | 5);
     p[4] = 8;                                   /* data block type: Mode 1, 2048 bytes */
     p[5] = 0;                                   /* link size */
-    memset(p + 10, 0, 4);                       /* packet size */
+    p[8] = 0;                                   /* session format: CD-ROM */
+    p[10] = (uint8_t)(packet >> 24); p[11] = (uint8_t)(packet >> 16);
+    p[12] = (uint8_t)(packet >> 8);  p[13] = (uint8_t)packet;     /* packet size */
     /* parameter list: an empty header, then the page */
     uint8_t out[8 + 64];
     memset(out, 0, 8);
@@ -308,6 +327,36 @@ int udf_mmc_set_incremental(int fd, uint8_t sense[3])
     unsigned olen = 8 + plen;
     uint8_t sel[10] = { 0x55, 0x10, 0, 0, 0, 0, 0, (uint8_t)(olen >> 8), (uint8_t)olen, 0 };   /* PF */
     return udf_mmc_cmd(fd, sel, sizeof(sel), 2, out, olen, MMC_TIMEOUT, sense);
+}
+
+int udf_mmc_blank(int fd, uint8_t sense[3])
+{
+    uint8_t cdb[12] = { 0xA1, 0x10 | 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };  /* Immed, minimal */
+    int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 0, NULL, 0, MMC_TIMEOUT, sense);
+    return err ? err : udf_mmc_wait_ready(fd, 3600, sense);
+}
+
+int udf_mmc_format_packets(int fd, uint32_t packet, uint8_t sense[3])
+{
+    /* the number of blocks the drive offers for format 10h */
+    uint8_t f[252];
+    uint8_t rf[10] = { 0x23, 0, 0, 0, 0, 0, 0, sizeof(f) >> 8, sizeof(f) & 0xFF, 0 };
+    memset(f, 0, sizeof(f));
+    int err = udf_mmc_cmd(fd, rf, sizeof(rf), 1, f, sizeof(f), MMC_TIMEOUT, sense);
+    if (err)
+        return err;
+    uint32_t blocks = 0;
+    for (unsigned i = 12; i + 8 <= 4u + f[3] && i + 8 <= sizeof(f); i += 8)
+        if (f[i + 4] >> 2 == 0x10)
+            blocks = be32(f + i);
+    if (!blocks)
+        return -EOPNOTSUPP;
+    uint8_t par[12] = { 0, 0x02, 0, 8,                        /* Immed */
+                        (uint8_t)(blocks >> 24), (uint8_t)(blocks >> 16), (uint8_t)(blocks >> 8), (uint8_t)blocks,
+                        0x10 << 2, (uint8_t)(packet >> 16), (uint8_t)(packet >> 8), (uint8_t)packet };
+    uint8_t cdb[6] = { 0x04, 0x11, 0, 0, 0, 0 };
+    err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 2, par, sizeof(par), MMC_TIMEOUT, sense);
+    return err ? err : udf_mmc_wait_ready(fd, 7200, sense);
 }
 
 int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3])

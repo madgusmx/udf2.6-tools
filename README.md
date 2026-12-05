@@ -52,7 +52,8 @@ writes in whole packets/clusters, reads ahead 256 KiB, and learns how much
 each drive takes per command. `udf-drive /dev/srN` shows what the driver
 sees in a drive.
 
-Write-once volumes (VAT: BD-R, DVD-R, DVD+R; tested on real discs):
+Write-once volumes (VAT: BD-R, DVD-R, DVD+R, CD-R, a blank CD-RW; tested on
+real discs):
 
 - volumes with a Virtual Allocation Table are read and written: every
   change is appended after what is already recorded, and each commit ends
@@ -64,7 +65,13 @@ Write-once volumes (VAT: BD-R, DVD-R, DVD+R; tested on real discs):
   (or `udf-drive --close`) closes the session at unmount, and the Linux
   kernel then reads it. The disc stays appendable: the next read-write
   mount starts a new session (on BD-R it costs nothing; on DVD-R each
-  closed session costs a border, about 56 MB the first time, 12 MB after)
+  closed session costs a border, about 56 MB the first time, 12 MB after;
+  on CD about 26 MB the first time)
+- CDs are written in fixed packets of 32 blocks (64 KiB), as packet-writing
+  software always did: the drive hides the 7 link blocks of each packet, so
+  a CD holds about 575 MB this way. `udf-drive --blank` erases a CD-RW;
+  `udf-drive --format` formats it in fixed packets (a full format, about
+  20 minutes) so that it is written in place instead
 
 Write speed: optical discs are written at the slowest speed the drive
 offers for the disc, never above 4x; `-o speed=N` (`mkudf26 --speed N`)
@@ -85,11 +92,12 @@ Panasonic UJ260 (USB).
 | BD-R     | UJ260  | drive's    | pass   | VAT, two sessions, close; no cost per session |
 | DVD-RW   | ASUS   | drive's    | pass   | quick format; grows as written; `-o close` / reopen |
 | DVD-R    | ASUS   | drive's    | pass   | VAT, two sessions; border ≈56 MB, then ≈12 MB |
-| DVD+RW   | ASUS   | 6x         | pass (`udf26fs`); kernel check pending | disc offered only 6x/8x |
+| DVD+RW   | ASUS   | 6x         | pass   | disc offered only 6x/8x |
 | DVD+R    | UJ260  | 2.4x       | pass   | VAT, two sessions, close |
 | DVD-RAM  | ASUS   | 2x         | pass   | also reads a volume written by another system |
-| CD-R     | —      | —          | not yet | needs packet writing |
-| CD-RW    | —      | —          | not yet | needs packet writing |
+| CD-RW, written once | UJ260 | 4x | pass | blank, VAT in fixed packets, three sessions, close |
+| CD-R     | —      | —          | not yet | same code as a CD-RW written once |
+| CD-RW, formatted | — | —        | not yet | fixed packets, in place |
 
 "Drive's": tested before the speed limit existed.
 

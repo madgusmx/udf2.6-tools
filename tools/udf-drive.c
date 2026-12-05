@@ -5,6 +5,8 @@
  *   udf-drive /dev/sr0
  *   udf-drive --close /dev/sr0
  *   udf-drive --reopen /dev/sr0
+ *   udf-drive --blank /dev/sr0       (CD-RW: erase, seconds)
+ *   udf-drive --format /dev/sr0      (CD-RW: format in fixed packets, ~20 min)
  *
  * A DVD-RW quick-formatted to restricted overwrite is written in order, and
  * while it is open the drive reports no readable capacity: only udf26fs
@@ -14,16 +16,23 @@
  * again (quick grow, seconds); udf26fs does it by itself when it mounts a
  * closed disc read-write. Nothing written is lost either way.
  *
+ * A CD-RW is written either like a CD-R (blank it, then mkudf26 makes a
+ * write-once volume: every change is appended) or, formatted in fixed
+ * packets with --format (a full format; the drive offers no quick one),
+ * in place like a DVD-RW. --blank and --format ERASE the disc.
+ *
  * Part of the UDF FUSE driver. License: GPL-3.0.
  */
 
 #include <errno.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "udf_dev.h"
 #include "udf_mmc.h"
 
 static double mono(void)
@@ -102,16 +111,68 @@ static int close_or_reopen(const char *path, bool do_close)
     return 0;
 }
 
+/* CD-RW: blank (minimal) or format in fixed packets of 32 blocks */
+static int blank_or_format(const char *path, bool format)
+{
+    int fd = open(path, O_RDWR | O_NONBLOCK);
+    if (fd < 0) {
+        fprintf(stderr, "udf-drive: %s: %s\n", path, strerror(errno));
+        return 1;
+    }
+    udf_mmc_info_t m;
+    int err = udf_mmc_probe(fd, &m);
+    if (err || m.profile != MMC_PROF_CD_RW) {
+        fprintf(stderr, "udf-drive: %s: not a CD-RW\n", path);
+        close(fd);
+        return 1;
+    }
+    if (udf_dev_write_speed_x && udf_dev_limit_write_speed(fd, &m, udf_dev_write_speed_x)) {
+        close(fd);
+        return 1;                               /* the message says which speed to accept */
+    }
+    uint8_t sk[3] = { 0 };
+    double t0 = mono();
+    printf("%s: %s...\n", path, format ? "formatting in fixed packets of 32 blocks (a full format)" : "blanking");
+    fflush(stdout);
+    err = format ? udf_mmc_format_packets(fd, 32, sk) : udf_mmc_blank(fd, sk);
+    close(fd);
+    if (err) {
+        fprintf(stderr, "udf-drive: %s: failed: %s (drive sense %02X/%02X/%02X)\n", path, strerror(-err), sk[0],
+                sk[1], sk[2]);
+        return 1;
+    }
+    printf("%s: %s in %.0f s\n", path, format ? "formatted" : "blank", mono() - t0);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc == 3 && (!strcmp(argv[1], "--close") || !strcmp(argv[1], "--reopen"))) {
+    if (argc >= 3 && !strcmp(argv[1], "--speed")) {
+        char *e;
+        long v = strtol(argv[2], &e, 10);
+        if (*e || v < 0 || v > 64) {
+            fprintf(stderr, "udf-drive: --speed: a number of times the base speed, 0-64\n");
+            return 2;
+        }
+        udf_dev_write_speed_x = (unsigned)v;
+        udf_dev_write_speed_auto = false;
+        argv += 2;
+        argc -= 2;
+    }
+    if (argc == 3 && (!strcmp(argv[1], "--blank") || !strcmp(argv[1], "--format"))) {
+        int r = blank_or_format(argv[2], !strcmp(argv[1], "--format"));
+        if (r)
+            return r;
+        argv[1] = argv[2];
+        printf("\n");
+    } else if (argc == 3 && (!strcmp(argv[1], "--close") || !strcmp(argv[1], "--reopen"))) {
         int r = close_or_reopen(argv[2], !strcmp(argv[1], "--close"));
         if (r)
             return r;
         argv[1] = argv[2];
         printf("\n");
     } else if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: udf-drive [--close|--reopen] DEVICE\n");
+        fprintf(stderr, "usage: udf-drive [--speed N] [--close|--reopen|--blank|--format] DEVICE\n");
         return 2;
     }
     int fd = open(argv[1], O_RDONLY | O_NONBLOCK);
