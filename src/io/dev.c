@@ -53,7 +53,7 @@ bool     udf_dev_write_speed_auto = true;
  * so pick the fastest offered speed within the limit, then check what the
  * drive selected. Refuses (-EROFS) when it cannot stay within the limit.
  */
-static int limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
+int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
 {
     unsigned base = udf_mmc_base_kbs(m->profile), limit = base * x + base / 10, sp[16], pick = 0;
     int n = udf_mmc_write_speeds(fd, sp, 16);
@@ -211,16 +211,33 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
             /* what was recorded last: in the open track, or (the track still
              * empty) the end of the previous session, as READ CAPACITY says */
             dev->last_recorded = m->next_writable > m->track_start ? m->next_writable : m->capacity;
-            if (!read_only && (m->profile == MMC_PROF_DVD_R || m->profile == MMC_PROF_DVD_R_DL)) {
+            if (!read_only && m->writable && (m->profile == MMC_PROF_DVD_R || m->profile == MMC_PROF_DVD_R_DL)) {
                 uint8_t sk[3] = { 0 };
-                int e = udf_mmc_set_incremental(fd, sk);
+                int e = udf_mmc_set_incremental(fd, 0, sk);
                 if (e)
                     fprintf(stderr, "udf: cannot select incremental recording: %s (sense %02X/%02X/%02X)\n",
                             strerror(-e), sk[0], sk[1], sk[2]);
             }
+            if (!read_only && m->writable && m->cd_packet) {
+                /* CD: fixed packets, or the addresses would not be contiguous;
+                 * without them the disc is not written */
+                uint8_t sk[3] = { 0 };
+                int e = udf_mmc_set_incremental(fd, m->cd_packet, sk);
+                if (e) {
+                    fprintf(stderr, "udf: cannot select fixed-packet recording: %s (sense %02X/%02X/%02X)\n",
+                            strerror(-e), sk[0], sk[1], sk[2]);
+                    m->writable = false;
+                    m->why_not = "the drive refused fixed-packet recording";
+                } else if (!m->fixed_packet) {
+                    /* the open track becomes fixed-packet with the first write:
+                     * each packet of 32 blocks then takes 7 link blocks */
+                    uint64_t room = (end - m->next_writable) / (m->cd_packet + 7) * m->cd_packet;
+                    udf_dev_set_write_once(dev, m->next_writable, m->next_writable + room);
+                }
+            }
         }
         if (!read_only && m->writable && udf_dev_write_speed_x) {
-            int e = limit_write_speed(fd, m, udf_dev_write_speed_x);
+            int e = udf_dev_limit_write_speed(fd, m, udf_dev_write_speed_x);
             if (e) {
                 close(fd);
                 dev->fd = -1;

@@ -79,6 +79,11 @@ typedef struct udf_dev {
 extern unsigned udf_dev_write_speed_x;
 extern bool     udf_dev_write_speed_auto;
 
+/* Apply that rule to an open drive (done by udf_dev_open for writing).
+ * Returns 0, or -EROFS (m->why_not set) when the drive offers no speed
+ * within the limit. */
+int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x);
+
 int  udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size);
 /* DVD-RW written in order: close the session so that any system reads it
  * (see udf_mmc_close_session). 0 if there is nothing to close. */

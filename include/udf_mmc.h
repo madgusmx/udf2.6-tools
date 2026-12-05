@@ -72,7 +72,8 @@ typedef struct udf_mmc_info {
     uint32_t write_unit;        /* blocks every write must cover, aligned to align_base */
     uint32_t align_base;        /* write units are counted from this LBA */
     bool     writable;          /* a medium this driver can write in place */
-    bool     write_once;        /* DVD-R, DVD+R, BD-R: recorded in order, never rewritten (VAT) */
+    bool     write_once;        /* DVD-R, DVD+R, BD-R, CD-R: recorded in order, never rewritten (VAT) */
+    uint32_t cd_packet;         /* write-once CD: written in fixed packets of this many blocks */
     bool     quick_grow;        /* DVD-RW RO: format 13h (quick grow) offered: a closed disc can reopen */
     const char *why_not;        /* reason when !writable */
 } udf_mmc_info_t;
@@ -126,8 +127,18 @@ int udf_mmc_write_speeds(int fd, unsigned *kbs, int max);
 /* The write speed the drive reports as selected, in kB/s (mode page 2Ah). */
 int udf_mmc_write_speed(int fd, unsigned *kbs);
 
-/* DVD-R/DVD-RW sequential: select incremental recording in the write
- * parameters mode page (05h) before the first write. */
-int udf_mmc_set_incremental(int fd, uint8_t sense[3]);
+/* Select incremental recording in the write parameters mode page (05h)
+ * before the first write: variable packets (DVD-R), or fixed packets of
+ * `packet` blocks (CD-R, blank CD-RW), which the drive addresses so that
+ * the link blocks between packets stay invisible ("method 2"). */
+int udf_mmc_set_incremental(int fd, uint32_t packet, uint8_t sense[3]);
+
+/* CD-RW: BLANK, minimal (erases the table of contents; seconds). */
+int udf_mmc_blank(int fd, uint8_t sense[3]);
+
+/* CD-RW: FORMAT UNIT 10h, the whole disc in fixed packets of `packet`
+ * blocks (a full format: about 20 minutes at 4x); afterwards it is written
+ * in place, anywhere. */
+int udf_mmc_format_packets(int fd, uint32_t packet, uint8_t sense[3]);
 
 #endif /* UDF_MMC_H */
