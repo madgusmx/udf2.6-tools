@@ -130,6 +130,8 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
     return 0;
 }
 
+static void faults_from_env(udf_dev_t *dev);
+
 int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size)
 {
     struct stat st;
@@ -307,6 +309,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
             return -EROFS;      /* caller reports dev->mmc.why_not */
         }
     }
+    faults_from_env(dev);
     return 0;
 }
 
@@ -333,6 +336,11 @@ void udf_dev_close(udf_dev_t *dev)
     if (dev && dev->fd >= 0) {
         close(dev->fd);
         dev->fd = -1;
+    }
+    if (dev) {
+        free(dev->zones);
+        dev->zones = NULL;
+        dev->nzones = dev->zones_cap = 0;
     }
 }
 
@@ -407,8 +415,157 @@ static int file_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t coun
     return 0;
 }
 
+uint32_t udf_dev_skip_unit(const udf_dev_t *dev)
+{
+    uint64_t bytes = 1u << 20;                          /* CD, disks, images */
+    if (dev->have_mmc && dev->mmc.profile >= 0x40)
+        bytes = 25u << 20;                              /* BD */
+    else if (dev->have_mmc && dev->mmc.profile >= 0x10)
+        bytes = 6u << 20;                               /* DVD */
+    uint32_t n = (uint32_t)(bytes / dev->block_size), wu = dev->write_unit ? dev->write_unit : 1;
+    return n < wu ? wu : n / wu * wu;
+}
+
+uint64_t udf_dev_unit_start(const udf_dev_t *dev, uint64_t lba)
+{
+    uint64_t u = udf_dev_skip_unit(dev), base = (dev->write_unit - dev->align_shift) % (dev->write_unit ? dev->write_unit : 1);
+    /* units are aligned like write units (the medium's own grid) */
+    return lba < base ? 0 : (lba - base) / u * u + base;
+}
+
+int udf_dev_add_zone(udf_dev_t *dev, uint64_t start, uint64_t len)
+{
+    if (!len)
+        return 0;
+    uint64_t end = start + len;
+    unsigned i = 0;
+    while (i < dev->nzones && dev->zones[i].start + dev->zones[i].len < start)
+        i++;
+    /* merge every zone touching [start, end) */
+    unsigned j = i;
+    while (j < dev->nzones && dev->zones[j].start <= end) {
+        if (dev->zones[j].start < start)
+            start = dev->zones[j].start;
+        if (dev->zones[j].start + dev->zones[j].len > end)
+            end = dev->zones[j].start + dev->zones[j].len;
+        j++;
+    }
+    if (j == i) {                                       /* insert at i */
+        if (dev->nzones == dev->zones_cap) {
+            unsigned cap = dev->zones_cap ? dev->zones_cap * 2 : 16;
+            struct udf_zone *z = realloc(dev->zones, cap * sizeof(*z));
+            if (!z)
+                return -ENOMEM;
+            dev->zones = z;
+            dev->zones_cap = cap;
+        }
+        memmove(dev->zones + i + 1, dev->zones + i, (dev->nzones - i) * sizeof(*dev->zones));
+        dev->nzones++;
+    } else if (j > i + 1) {                             /* i absorbs i+1 .. j-1 */
+        memmove(dev->zones + i + 1, dev->zones + j, (dev->nzones - j) * sizeof(*dev->zones));
+        dev->nzones -= j - i - 1;
+    }
+    dev->zones[i] = (struct udf_zone){ start, end - start };
+    return 0;
+}
+
+bool udf_dev_in_zone(const udf_dev_t *dev, uint64_t lba, uint64_t count)
+{
+    unsigned lo = 0, hi = dev->nzones;
+    while (lo < hi) {                                   /* first zone ending past lba */
+        unsigned mid = (lo + hi) / 2;
+        if (dev->zones[mid].start + dev->zones[mid].len <= lba)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < dev->nzones && dev->zones[lo].start < lba + count;
+}
+
+int udf_dev_add_fault(udf_dev_t *dev, uint64_t start, uint32_t len, uint32_t period, uint32_t count, uint8_t ops)
+{
+    if (dev->nfaults >= UDF_DEV_MAX_FAULTS)
+        return -ENOSPC;
+    dev->faults[dev->nfaults++] = (udf_fault_t){ start, len ? len : 1, period, count ? count : 1, ops };
+    return 0;
+}
+
+/* UDF_FAULTS="r:100+8,w:5000+4/40x50,c:9000+16" */
+static void faults_from_env(udf_dev_t *dev)
+{
+    const char *e = getenv("UDF_FAULTS");
+    if (!e || !*e)
+        return;
+    char *copy = strdup(e), *save = NULL;
+    for (char *t = copy ? strtok_r(copy, ",", &save) : NULL; t; t = strtok_r(NULL, ",", &save)) {
+        uint8_t ops = 0;
+        char *c = strchr(t, ':');
+        if (!c)
+            continue;
+        for (char *o = t; o < c; o++)
+            ops |= *o == 'r' ? UDF_FAULT_READ : *o == 'w' ? UDF_FAULT_WRITE : *o == 'c' ? UDF_FAULT_CORRUPT : 0;
+        unsigned long long start = 0;
+        unsigned len = 1, period = 0, count = 1;
+        if (sscanf(c + 1, "%llu+%u/%ux%u", &start, &len, &period, &count) >= 1 && ops)
+            udf_dev_add_fault(dev, start, len, period, count, ops);
+    }
+    free(copy);
+    if (dev->nfaults)
+        fprintf(stderr, "udf: %u injected fault(s) from UDF_FAULTS\n", dev->nfaults);
+}
+
+/* Does [lba, lba+count) touch a fault with one of `ops`? The first block hit,
+ * or UINT64_MAX. */
+static uint64_t fault_hit(const udf_dev_t *dev, uint64_t lba, uint32_t count, uint8_t ops)
+{
+    uint64_t first = UINT64_MAX;
+    for (unsigned i = 0; i < dev->nfaults; i++) {
+        const udf_fault_t *f = &dev->faults[i];
+        if (!(f->ops & ops))
+            continue;
+        for (uint32_t k = 0; k < f->count; k++) {
+            uint64_t s = f->start + (uint64_t)k * f->period, e = s + f->len;
+            if (s >= lba + count)
+                break;
+            if (e > lba && s < lba + count) {
+                uint64_t h = s > lba ? s : lba;
+                if (h < first)
+                    first = h;
+                break;
+            }
+            if (!f->period)
+                break;
+        }
+    }
+    return first;
+}
+
 static int raw_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
 {
+    if (dev->nfaults) {
+        if (fault_hit(dev, lba, count, write ? UDF_FAULT_WRITE : UDF_FAULT_READ) != UINT64_MAX) {
+            atomic_fetch_add(&dev->fault_hits, 1);
+            /* unrecovered read error 03/11/00, write error 03/0C/00 */
+            dev->last_sense[0] = 3; dev->last_sense[1] = write ? 0x0C : 0x11; dev->last_sense[2] = 0;
+            return -EIO;
+        }
+        if (write && fault_hit(dev, lba, count, UDF_FAULT_CORRUPT) != UINT64_MAX) {
+            /* the drive reports success, but blocks in the fault hold other data */
+            size_t bs = dev->block_size;
+            uint8_t *q = malloc((size_t)count * bs);
+            if (!q)
+                return -ENOMEM;
+            memcpy(q, p, (size_t)count * bs);
+            for (uint32_t i = 0; i < count; i++)
+                if (fault_hit(dev, lba + i, 1, UDF_FAULT_CORRUPT) != UINT64_MAX)
+                    for (size_t b = 0; b < bs; b += 64)
+                        q[(size_t)i * bs + b] ^= 0x5A;
+            atomic_fetch_add(&dev->fault_hits, 1);
+            int err = dev->have_mmc ? mmc_xfer_raw(dev, true, lba, count, q) : file_xfer_raw(dev, true, lba, count, q);
+            free(q);
+            return err;
+        }
+    }
     return dev->have_mmc ? mmc_xfer_raw(dev, write, lba, count, p) : file_xfer_raw(dev, write, lba, count, p);
 }
 
@@ -497,6 +654,12 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
         return -EROFS;
     if (lba + count > dev->total_blocks)
         return -ENOSPC;
+    if (dev->nzones && udf_dev_in_zone(dev, lba, count)) {
+        /* a damaged zone: never send the drive back into it */
+        atomic_fetch_add(&dev->zone_refusals, 1);
+        dev->last_sense[0] = 3; dev->last_sense[1] = write ? 0x0C : 0x11; dev->last_sense[2] = 0;
+        return -EIO;
+    }
 
     int err = 0;
     uint64_t t0 = mono_ns();

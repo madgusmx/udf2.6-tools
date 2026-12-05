@@ -1,0 +1,349 @@
+/*
+ * zones.c - Damaged zones on the medium: the UDF Non-Allocatable Space Stream.
+ *
+ * Discarded skip units (see docs/DAMAGED_ZONES.md) are recorded as the
+ * extents of the stream "*UDF Non-Allocatable Space" in the System Stream
+ * Directory of the File Set Descriptor (UDF 2.00+), and marked allocated in
+ * the space bitmap: a system stream is not part of the file tree, and other
+ * implementations never allocate there although they know nothing of this
+ * driver. The extents are long_ads into the physical partition (on 2.50+
+ * the stream's own entry lives in the metadata partition), "allocated, not
+ * recorded".
+ *
+ * Other streams of an existing system stream directory are kept.
+ *
+ * Part of the UDF FUSE driver. License: GPL-3.0.
+ */
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "udf_ondisk.h"
+#include "udf_vol.h"
+
+#define IMPL_ID         "*udf-fuse"
+#define ICBF_SYSTEM     0x0400
+#define ICBF_STREAM     0x2000
+#define FIDC_DIRECTORY  0x02
+#define FIDC_PARENT     0x08
+#define FIDC_METADATA   0x10
+#define FID_FIXED       38
+#define MAX_SYSDIR      (8u * 2048u)        /* largest system stream directory handled */
+
+static const uint8_t nas_fi[] = "\x08*UDF Non-Allocatable Space";
+#define NAS_FI_LEN      (sizeof(nas_fi) - 1)
+static const uint8_t os_suffix[2] = { 4, 5 };
+
+static void vlogz(const char *fmt, const char *what, int err)
+{
+    fprintf(stderr, fmt, what, strerror(-err));
+}
+
+/* Allocation descriptors of an (E)FE in `b`: offset, length, type. */
+static int fe_ads(const uint8_t *b, uint32_t bs, uint32_t *off, uint32_t *len, int *type)
+{
+    uint16_t id = get16(b, TAG_IDENT);
+    if (id != TID_FE && id != TID_EFE)
+        return -EIO;
+    bool efe = id == TID_EFE;
+    uint32_t ea = get32(b, efe ? EFE_EA_LEN : FE_EA_LEN), ad = get32(b, efe ? EFE_AD_LEN : FE_AD_LEN);
+    uint32_t o = (efe ? EFE_SIZE : FE_SIZE) + ea;
+    if ((uint64_t)o + ad > bs)
+        return -EIO;
+    *off = o;
+    *len = ad;
+    *type = get16(b, ICB_FLAGS) & 7;
+    return 0;
+}
+
+/* The data of a small (E)FE (a directory): embedded or in a few extents. */
+static int fe_data(udf_vol_t *vol, const uint8_t *b, udf_lbaddr_t loc, uint8_t **out, uint32_t *outlen)
+{
+    uint32_t bs = vol->bs, off, len;
+    int type;
+    if (fe_ads(b, bs, &off, &len, &type))
+        return -EIO;
+    uint64_t info = get64(b, FE_INFO_LEN);
+    if (info > MAX_SYSDIR)
+        return -EFBIG;
+    uint8_t *d = calloc(1, info ? info : 1);
+    if (!d)
+        return -ENOMEM;
+    if (type == AD_IN_ICB) {
+        if (info > len) {
+            free(d);
+            return -EIO;
+        }
+        memcpy(d, b + off, info);
+    } else if (type == AD_SHORT || type == AD_LONG) {
+        uint32_t sz = type == AD_SHORT ? 8 : 16, got = 0;
+        uint8_t *blk = malloc(bs);
+        if (!blk) {
+            free(d);
+            return -ENOMEM;
+        }
+        for (uint32_t o = 0; o + sz <= len && got < info; o += sz) {
+            uint32_t el = get32(b, off + o) & EXT_LEN_MASK, lbn = get32(b, off + o + 4);
+            uint16_t pref = type == AD_SHORT ? loc.pref : get16(b, off + o + 8);
+            for (uint32_t k = 0; k * bs < el && got < info; k++) {
+                int err = udf_vol_read(vol, pref, lbn + k, 1, blk);
+                if (err) {
+                    free(blk);
+                    free(d);
+                    return err;
+                }
+                uint32_t n = info - got < bs ? (uint32_t)(info - got) : bs;
+                memcpy(d + got, blk, n);
+                got += n;
+            }
+        }
+        free(blk);
+    } else {
+        free(d);
+        return -EIO;
+    }
+    *out = d;
+    *outlen = (uint32_t)info;
+    return 0;
+}
+
+/* Length of the FID at d[o], or 0 if it is not one. */
+static uint32_t fid_len(const uint8_t *d, uint32_t o, uint32_t n)
+{
+    if (o + FID_FIXED > n || get16(d + o, TAG_IDENT) != TID_FID)
+        return 0;
+    uint32_t l = (FID_FIXED + get16(d + o, FID_IU_LEN) + d[o + FID_NAME_LEN] + 3) & ~3u;
+    return o + l <= n ? l : 0;
+}
+
+static bool is_nas(const uint8_t *d, uint32_t o)
+{
+    uint16_t iu = get16(d + o, FID_IU_LEN);
+    return d[o + FID_NAME_LEN] == NAS_FI_LEN && !memcmp(d + o + FID_IU + iu, nas_fi, NAS_FI_LEN);
+}
+
+int udf_vol_load_zones(udf_vol_t *vol)
+{
+    if (vol->stream_root.pref == 0xFFFF)
+        return 0;
+    uint32_t bs = vol->bs;
+    uint8_t *b = malloc(bs), *d = NULL;
+    uint32_t n = 0;
+    if (!b)
+        return -ENOMEM;
+    int err = udf_vol_read(vol, vol->stream_root.pref, vol->stream_root.lbn, 1, b);
+    if (!err && !udf_tag_ok(b, bs, TID_EFE, vol->stream_root.lbn) && !udf_tag_ok(b, bs, TID_FE, vol->stream_root.lbn))
+        err = -EIO;
+    if (!err)
+        err = fe_data(vol, b, vol->stream_root, &d, &n);
+    if (err) {
+        vlogz("udf: cannot read the %s (%s); damaged zones on this volume are unknown\n",
+              "system stream directory", err);
+        free(b);
+        return 0;                       /* not fatal: the volume stays usable */
+    }
+    vol->sysdir_loc = vol->stream_root;
+    vol->sysdir_data = d;
+    vol->sysdir_len = n;
+
+    for (uint32_t o = 0, l; (l = fid_len(d, o, n)); o += l) {
+        if (!is_nas(d, o) || (d[o + FID_CHARS] & 0x04))         /* deleted */
+            continue;
+        udf_lbaddr_t loc;
+        udf_lbaddr_get(d + o + FID_ICB + 4, &loc);
+        if (udf_vol_read(vol, loc.pref, loc.lbn, 1, b) ||
+            (!udf_tag_ok(b, bs, TID_EFE, loc.lbn) && !udf_tag_ok(b, bs, TID_FE, loc.lbn))) {
+            fprintf(stderr, "udf: cannot read the non-allocatable space stream\n");
+            break;
+        }
+        vol->nas_loc = loc;
+        uint32_t off, len;
+        int type;
+        if (fe_ads(b, bs, &off, &len, &type) || (type != AD_SHORT && type != AD_LONG))
+            break;
+        uint32_t sz = type == AD_SHORT ? 8 : 16;
+        for (uint32_t a = 0; a + sz <= len; a += sz) {
+            uint32_t el = get32(b, off + a) & EXT_LEN_MASK, lbn = get32(b, off + a + 4);
+            uint16_t pref = type == AD_SHORT ? loc.pref : get16(b, off + a + 8);
+            uint64_t block;
+            uint32_t contig;
+            if (!el)
+                break;
+            if (udf_vol_map(vol, pref, lbn, &block, &contig))
+                continue;
+            udf_dev_add_zone(&vol->dev, block, (el + bs - 1) / bs);
+        }
+        break;
+    }
+    free(b);
+    if (vol->dev.nzones) {
+        uint64_t blocks = 0;
+        for (unsigned z = 0; z < vol->dev.nzones; z++)
+            blocks += vol->dev.zones[z].len;
+        fprintf(stderr, "udf: %u damaged zone(s) recorded on this volume, %llu MB set aside\n", vol->dev.nzones,
+                (unsigned long long)(blocks * bs >> 20));
+    }
+    return 0;
+}
+
+static void make_efe(udf_vol_t *vol, uint8_t *b, uint32_t loc, uint8_t ftype, uint16_t flags, uint64_t info,
+                     uint64_t blocks, const uint8_t *ads, uint32_t adlen)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    memset(b, 0, vol->bs);
+    put16(b, ICB_STRATEGY, 4);
+    put16(b, ICB_MAX_ENTRIES, 1);
+    b[ICB_FILE_TYPE] = ftype;
+    put16(b, ICB_FLAGS, flags);
+    put32(b, FE_UID, 0xFFFFFFFF);
+    put32(b, FE_GID, 0xFFFFFFFF);
+    put32(b, FE_PERMS, 0x1084);                 /* read for owner, group, others */
+    put16(b, EFE_LINKS, 1);
+    put64(b, EFE_INFO_LEN, info);
+    put64(b, EFE_OBJECT_SIZE, info);
+    put64(b, EFE_BLOCKS, blocks);
+    udf_ts_encode(b + EFE_ATIME, &now);
+    udf_ts_encode(b + EFE_MTIME, &now);
+    udf_ts_encode(b + EFE_CRTIME, &now);
+    udf_ts_encode(b + EFE_ATTRTIME, &now);
+    put32(b, EFE_CHECKPOINT, 1);
+    udf_regid_set(b + EFE_IMPL_ID, IMPL_ID, os_suffix, 2);
+    put64(b, EFE_UNIQUE_ID, 0);                 /* system streams: 0 */
+    put32(b, EFE_AD_LEN, adlen);
+    memcpy(b + EFE_SIZE, ads, adlen);
+    udf_tag_make(b, TID_EFE, get16(vol->fsd, TAG_VERSION), loc, EFE_SIZE + adlen - TAG_SIZE);
+}
+
+/* A FID at f (zeroed by the caller); returns its length. */
+static uint32_t make_fid(uint8_t *f, uint8_t chars, udf_lbaddr_t icb, uint32_t bs, const uint8_t *fi, uint8_t fil,
+                         uint16_t tagver, uint32_t loc)
+{
+    uint32_t l = (FID_FIXED + fil + 3) & ~3u;
+    put16(f, FID_VERSION, 1);
+    f[FID_CHARS] = chars;
+    f[FID_NAME_LEN] = fil;
+    put32(f, FID_ICB, bs);
+    udf_lbaddr_put(f + FID_ICB + 4, icb);
+    put16(f, FID_IU_LEN, 0);
+    if (fil)
+        memcpy(f + FID_IU, fi, fil);
+    udf_tag_make(f, TID_FID, tagver, loc, l - TAG_SIZE);
+    return l;
+}
+
+int udf_vol_write_zones(udf_vol_t *vol)
+{
+    if (!vol->rw || vol->append || !vol->zones_dirty)
+        return 0;
+    uint32_t bs = vol->bs;
+    udf_space_t msp = UDF_SPACE_META;
+    uint16_t mpref = udf_vol_space_pref(vol, msp);
+    const udf_part_t *pp = &vol->parts[vol->pmaps[vol->phys_pref].part];
+    uint16_t tagver = get16(vol->fsd, TAG_VERSION);
+    int err = 0;
+
+    /* where the stream's entry and the directory go */
+    if (vol->nas_loc.pref == 0xFFFF) {
+        uint32_t lbn;
+        if ((err = udf_vol_alloc_aligned(vol, msp, 1, 1, &lbn)))
+            return err;
+        vol->nas_loc = (udf_lbaddr_t){ lbn, mpref };
+    }
+    bool new_dir = vol->sysdir_loc.pref == 0xFFFF;
+    if (new_dir) {
+        uint32_t lbn;
+        if ((err = udf_vol_alloc_aligned(vol, msp, 1, 1, &lbn)))
+            return err;
+        vol->sysdir_loc = (udf_lbaddr_t){ lbn, mpref };
+    }
+
+    /* the stream: one long_ad per zone (split at the extent length limit) */
+    uint32_t max_ads = (bs - EFE_SIZE) / 16, nads = 0;
+    uint8_t *ads = calloc(max_ads, 16);
+    if (!ads)
+        return -ENOMEM;
+    uint64_t total = 0;
+    uint32_t ext_max = EXT_LEN_MASK / bs;                       /* blocks per extent */
+    for (unsigned z = 0; z < vol->dev.nzones; z++) {
+        uint64_t s = vol->dev.zones[z].start, e = s + vol->dev.zones[z].len;
+        if (s < pp->start)
+            s = pp->start;
+        if (e > (uint64_t)pp->start + pp->length)
+            e = (uint64_t)pp->start + pp->length;
+        while (s < e) {
+            if (nads == max_ads) {
+                fprintf(stderr, "udf: more damaged zones than one entry holds; only the first %u recorded\n", max_ads);
+                s = e;
+                z = vol->dev.nzones;
+                break;
+            }
+            uint32_t n = e - s < ext_max ? (uint32_t)(e - s) : ext_max;
+            put32(ads, nads * 16, (EXT_ALLOCATED << 30) | (n * bs));
+            put32(ads, nads * 16 + 4, (uint32_t)(s - pp->start));
+            put16(ads, nads * 16 + 8, (uint16_t)vol->phys_pref);
+            nads++;
+            total += n;
+            s += n;
+        }
+    }
+    uint8_t *b = calloc(1, bs);
+    if (!b) {
+        free(ads);
+        return -ENOMEM;
+    }
+    make_efe(vol, b, vol->nas_loc.lbn, FT_FILE, AD_LONG | ICBF_SYSTEM | ICBF_STREAM, total * bs, total, ads,
+             nads * 16);
+    free(ads);
+    err = udf_vol_write(vol, vol->nas_loc.pref, vol->nas_loc.lbn, 1, b, UDF_BC_META);
+
+    /* the directory: its parent FID, the other streams it held, ours */
+    uint8_t *d = calloc(1, bs);
+    uint32_t dl = 0;
+    if (!d) {
+        free(b);
+        return -ENOMEM;
+    }
+    if (!err) {
+        dl += make_fid(d, FIDC_DIRECTORY | FIDC_PARENT, vol->sysdir_loc, bs, NULL, 0, tagver, vol->sysdir_loc.lbn);
+        for (uint32_t o = 0, l; vol->sysdir_data && (l = fid_len(vol->sysdir_data, o, vol->sysdir_len)); o += l) {
+            const uint8_t *f = vol->sysdir_data + o;
+            if ((f[FID_CHARS] & FIDC_PARENT) || is_nas(vol->sysdir_data, o) || (f[FID_CHARS] & 0x04))
+                continue;
+            if (dl + l > bs - EFE_SIZE) {
+                err = -EFBIG;
+                break;
+            }
+            memcpy(d + dl, f, l);
+            udf_tag_make(d + dl, TID_FID, get16(f, TAG_VERSION), vol->sysdir_loc.lbn, l - TAG_SIZE);
+            dl += l;
+        }
+        if (!err && dl + FID_FIXED + NAS_FI_LEN + 3 <= bs - EFE_SIZE)
+            dl += make_fid(d + dl, FIDC_METADATA, vol->nas_loc, bs, nas_fi, NAS_FI_LEN, tagver, vol->sysdir_loc.lbn);
+        else if (!err)
+            err = -EFBIG;
+    }
+    if (!err) {
+        make_efe(vol, b, vol->sysdir_loc.lbn, FT_STREAMDIR, AD_IN_ICB | ICBF_SYSTEM, dl, 0, d, dl);
+        err = udf_vol_write(vol, vol->sysdir_loc.pref, vol->sysdir_loc.lbn, 1, b, UDF_BC_META);
+    }
+    free(d);
+    /* a new directory: the File Set Descriptor points to it */
+    if (!err && new_dir) {
+        put32(vol->fsd, FSD_STREAM_DIR_ICB, bs);
+        udf_lbaddr_put(vol->fsd + FSD_STREAM_DIR_ICB + 4, vol->sysdir_loc);
+        udf_tag_make(vol->fsd, TID_FSD, tagver, vol->fsd_loc.lbn, get16(vol->fsd, TAG_CRC_LEN));
+        err = udf_vol_write(vol, vol->fsd_loc.pref, vol->fsd_loc.lbn, 1, vol->fsd, UDF_BC_META);
+        if (!err)
+            vol->stream_root = vol->sysdir_loc;
+    }
+    free(b);
+    if (err)
+        vlogz("udf: cannot record the %s: %s (retrying at the next commit)\n", "damaged zones", err);
+    else
+        vol->zones_dirty = false;
+    return err;
+}

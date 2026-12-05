@@ -33,6 +33,18 @@ typedef enum udf_dev_kind {
 
 enum udf_dev_op { UDF_DEV_OP_READ = 0, UDF_DEV_OP_WRITE, UDF_DEV_OP_SYNC };
 
+/* Injected faults (tests): blocks [start + k*period, start + k*period + len)
+ * for k = 0 .. count-1 (count 1: one range). A radial scratch is a few
+ * blocks failing every turn: len = blocks hit per turn, period = blocks per
+ * turn, count = turns crossed. */
+enum { UDF_FAULT_READ = 1, UDF_FAULT_WRITE = 2, UDF_FAULT_CORRUPT = 4 };    /* CORRUPT: writes "succeed", data stored wrong */
+typedef struct udf_fault {
+    uint64_t start;
+    uint32_t len, period, count;
+    uint8_t  ops;
+} udf_fault_t;
+#define UDF_DEV_MAX_FAULTS 16
+
 typedef struct udf_dev {
     int             fd;
     udf_dev_kind_t  kind;
@@ -60,6 +72,15 @@ typedef struct udf_dev {
     uint64_t        sim_write_bps;  /* simulate a medium that writes this many bytes/s */
     uint64_t        fault_start;    /* writes touching [fault_start, fault_end) fail with EIO */
     uint64_t        fault_end;
+    /* Damaged zones: discarded skip units (sorted, merged). The drive is
+     * never asked for a block in them: reads and writes fail at once. */
+    struct udf_zone { uint64_t start, len; } *zones;
+    unsigned        nzones, zones_cap;
+    atomic_uint_fast64_t zone_refusals; /* I/O refused without asking the drive */
+
+    udf_fault_t     faults[UDF_DEV_MAX_FAULTS];
+    unsigned        nfaults;
+    atomic_uint_fast64_t fault_hits;    /* commands that touched an injected fault */
     void          (*trace)(void *arg, int op, uint64_t lba, uint32_t count, const void *buf);
     void           *trace_arg;
 
@@ -112,6 +133,25 @@ int  udf_dev_sync(udf_dev_t *dev);
  * image file of a write-once disc holds only what is written).
  */
 void udf_dev_set_write_once(udf_dev_t *dev, uint64_t written, uint64_t total_blocks);
+
+/* Tests: add an injected fault (see udf_fault_t). Returns 0, or -ENOSPC
+ * when the table is full. udf_dev_open also reads them from the
+ * environment: UDF_FAULTS="r:START+LEN,w:START+LEN/PERIODxCOUNT,rw:...,c:..."
+ * (r read, w write, rw both, c corrupt writes). */
+int udf_dev_add_fault(udf_dev_t *dev, uint64_t start, uint32_t len, uint32_t period, uint32_t count, uint8_t ops);
+
+/* Size of a skip unit in blocks: the area discarded around a failure, of
+ * about the same physical size on every medium (CD 1 MiB, DVD 6 MiB, BD
+ * 25 MiB; 1 MiB elsewhere), a multiple of the write unit. */
+uint32_t udf_dev_skip_unit(const udf_dev_t *dev);
+
+/* The skip unit holding `lba`: its first block. */
+uint64_t udf_dev_unit_start(const udf_dev_t *dev, uint64_t lba);
+
+/* Damaged zones: add [start, start+len) (merged with its neighbours), and
+ * whether [lba, lba+count) touches one. */
+int  udf_dev_add_zone(udf_dev_t *dev, uint64_t start, uint64_t len);
+bool udf_dev_in_zone(const udf_dev_t *dev, uint64_t lba, uint64_t count);
 
 /* One line of I/O statistics (counts, blocks, time) into buf. */
 void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len);

@@ -828,6 +828,96 @@ static void test_dev_layer(void)
 /* Write-once media (and images of them): written blocks are never written
  * again, gaps are filled with zeros, unwritten blocks read as zeros, and the
  * image may grow up to the medium's size. */
+/* Injected faults: ranges, a radial-scratch pattern, silently corrupt
+ * writes; and the hit counter that tells how often the drive was touched. */
+static void test_dev_faults(void)
+{
+    const char *path = image_path("faults");
+    make_image(path, 2000);
+    udf_dev_t d;
+    uint8_t b[BS], c[BS];
+
+    CHECK_OK(udf_dev_open(&d, path, false, BS));
+    d.max_retries = 0;
+    CHECK_OK(udf_dev_add_fault(&d, 100, 8, 0, 1, UDF_FAULT_READ));
+    CHECK_OK(udf_dev_add_fault(&d, 500, 2, 50, 10, UDF_FAULT_READ | UDF_FAULT_WRITE));   /* 500,550,..,950 */
+    CHECK_OK(udf_dev_add_fault(&d, 1500, 4, 0, 1, UDF_FAULT_CORRUPT));
+
+    uint8_t big[16 * BS];
+    CHECK_OK(udf_dev_read(&d, 90, 10, big));                /* up to the fault */
+    CHECK(udf_dev_read(&d, 95, 8, big) == -EIO, "read across a read fault succeeded");
+    CHECK(d.last_sense[0] == 3 && d.last_sense[1] == 0x11, "sense %02X/%02X, want 03/11", d.last_sense[0], d.last_sense[1]);
+    fill_block(b, 104, 1);
+    CHECK_OK(udf_dev_write(&d, 104, 1, b));                 /* read-only fault: writes work */
+    CHECK_OK(udf_dev_read(&d, 108, 1, b));                  /* just past it */
+
+    /* the scratch: every 50 blocks from 500, 2 blocks, 10 turns */
+    CHECK(udf_dev_read(&d, 551, 1, b) == -EIO, "scratch turn 2 readable");
+    CHECK_OK(udf_dev_read(&d, 552, 1, b));
+    CHECK(udf_dev_read(&d, 940, 16, big) == -EIO, "scratch turn 10 readable");
+    CHECK_OK(udf_dev_read(&d, 952, 16, big));               /* past the last turn */
+    CHECK_OK(udf_dev_read(&d, 1000, 16, big));
+    fill_block(b, 600, 1);
+    CHECK(udf_dev_write(&d, 600, 1, b) == -EIO, "write into the scratch succeeded");
+    CHECK(d.last_sense[1] == 0x0C, "write fault sense ASC %02X, want 0C", d.last_sense[1]);
+
+    /* corrupt writes: success reported, other data stored */
+    fill_block(b, 1501, 3);
+    CHECK_OK(udf_dev_write(&d, 1501, 1, b));
+    CHECK_OK(udf_dev_read(&d, 1501, 1, c));
+    CHECK(memcmp(b, c, BS) != 0, "a corrupting fault stored the right data");
+    fill_block(b, 1504, 3);
+    CHECK_OK(udf_dev_write(&d, 1504, 1, b));
+    CHECK_OK(udf_dev_read(&d, 1504, 1, c));
+    CHECK(!memcmp(b, c, BS), "data next to a corrupting fault damaged");
+
+    unsigned long hits = (unsigned long)atomic_load(&d.fault_hits);
+    CHECK(hits == 5, "fault hits %lu, want 5", hits);
+    udf_dev_close(&d);
+
+    /* the same from the environment */
+    setenv("UDF_FAULTS", "r:100+8,rw:500+2/50x10,c:1500+4", 1);
+    CHECK_OK(udf_dev_open(&d, path, false, BS));
+    unsetenv("UDF_FAULTS");
+    CHECK(d.nfaults == 3, "%u faults from UDF_FAULTS, want 3", d.nfaults);
+    CHECK(d.faults[1].start == 500 && d.faults[1].len == 2 && d.faults[1].period == 50 && d.faults[1].count == 10 &&
+          d.faults[1].ops == (UDF_FAULT_READ | UDF_FAULT_WRITE), "scratch parsed wrong");
+    CHECK(d.faults[2].ops == UDF_FAULT_CORRUPT, "corrupt fault parsed wrong");
+    udf_dev_close(&d);
+}
+
+/* Damaged zones: merged, looked up, refused without touching the drive. */
+static void test_dev_zones(void)
+{
+    const char *path = image_path("zones");
+    make_image(path, 4000);
+    udf_dev_t d;
+    uint8_t b[BS];
+    CHECK_OK(udf_dev_open(&d, path, false, BS));
+    CHECK(udf_dev_skip_unit(&d) == 512, "skip unit of an image %u, want 512 (1 MiB)", udf_dev_skip_unit(&d));
+    CHECK(udf_dev_unit_start(&d, 1300) == 1024, "unit of 1300 starts at %lu", (unsigned long)udf_dev_unit_start(&d, 1300));
+
+    CHECK_OK(udf_dev_add_zone(&d, 1024, 512));
+    CHECK_OK(udf_dev_add_zone(&d, 3072, 512));
+    CHECK_OK(udf_dev_add_zone(&d, 2048, 512));
+    CHECK(d.nzones == 3, "%u zones, want 3", d.nzones);
+    CHECK_OK(udf_dev_add_zone(&d, 1536, 512));          /* bridges 1024.. and 2048.. */
+    CHECK(d.nzones == 2 && d.zones[0].start == 1024 && d.zones[0].len == 1536,
+          "merge: %u zones, first %lu+%lu", d.nzones, (unsigned long)d.zones[0].start, (unsigned long)d.zones[0].len);
+    CHECK(udf_dev_in_zone(&d, 3071, 2), "range touching a zone start not seen");
+    CHECK(!udf_dev_in_zone(&d, 3584, 100), "range past the last zone seen as damaged");
+    CHECK(!udf_dev_in_zone(&d, 0, 1024), "range ending at a zone seen as damaged");
+
+    uint64_t reads0 = atomic_load(&d.reads), errs0 = atomic_load(&d.errors);
+    CHECK(udf_dev_read(&d, 2000, 1, b) == -EIO, "read inside a zone succeeded");
+    fill_block(b, 3100, 1);
+    CHECK(udf_dev_write(&d, 3100, 1, b) == -EIO, "write inside a zone succeeded");
+    CHECK(atomic_load(&d.zone_refusals) == 2, "zone refusals %lu, want 2", (unsigned long)atomic_load(&d.zone_refusals));
+    CHECK(atomic_load(&d.reads) == reads0 && atomic_load(&d.errors) == errs0, "the medium was touched for a zone");
+    CHECK_OK(udf_dev_read(&d, 1023, 1, b));
+    udf_dev_close(&d);
+}
+
 static void test_dev_write_once(void)
 {
     const char *path = image_path("wonce");
@@ -871,6 +961,8 @@ static void test_dev_write_once(void)
 static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "dev_layer",         test_dev_layer },
     { "dev_write_once",    test_dev_write_once },
+    { "dev_faults",        test_dev_faults },
+    { "dev_zones",         test_dev_zones },
     { "basic_roundtrip",   test_basic_roundtrip },
     { "partial_writes",    test_partial_writes },
     { "commit_order",      test_commit_order },

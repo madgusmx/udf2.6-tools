@@ -445,6 +445,84 @@ static void grow_case(const char *name, bool dup)
     unlink(img);
 }
 
+/* Damaged zones: free blocks in a zone become allocated, the allocator never
+ * returns them, blocks freed in a zone stay allocated, I/O there is refused. */
+static void test_damaged_zones(void)
+{
+    char img[512];
+    make_image(img, sizeof(img), "damaged", 65536);
+    udf_vol_t *v = mount_rw(img, false);
+    if (!v)
+        return;
+    const udf_part_t *p = &v->parts[v->pmaps[v->phys_pref].part];
+    const uint64_t pstart = p->start;
+    uint32_t unit = udf_dev_skip_unit(&v->dev), lbn, got;
+    CHECK(unit == 512, "skip unit %u, want 512", unit);
+
+    /* a run in use, then a zone over its middle and over free space */
+    CHECK_OK(alloc(v, UDF_SPACE_DATA, 2048, 8192, &lbn, &got));
+    CHECK(got == 2048 && lbn == 8192, "setup run %u+%u", lbn, got);
+    uint32_t free0 = v->phys_bm.nfree;
+    uint64_t zs = udf_dev_unit_start(&v->dev, (uint64_t)pstart + 9000);
+    CHECK_OK(udf_vol_add_damaged(v, zs, 4 * unit));     /* 2 units used, 2 free (with alignment, at least 1) */
+    uint32_t zlbn = (uint32_t)(zs - pstart), zfree = 0;
+    for (uint32_t l = zlbn; l < zlbn + 4 * unit; l++)
+        zfree += l >= 8192 + 2048;
+    CHECK(v->phys_bm.nfree == free0 - zfree, "nfree %u, want %u (zone's free blocks taken)", v->phys_bm.nfree, free0 - zfree);
+
+    /* allocation never lands in the zone, even when asked to */
+    for (int i = 0; i < 50; i++) {
+        uint32_t l2, g2;
+        if (alloc(v, UDF_SPACE_DATA, 700, zlbn + 10, &l2, &g2))
+            break;
+        CHECK(l2 + g2 <= zlbn || l2 >= zlbn + 4 * unit, "allocated %u+%u inside the zone %u+%u", l2, g2, zlbn, 4 * unit);
+    }
+    /* freeing the run: its blocks in the zone stay allocated */
+    uint32_t nf = v->phys_bm.nfree;
+    CHECK_OK(vfree(v, UDF_SPACE_DATA, lbn, got));
+    uint32_t outside = (zlbn > lbn ? zlbn - lbn : 0);
+    CHECK(v->phys_bm.nfree == nf + outside, "nfree %u after free, want %u", v->phys_bm.nfree, nf + outside);
+
+    /* I/O in the zone is refused without touching the medium */
+    uint8_t b[2048];
+    uint64_t r0 = atomic_load(&v->dev.reads);
+    CHECK(udf_vol_read(v, (uint16_t)v->phys_pref, zlbn + 5, 1, b) == -EIO, "read in a zone succeeded");
+    CHECK(atomic_load(&v->dev.reads) == r0, "the medium was read for a damaged block");
+    /* a second zone far away, then unmount: both are recorded */
+    uint64_t z2 = udf_dev_unit_start(&v->dev, (uint64_t)pstart + 40000);
+    CHECK_OK(udf_vol_add_damaged(v, z2, unit));
+    CHECK_OK(udf_bc_sync(v->bc));                       /* records them (allocates the stream's entry) */
+    CHECK(!v->zones_dirty, "zones still unrecorded after a commit");
+    uint32_t free_before = v->phys_bm.nfree;
+    CHECK_OK(udf_vol_close(v));
+
+    long long fb;
+    char integ[32];
+    CHECK(udfinfo(img, &fb, integ, sizeof(integ)) == 0, "udfinfo rejects the volume with recorded zones");
+    CHECK(fb == free_before, "udfinfo free %lld, want %u", fb, free_before);
+
+    v = mount_rw(img, false);
+    if (!v)
+        return;
+    CHECK(v->dev.nzones == 2, "%u zones after remount, want 2", v->dev.nzones);
+    CHECK(v->dev.nzones >= 1 && v->dev.zones[0].start == zs && v->dev.zones[0].len == 4 * unit,
+          "first zone %lu+%lu, want %lu+%u", (unsigned long)v->dev.zones[0].start, (unsigned long)v->dev.zones[0].len,
+          (unsigned long)zs, 4 * unit);
+    CHECK(v->stream_root.pref != 0xFFFF, "no system stream directory after recording zones");
+    CHECK(udf_vol_read(v, (uint16_t)v->phys_pref, (uint32_t)(z2 - pstart), 1, b) == -EIO, "second zone not refused");
+    CHECK(v->phys_bm.nfree == free_before, "nfree %u after remount, want %u", v->phys_bm.nfree, free_before);
+    /* one more zone: the existing stream is rewritten in place */
+    uint64_t z3 = udf_dev_unit_start(&v->dev, (uint64_t)pstart + 50000);
+    CHECK_OK(udf_vol_add_damaged(v, z3, unit));
+    CHECK_OK(udf_vol_close(v));
+    v = mount_rw(img, false);
+    if (!v)
+        return;
+    CHECK(v->dev.nzones == 3, "%u zones after the second remount, want 3", v->dev.nzones);
+    CHECK_OK(udf_vol_close(v));
+    CHECK(udfinfo(img, &fb, integ, sizeof(integ)) == 0 && !strcmp(integ, "closed"), "udfinfo after zones: %s", integ);
+}
+
 static void test_meta_growth(void)
 {
     grow_case("grow", false);
@@ -463,6 +541,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "metadata_space",     test_metadata_space },
     { "win_roundtrip",      test_win_roundtrip },
     { "meta_growth",        test_meta_growth },
+    { "damaged_zones",      test_damaged_zones },
 };
 
 int main(int argc, char **argv)

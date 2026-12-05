@@ -1,0 +1,101 @@
+# Damaged zones (F6)
+
+Goal: a disc is used until it dies. A scratch or a worn area must cost some
+space, never a frozen drive, a hung system or files that can no longer be
+read. Rewritable discs (DVD-RW, DVD+RW, BD-RE, CD-RW, DVD-RAM) wear out; the
+driver spreads the wear and steps around what fails.
+
+## Principles
+
+1. **Never fight the drive.** A drive that hits a bad sector retries for
+   seconds or minutes per command, wearing the laser and the mechanism and
+   freezing whoever waits on it. The driver avoids reading or writing where
+   it already knows the disc is bad, and asks the drive itself to retry
+   less.
+2. **Discard generously.** A scratch crosses many tracks: on every turn of
+   the disc it hits sectors again. Marking single sectors only leads the
+   drive back into the scratch. The driver discards whole **skip units**,
+   aligned, of roughly the same physical size on every medium:
+
+   | Medium | Skip unit |
+   |--------|-----------|
+   | CD     | 1 MiB (512 blocks) |
+   | DVD    | 6 MiB (3072 blocks) |
+   | BD     | 25 MiB (12800 blocks) |
+
+   When a unit fails, it is discarded; if the next one fails too, it is
+   discarded as well, until a unit works. No probing inside a bad unit, no
+   pattern detection: a few megabytes are cheap, a stuck drive is not.
+3. **Standard, hidden, respected by everyone.** Discarded units are recorded
+   in the UDF **Non-Allocatable Space Stream** (`*UDF Non-Allocatable Space`
+   in the System Stream Directory of the File Set Descriptor; UDF 2.00+) and
+   marked allocated in the space bitmap. A system stream is not a file in
+   the tree: nobody opens it by mistake, and Windows and the Linux kernel
+   never allocate there although they know nothing of this driver. On UDF
+   2.01 media without a system stream directory, one is created.
+   (An own `.udf.error` file was the earlier plan; dropped.)
+4. **The hardware defect table is optional.** Formatting with the drive's
+   spare areas (BD-RE format 30h, DVD-RAM defect management) halves the
+   write speed (the drive writes, waits a turn, reads back, compares).
+   Default: no spare areas; `mkudf26 --spare` for drives where it works.
+
+## Writing
+
+- **Verify after write (default on optical media; `-o noverify`).** After a
+  commit's burst: SYNCHRONIZE CACHE, then read the burst back with FUA
+  (Force Unit Access, so the drive reads the disc, not its buffer) and
+  compare with the RAM copy. Blocks stay in RAM ("written, not verified")
+  until verified, so a bad write can still be placed elsewhere. Drives read
+  faster than they write: cheaper than the drive's own verification.
+- **A failed write or verify:** the skip unit is discarded (and the next if
+  it fails too); the blocks are written again elsewhere in the same commit;
+  metadata points to the new place; the zone is recorded in the stream with
+  that commit. Readable data of other files in the discarded unit is moved
+  out (see Rescue).
+- **Write-once media (VAT):** nothing to rewrite; the failed blocks are
+  appended again past the zone and the VAT points to the good copy.
+
+## Reading and rescue
+
+- Reads inside a recorded zone fail at once (EIO) without a command to the
+  drive.
+- A read error outside known zones: one attempt per block, no retry loops;
+  the unit becomes suspect and is discarded at the next commit (rewritable
+  media) after moving out what can still be read.
+- **Rescue of a file in a bad unit:** each block is read once; what reads is
+  copied to a healthy place; what does not is filled with zeros, so that a
+  video or document still opens and a player skips the gap. The damaged
+  files and the byte ranges lost are logged and listed by `fsck.udf26`.
+- While rescuing, the drive's own retries are lowered (mode page 01h,
+  Read/Write Error Recovery: read and write retry counts) and commands get
+  short timeouts.
+
+## Wear
+
+- The allocator is next-fit: it continues after the last allocation and
+  wraps at the end, instead of reusing the start of the disc, so every area
+  is rewritten about equally. Free space shrinks as zones die; that is the
+  price of using the disc to the end.
+
+## fsck.udf26
+
+- Checks descriptors, VAT, space bitmap and counts; repairs what is safe
+  (e.g. closes the integrity of a volume left open by a power cut).
+- `--scan`: reads the whole disc once, unit by unit, without retries;
+  failing units are recorded in the stream and the files they touch are
+  rescued.
+- `--list`: recorded zones, space lost, damaged files.
+- Installed as `/sbin/fsck.udf26` (and `fsck.udf` with `setup.sh
+  --transparent`), found by `fsck` like `mount.udf26` by `mount`.
+
+## Tests
+
+- **Fault injection in the device layer** (images): a list of failing block
+  ranges, for reads, writes or both, and a periodic pattern that mimics a
+  radial scratch (a few blocks failing every turn over a band of turns).
+  Most of F6 is tested this way without wasting discs.
+- Unit tests: discard and relocation, rescue with zero fill, stream
+  written and read back, the kernel and Windows `chkdsk` respecting the
+  zones, wear spreading.
+- Last: a real rewritable disc scratched on purpose (a radial line), in
+  each drive.

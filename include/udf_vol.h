@@ -148,6 +148,13 @@ typedef struct udf_vol {
     uint8_t       *fsd;
     udf_lbaddr_t   root;
     udf_lbaddr_t   stream_root;     /* system stream directory, lbn 0 pref 0xFFFF if none */
+
+    /* Damaged zones (zones.c): the Non-Allocatable Space Stream */
+    udf_lbaddr_t   sysdir_loc;      /* system stream directory we write (pref 0xFFFF: none yet) */
+    uint8_t       *sysdir_data;     /* its FIDs as read (other streams are kept) */
+    uint32_t       sysdir_len;
+    udf_lbaddr_t   nas_loc;         /* the stream's entry (pref 0xFFFF: none yet) */
+    bool           zones_dirty;     /* zones changed since they were last recorded */
     char           volume_id[128];
 
     udf_bitmap_t   phys_bm;         /* unallocated space of the physical partition */
@@ -222,6 +229,16 @@ void udf_extlist_free(udf_extlist_t *l);
 
 /* Free blocks of the space that new file data is allocated from. */
 uint64_t udf_vol_free_blocks(const udf_vol_t *vol);
+
+/* A damaged zone [start, start+len) (medium blocks, whole skip units): the
+ * device refuses I/O there, free blocks in it become allocated and blocks
+ * freed later in it stay allocated. Recorded on the medium at the next
+ * commit. Data still in the zone is the caller's to rescue. */
+int udf_vol_add_damaged(udf_vol_t *vol, uint64_t start, uint64_t len);
+
+/* Read the recorded zones at mount (zones.c); record them at a commit. */
+int udf_vol_load_zones(udf_vol_t *vol);
+int udf_vol_write_zones(udf_vol_t *vol);
 
 /* Write-once volume being appended to: the partition block where data
  * stops (the drive's recordable end, less room for the last VAT); free
