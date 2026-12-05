@@ -1,0 +1,344 @@
+# UDF FUSE Driver - Git Ignore File
+
+# ============================================================================
+# Build Artifacts
+# ============================================================================
+
+# Build directory
+build/
+obj/
+bin/
+lib/
+
+# Object files
+*.o
+*.ko
+*.obj
+*.elf
+
+# Linker output
+*.ilk
+*.map
+*.exp
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Libraries
+*.lib
+*.a
+*.la
+*.lo
+
+# Shared objects (inc. Windows DLLs)
+*.dll
+*.so
+*.so.*
+*.dylib
+
+# Executables
+*.exe
+*.out
+*.app
+*.i*86
+*.x86_64
+*.hex
+udf-fuse
+mkudf
+fsck.udf
+udf-info
+udf-error-viewer
+sector-test
+
+# Debug files
+*.dSYM/
+*.su
+*.idb
+*.pdb
+
+# Kernel Module Compile Results
+*.mod*
+*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+Mkfile.old
+dkms.conf
+
+# ============================================================================
+# Dependencies
+# ============================================================================
+
+*.d
+.depend
+.deps/
+
+# ============================================================================
+# Test Files
+# ============================================================================
+
+# Test executables
+tests/unit/test_*
+!tests/unit/*.c
+tests/integration/test_*
+tests/error_sim/test_*
+unit_tests
+integration_tests
+
+# Test images and data
+*.img
+*.iso
+test.udf
+test_*.udf
+*.bin
+
+# Test mount points (if accidentally committed)
+mnt/
+mount_point/
+
+# ============================================================================
+# Documentation
+# ============================================================================
+
+# Doxygen output
+docs/html/
+docs/latex/
+docs/man/
+docs/xml/
+
+# Generated docs
+*.log
+*.aux
+*.toc
+
+# ============================================================================
+# IDE and Editor Files
+# ============================================================================
+
+# Visual Studio Code
+.vscode/
+*.code-workspace
+
+# CLion
+.idea/
+cmake-build-*/
+
+# Eclipse
+.cproject
+.project
+.settings/
+
+# Vim
+*.swp
+*.swo
+*~
+.*.swp
+.*.swo
+
+# Emacs
+*~
+\#*\#
+.\#*
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# Atom
+.atom/
+
+# ============================================================================
+# OS Files
+# ============================================================================
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+*~
+.directory
+.Trash-*
+
+# ============================================================================
+# Temporary Files
+# ============================================================================
+
+# General
+*.tmp
+*.temp
+*.bak
+*.backup
+*.orig
+
+# Core dumps
+/core
+/core.*
+vgcore.*
+
+# ============================================================================
+# Coverage and Profiling
+# ============================================================================
+
+# gcov
+*.gcov
+*.gcda
+*.gcno
+
+# lcov
+*.info
+coverage/
+coverage.xml
+
+# gprof
+gmon.out
+
+# Valgrind
+*.valgrind
+vgcore.*
+
+# Sanitizer output
+*.san
+
+# ============================================================================
+# Package Files
+# ============================================================================
+
+# Archives
+*.tar
+*.tar.gz
+*.tgz
+*.tar.bz2
+*.tar.xz
+*.zip
+*.rar
+*.7z
+
+# Debian packages
+*.deb
+debian/files
+debian/*.log
+debian/*.substvars
+debian/udf-fuse/
+
+# RPM packages
+*.rpm
+*.spec
+
+# ============================================================================
+# Runtime Files
+# ============================================================================
+
+# PID files
+*.pid
+
+# Log files
+*.log
+logs/
+
+# Error tracking (sample files, not real ones)
+.udf.error.sample
+
+# Lock files
+*.lock
+
+# ============================================================================
+# Third Party
+# ============================================================================
+
+# BSD reference code (optional downloads)
+third_party/bsd_reference/freebsd-src/
+third_party/bsd_reference/netbsd-src/
+third_party/bsd_reference/openbsd-src/
+
+# Downloaded dependencies
+third_party/*/
+
+# ============================================================================
+# CMake
+# ============================================================================
+
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps/
+
+# ============================================================================
+# Autotools (if used in future)
+# ============================================================================
+
+autom4te.cache/
+aclocal.m4
+compile
+config.guess
+config.h
+config.h.in
+config.log
+config.status
+config.sub
+configure
+depcomp
+install-sh
+libtool
+ltmain.sh
+missing
+stamp-h1
+Makefile.in
+
+# ============================================================================
+# Misc
+# ============================================================================
+
+# User-specific settings
+.env
+.envrc
+local.mk
+
+# Tags files
+tags
+TAGS
+.tags
+.TAGS
+
+# CTags
+*.tags
+
+# Cscope
+cscope.*
+
+# Python (if used for scripts)
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Node (if used for tools)
+node_modules/
+npm-debug.log*
+
+# ============================================================================
+# Keep These Files
+# ============================================================================
+
+# Force-include important files even if matching patterns above
+!.gitignore
+!.clang-format
+!Makefile
+!CMakeLists.txt
+
+# Local investigation material (screenshots, VM setup captures)
+investigacion/
+tests/notify.local
+tests/local.env

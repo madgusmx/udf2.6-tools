@@ -1,0 +1,146 @@
+.TH UDF26FS 8 "December 2026" "udf-fuse" "System Administration"
+.SH NAME
+udf26fs \- mount a UDF 2.01, 2.50 or 2.60 file system read-write (FUSE)
+.SH SYNOPSIS
+.B udf26fs
+[\fIoptions\fR] \fIDEVICE\fR|\fIIMAGE\fR \fIMOUNTPOINT\fR
+.SH DESCRIPTION
+.B udf26fs
+mounts a UDF file system with read and write support for revisions 2.01,
+2.50 and 2.60, including volumes with a metadata partition as written by
+Windows and by
+.BR mkudf26 (8).
+The Linux kernel's udf driver writes only up to revision 2.01.
+.PP
+Changes are kept in RAM and written to the medium in the background, in
+large sequential runs, a few seconds after the last change (at most
+\fBcommit\fR seconds after any change). Writing never waits for the medium
+unless more than \fBcache\fR megabytes of changes are pending.
+Each commit leaves the file system consistent.
+.PP
+While mounted, the volume is marked open; a clean unmount writes everything
+and marks it closed. A volume found open (after a crash or power loss) is
+mounted read-only unless \fB\-o force\fR is given.
+.PP
+It is named
+.B udf26fs
+so that it never conflicts with other UDF tools.
+.SH OPTIONS
+.TP
+.B \-o ro
+Mount read-only.
+.TP
+.B \-o force
+Mount read-write even if the volume was not closed cleanly.
+.TP
+.BI "\-o speed=" N
+Optical write speed, in multiples of the disc's base speed (CD 150 KiB/s,
+DVD 1.32 MiB/s, BD 4.29 MiB/s): the fastest speed the drive offers for the
+disc up to \fIN\fRx; 0 leaves the choice to the drive. Default: the slowest
+speed the drive offers, and never above 4x. Drive firmware sometimes takes a
+disc for faster than it is and ruins it by burning it too fast; when the
+drive offers nothing within the limit, the disc is not written (the message
+says which speed to accept).
+.TP
+.B \-o close
+DVD-RW written in order (quick-formatted, restricted overwrite), BD-R,
+DVD\(+-R: close the session at unmount so that other systems can read the
+disc (see OPTICAL DISCS).
+.TP
+.BI "\-o uid=" N ", gid=" N
+Owner shown for files that have no owner recorded (default: the user who
+mounts). New files are owned by the user who creates them.
+.TP
+.BI "\-o commit=" SEC
+Commit changes at most \fISEC\fR seconds after they are made (default 30).
+.TP
+.BI "\-o cache=" MB
+Megabytes of changes kept in RAM before writers wait for a commit
+(default 512).
+.TP
+.BI "\-o spill=" DIR
+Let changes beyond the RAM limit overflow into a temporary file in \fIDIR\fR.
+.TP
+.BI "\-o log=" FILE
+Append messages to \fIFILE\fR. In the background they are otherwise
+discarded.
+.TP
+.B \-o allow_other
+Let other users access the mount (see
+.BR fuse (8)).
+Permissions are checked by the kernel (default_permissions).
+.TP
+.B \-f
+Stay in the foreground.
+.TP
+.B \-d
+Debug: stay in the foreground and print every FUSE request.
+.TP
+.B \-s
+Single-threaded.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the options.
+.SH UNMOUNTING
+.B fusermount3 \-u
+\fIMOUNTPOINT\fR (or
+.B umount
+as root). The process writes all pending changes and closes the volume
+before it exits; wait for it to exit before removing the medium.
+.B fsync
+on any file commits everything immediately.
+.SH LIMITATIONS
+Device nodes, extended attributes and named streams are not created.
+Write-once (VAT) volumes are written by appending: space freed on them is
+never reused.
+A DVD-RW quick-formatted to restricted overwrite is extended as it is
+written; while it is open only udf26fs reads it (see \fB\-o close\fR).
+.SH OPTICAL DISCS
+BD-RE and DVD-RW (restricted overwrite) are written directly through the
+drive (SCSI commands), in whole clusters or packets; DVD+RW and DVD-RAM use
+the same path. Pass the drive, e.g.
+.BR /dev/sr0 ,
+or its
+.B /dev/disk/by-id
+name. Format the disc first with
+.BR mkudf26 (8).
+After reformatting a disc with another tool, the kernel may keep its old
+size; rescan the drive (or eject and reload it) before mounting.
+.PP
+A DVD-RW quick-formatted to restricted overwrite stays open while it is
+written: other systems see no readable data until it is closed. Mount it
+with
+.B \-o close
+to close it at unmount (about a minute; the first time the drive pads the
+disc to about 127 MB), or run
+.BR "udf-drive \-\-close" .
+A closed disc is reopened automatically (in seconds) when it is mounted
+read-write again; nothing written is lost.
+.PP
+BD-R, DVD-R and DVD+R (write-once, formatted by
+.BR mkudf26 )
+are written by appending; each commit ends with a new Virtual Allocation
+Table. While the session is open only udf26fs reads the disc;
+.B \-o close
+closes the track and the session at unmount, after which other systems read
+it. The next read-write mount appends a new session (on DVD-R each closed
+session costs a border of 12\(en56 MB; on BD-R nothing).
+.PP
+After a session is closed, the kernel may keep the old size until the drive
+is re-registered (or the disc reinserted).
+.SH EXAMPLES
+.nf
+mkudf26 /dev/sdX1
+udf26fs /dev/sdX1 /mnt/usb
+cp \-a photos /mnt/usb/
+fusermount3 \-u /mnt/usb
+.fi
+.SH SEE ALSO
+.BR mkudf26 (8),
+.BR fusermount3 (1),
+.BR mount (8)
+.SH LICENSE
+GPL-3.0

@@ -1,0 +1,130 @@
+# udf26fs — UDF 2.01 / 2.50 / 2.60 read-write for Linux (FUSE)
+
+[![License](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](LICENSE)
+
+The Linux kernel reads every UDF revision but writes only up to UDF 2.01;
+UDF 2.50 and 2.60 volumes (the ones Windows formats on disks and USB sticks,
+and the format of Blu-ray data discs) mount read-only. This project provides:
+
+| Program | What it does |
+|---------|--------------|
+| `udf26fs` | FUSE driver: mounts UDF 2.01, 2.50 and 2.60 read-write, including volumes with a metadata partition (with or without a duplicate) |
+| `mkudf26` | Formatter for UDF 2.01, 2.50 and 2.60 (volumes Windows `chkdsk` accepts) |
+| `udf-inspect` | Prints a volume's structure and space counts (debugging, tests) |
+| `udf-drive` | Shows what the driver learns from an optical drive (medium, formatting, write unit) |
+
+The names are chosen so they never collide with `mkudffs`/udftools or with
+other UDF drivers.
+
+## Status (December 2026)
+
+Working and tested on disks, USB sticks and image files:
+
+- read-write mounting of 2.01, 2.50 and 2.60 volumes, block sizes 512–4096
+- files (embedded in their entry or in extents, sparse files, files of any
+  size with Allocation Extent Descriptors), directories of any size, hard
+  links, symbolic links, FIFOs and sockets, permissions, owners, timestamps
+- rename (including `RENAME_NOREPLACE`), unlink of open files, `fsync`
+- the metadata partition grows on demand (as Windows does)
+- volumes are marked open while mounted and closed on unmount; a volume left
+  open by a crash mounts read-only unless `-o force`
+
+Interoperability checked by the automated tests: volumes written by
+`udf26fs` and `mkudf26` are read correctly by the Linux kernel and pass
+Windows `chkdsk`; volumes written by Windows are read and extended correctly.
+
+Rewritable optical discs (December 2026, tested on real drives):
+
+- **BD-RE**: formatted, with or without spare areas (a quick format without
+  spare, type 31h, gives the most space). `mkudf26` formats it, `udf26fs`
+  writes it in whole 64 KiB clusters; the Linux kernel reads the result.
+- **DVD-RW in restricted overwrite**, including a quick-formatted one
+  (`dvd+rw-format -f`), which the drive lets you write only in order:
+  `udf26fs` extends it as it fills, so no full format is needed. While the
+  disc is open only `udf26fs` reads it; `udf26fs -o close` (or
+  `udf-drive --close`) closes it at unmount so that every system reads it,
+  and the next read-write mount reopens it in seconds.
+- DVD+RW and DVD-RAM use the same code but have not been tested on real
+  discs yet.
+
+Optical I/O goes straight to the drive (SCSI commands through SG_IO):
+writes in whole packets/clusters, reads ahead 256 KiB, and learns how much
+each drive takes per command. `udf-drive /dev/srN` shows what the driver
+sees in a drive.
+
+Write-once volumes (VAT: BD-R, DVD-R, DVD+R; tested on real BD-R and DVD-R):
+
+- volumes with a Virtual Allocation Table are read and written: every
+  change is appended after what is already recorded, and each commit ends
+  with a new VAT, so each commit leaves a consistent volume; changed data
+  of recorded files is copied (nothing recorded is ever rewritten)
+- `mkudf26` formats a blank BD-R/DVD±R this way by itself (`--write-once`
+  for an image); volumes made by `mkudffs --media-type=bdr` work too
+- while its session is open only `udf26fs` reads the disc; `udf26fs -o close`
+  (or `udf-drive --close`) closes the session at unmount, and the Linux
+  kernel then reads it. The disc stays appendable: the next read-write
+  mount starts a new session (on BD-R it costs nothing; on DVD-R each
+  closed session costs a border, about 56 MB the first time, 12 MB after)
+
+In progress: **damaged areas** (blocks that fail to write are avoided and
+reported).
+
+Not supported: device nodes, extended attributes and named streams are not
+created (existing ones are preserved).
+
+## How it writes
+
+All changes are made in RAM. A background writer commits them a few seconds
+after the last change (at most 30 s after any change, `-o commit=`), as
+sorted, merged, sequential runs: file data first, then metadata, then space
+bitmaps and the integrity descriptor, so each commit leaves a consistent
+volume. Writers never wait for the medium unless more than `-o cache=` MB of
+changes are pending. Blocks freed by a change are reused only after the
+commit that frees them is on the medium. Details:
+[docs/WRITE_ENGINE.md](docs/WRITE_ENGINE.md).
+
+## Building
+
+```bash
+sudo apt-get install build-essential pkg-config libfuse3-dev fuse3 udftools
+./build.sh                 # make + checks: no stale object, no warning (--clean to rebuild all)
+sudo make install          # /usr/local (PREFIX=... to change)
+```
+
+libfuse 3.12 or later is required.
+
+## Usage
+
+```bash
+# format a USB stick partition (or an image file: mkudf26 disk.img 2097152)
+sudo mkudf26 -r 2.60 -l "My Stick" /dev/sdX1
+
+# a BD-RE or DVD-RW: the same, with the drive (use mkudf26 -r 2.60 /dev/sr0 first)
+
+# mount, use, unmount
+udf26fs /dev/sdX1 /mnt/stick
+cp -a ~/photos /mnt/stick/
+fusermount3 -u /mnt/stick   # writes everything; wait for udf26fs to exit before unplugging
+```
+
+Options: `-o ro`, `-o force`, `-o uid=N,gid=N` (owner shown for files with
+no owner), `-o commit=SEC`, `-o cache=MB`, `-o spill=DIR`, `-o log=FILE`,
+`-f` (foreground), `-d` (debug). See `man udf26fs` and `man mkudf26`.
+
+## Tests
+
+Everything is built on the host; anything that mounts a file system runs in
+disposable virtual machines (Debian and Windows 11), never on the host.
+Every run leaves a timestamped log in `tests/results/`.
+
+```bash
+make test-unit                                  # host: unit tests, plain + ASan/UBSan + TSan
+tests/run-in-vm.sh tests/vm/t03_udf26fs_rsync.sh  # Debian VM: rsync of real trees, kernel cross-check
+tests/run-windows.sh                            # Windows VM: chkdsk and file hashes both ways
+```
+
+See [tests/README.md](tests/README.md).
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).

@@ -1,0 +1,578 @@
+/*
+ * dev.c - Block device layer (see include/udf_dev.h)
+ *
+ * Part of the UDF FUSE driver. License: GPL-3.0.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <scsi/sg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "udf_dev.h"
+
+#define SCSI_MAJOR_CDROM    11      /* /dev/srN */
+#define SCSI_MAJOR_SG       21      /* /dev/sgN */
+#define MMC_RW_TIMEOUT      (120 * 1000)  /* ms per READ/WRITE (10) */
+#define SYNC_CACHE_TIMEOUT  (180 * 1000)  /* ms; a drive may take long to flush */
+#define RETRY_PAUSE_MS      200
+
+static uint64_t mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void sleep_ns(uint64_t ns)
+{
+    struct timespec ts = { (time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull) };
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {
+    }
+}
+
+unsigned udf_dev_write_speed_x = 4;
+bool     udf_dev_write_speed_auto = true;
+
+/*
+ * Never write faster than `x` times the base speed: drive firmware may take
+ * a disc for faster than it is and burn it too fast, ruining it. The drive
+ * rounds a requested speed to one it offers for the disc, possibly upward,
+ * so pick the fastest offered speed within the limit, then check what the
+ * drive selected. Refuses (-EROFS) when it cannot stay within the limit.
+ */
+static int limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
+{
+    unsigned base = udf_mmc_base_kbs(m->profile), limit = base * x + base / 10, sp[16], pick = 0;
+    int n = udf_mmc_write_speeds(fd, sp, 16);
+    /* default: the slowest offered (a disc rated 2x may be offered at 2x and
+     * 4x by firmware that misreads it); chosen: the fastest within it */
+    for (int i = 0; i < n; i++)
+        if (sp[i] <= limit && (!pick || (udf_dev_write_speed_auto ? sp[i] < pick : sp[i] > pick)))
+            pick = sp[i];
+    if (n > 0 && !pick) {
+        unsigned lo = sp[0];
+        for (int i = 1; i < n; i++)
+            if (sp[i] < lo)
+                lo = sp[i];
+        fprintf(stderr, "udf: the drive cannot write this disc at %ux or slower (slowest offered: %.1fx);"
+                " not writing. To accept that speed: -o speed=%u (mkudf26 --speed %u)\n", x, (double)lo / base,
+                (lo + base - 1) / base, (lo + base - 1) / base);
+        m->why_not = "the drive cannot write this disc within the speed limit";
+        return -EROFS;
+    }
+    uint8_t sk[3] = { 0 };
+    int e = udf_mmc_set_write_speed_kbs(fd, m, pick ? pick : base * x, sk);
+    if (e) {
+        fprintf(stderr, "udf: cannot set the write speed (sense %02X/%02X/%02X): not writing\n", sk[0], sk[1], sk[2]);
+        m->why_not = "the write speed could not be set";
+        return -EROFS;
+    }
+    unsigned cur = 0;
+    if (!udf_mmc_write_speed(fd, &cur) && cur > limit) {
+        fprintf(stderr, "udf: asked for %ux, the drive selected %.1fx: not writing (-o speed=N to choose)\n", x,
+                (double)cur / base);
+        m->why_not = "the drive selected a write speed above the limit";
+        return -EROFS;
+    }
+    fprintf(stderr, "udf: write speed %.1fx (%s %ux)\n", (double)(cur ? cur : pick ? pick : base * x) / base,
+            udf_dev_write_speed_auto ? "the slowest offered, at most" : "at most", x);
+    return 0;
+}
+
+int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size)
+{
+    struct stat st;
+
+    memset(dev, 0, sizeof(*dev));
+    dev->fd = -1;
+    if (!path || block_size < 512 || (block_size & (block_size - 1)))
+        return -EINVAL;
+
+    int fd = open(path, (read_only ? O_RDONLY : O_RDWR) | O_CLOEXEC);
+    /* An optical drive refuses O_RDWR unless the kernel itself can write the
+     * medium (not a DVD-RW in restricted overwrite, for one); we write it with
+     * SG_IO, which needs only an open descriptor (and CAP_SYS_RAWIO when that
+     * descriptor is read-only). */
+    if (fd < 0 && (errno == EROFS || errno == EACCES) && !read_only)
+        fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    /* ... and claims there is no medium when it finds nothing it can read
+     * (a quick-formatted DVD-RW): O_NONBLOCK opens the drive regardless; the
+     * MMC probe below then says what is really there. */
+    if (fd < 0 && errno == ENOMEDIUM)
+        fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    if (fstat(fd, &st) < 0) {
+        int err = -errno;
+        close(fd);
+        return err;
+    }
+
+    uint64_t bytes = 0;
+    if (S_ISBLK(st.st_mode)) {
+        if (major(st.st_rdev) == SCSI_MAJOR_CDROM) {
+            dev->kind = UDF_DEV_OPTICAL;            /* size from the drive, below */
+        } else if (ioctl(fd, BLKGETSIZE64, &bytes) < 0) {
+            int err = -errno;
+            close(fd);
+            return err;
+        } else {
+            dev->kind = UDF_DEV_BLOCK;
+        }
+    } else if (S_ISCHR(st.st_mode) && major(st.st_rdev) == SCSI_MAJOR_SG) {
+        dev->kind = UDF_DEV_OPTICAL;                /* /dev/sgN of an optical drive */
+    } else if (S_ISREG(st.st_mode)) {
+        bytes = (uint64_t)st.st_size;
+        dev->kind = UDF_DEV_IMAGE;
+    } else {
+        close(fd);
+        return -ENODEV;
+    }
+
+    dev->fd = fd;
+    dev->read_only = read_only;
+    dev->block_size = block_size;
+    dev->total_blocks = bytes / block_size;
+    dev->write_unit = 1;
+    dev->max_retries = 2;
+
+    if (dev->kind == UDF_DEV_OPTICAL) {
+        int err = udf_mmc_probe(fd, &dev->mmc);
+        if (err || block_size != 2048) {
+            close(fd);
+            dev->fd = -1;
+            return err ? err : -EINVAL;     /* optical media use 2048-byte blocks */
+        }
+        dev->have_mmc = true;
+        udf_mmc_info_t *m = &dev->mmc;
+        /* A DVD-RW closed after a quick format (readable everywhere) is
+         * reopened for writing; it stays readable by udf26fs only until it
+         * is closed again (udf26fs -o close, or udf-drive --close). */
+        if (!read_only && m->profile == MMC_PROF_DVD_RW_RO && m->disc_status == 2 && m->quick_grow) {
+            uint8_t sk[3] = { 0 };
+            fprintf(stderr, "udf: reopening the closed DVD-RW for writing (quick grow)\n");
+            if ((err = udf_mmc_quick_grow(fd, sk)) || (err = udf_mmc_probe(fd, m))) {
+                fprintf(stderr, "udf: cannot reopen the DVD-RW: %s (sense %02X/%02X/%02X)\n", strerror(-err),
+                        sk[0], sk[1], sk[2]);
+                close(fd);
+                dev->fd = -1;
+                return err;
+            }
+        }
+        dev->write_unit = m->write_unit ? m->write_unit : 1;
+        dev->align_shift = (dev->write_unit - m->align_base % dev->write_unit) % dev->write_unit;
+        /* Size: what the drive can read, or for a DVD-RW in restricted
+         * overwrite the whole track (a quick format formats only its start;
+         * the rest is formatted as it is written). */
+        uint64_t n = m->capacity;
+        if (m->profile == MMC_PROF_DVD_RW_RO && m->track_start + (uint64_t)m->track_size > n)
+            n = m->track_start + (uint64_t)m->track_size;
+        if (m->formatted_type == 2 && m->formatted_blocks > n)
+            n = m->formatted_blocks;
+        dev->total_blocks = n;
+        /* most USB bridges and HBAs take 64 KiB per command; stay a multiple of the unit */
+        uint32_t chunk = 32;
+        int maxsect = 0;
+        if (ioctl(fd, BLKSECTGET, &maxsect) == 0 && maxsect > 0)
+            chunk = (uint32_t)maxsect * 512u / 2048u;
+        if (chunk > 1024)
+            chunk = 1024;
+        if (chunk >= dev->write_unit)
+            chunk -= chunk % dev->write_unit;
+        atomic_store(&dev->max_xfer, chunk ? chunk : 1);
+        /* A quick-formatted DVD-RW (restricted overwrite, intermediate state)
+         * is written in order: anything below the next writable address may
+         * be rewritten, the area can only be extended from that address on. */
+        if (m->profile == MMC_PROF_DVD_RW_RO && m->disc_status != 2 && m->nwa_valid &&
+            m->next_writable < m->track_start + (uint64_t)m->track_size) {
+            dev->seq_grow = true;
+            atomic_store(&dev->seq_end, m->next_writable);
+        }
+        /* Write-once disc: recorded up to the next writable address; the
+         * open track may grow to its end. Reads past what is recorded give
+         * zeros, rewrites are refused (see udf_dev_set_write_once). */
+        if (m->write_once && m->nwa_valid && m->disc_status != 2) {
+            uint64_t end = m->track_start + (uint64_t)m->track_size;
+            udf_dev_set_write_once(dev, m->next_writable, end);
+            dev->session_start = m->track_start;
+            /* what was recorded last: in the open track, or (the track still
+             * empty) the end of the previous session, as READ CAPACITY says */
+            dev->last_recorded = m->next_writable > m->track_start ? m->next_writable : m->capacity;
+            if (!read_only && (m->profile == MMC_PROF_DVD_R || m->profile == MMC_PROF_DVD_R_DL)) {
+                uint8_t sk[3] = { 0 };
+                int e = udf_mmc_set_incremental(fd, sk);
+                if (e)
+                    fprintf(stderr, "udf: cannot select incremental recording: %s (sense %02X/%02X/%02X)\n",
+                            strerror(-e), sk[0], sk[1], sk[2]);
+            }
+        }
+        if (!read_only && m->writable && udf_dev_write_speed_x) {
+            int e = limit_write_speed(fd, m, udf_dev_write_speed_x);
+            if (e) {
+                close(fd);
+                dev->fd = -1;
+                return e;
+            }
+        }
+        if (!read_only && !m->writable) {
+            close(fd);
+            dev->fd = -1;
+            return -EROFS;      /* caller reports dev->mmc.why_not */
+        }
+    }
+    return 0;
+}
+
+int udf_dev_close_disc(udf_dev_t *dev)
+{
+    bool wo = dev->have_mmc && dev->write_once && dev->mmc.write_once;
+    if (!dev->have_mmc || (!dev->seq_grow && !wo))
+        return 0;                   /* nothing to close */
+    if (wo && atomic_load(&dev->seq_end) == dev->session_start)
+        return 0;                   /* the open track is empty */
+    int err = udf_dev_sync(dev);
+    if (!err)
+        err = wo ? udf_mmc_close_track_session(dev->fd, dev->mmc.track, dev->last_sense)
+                 : udf_mmc_close_session(dev->fd, dev->last_sense);
+    if (!err) {
+        dev->seq_grow = false;
+        udf_mmc_probe(dev->fd, &dev->mmc);
+    }
+    return err;
+}
+
+void udf_dev_close(udf_dev_t *dev)
+{
+    if (dev && dev->fd >= 0) {
+        close(dev->fd);
+        dev->fd = -1;
+    }
+}
+
+/*
+ * Optical drives: READ (10) / WRITE (10) through SG_IO, in pieces the drive's
+ * host adapter accepts. A drive still busy with an earlier write (NOT READY,
+ * long write in progress) is waited for; a medium error is -EIO.
+ */
+static int mmc_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
+{
+    while (count > 0) {
+        uint32_t mx = atomic_load(&dev->max_xfer);
+        uint32_t n = count < mx ? count : mx;
+        uint8_t cdb[10] = { write ? 0x2A : 0x28, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16),
+                            (uint8_t)(lba >> 8), (uint8_t)lba, 0, (uint8_t)(n >> 8), (uint8_t)n, 0 };
+        uint8_t sense[3];
+        int err;
+        for (int busy = 0;; busy++) {
+            memset(sense, 0, sizeof(sense));
+            err = udf_mmc_cmd(dev->fd, cdb, sizeof(cdb), write ? 2 : 1, p,
+                              (size_t)n * dev->block_size, MMC_RW_TIMEOUT, sense);
+            /* 02/04/07 operation in progress, 02/04/08 long write in progress */
+            if (err == -EIO && sense[0] == 2 && sense[1] == 4 && (sense[2] == 7 || sense[2] == 8) && busy < 600) {
+                sleep_ns(100 * 1000000ull);
+                continue;
+            }
+            break;
+        }
+        /* The command is longer than this drive takes (05/24/00 Invalid field
+         * in CDB) or than the host adapter takes (EINVAL): halve the piece,
+         * keeping whole write units, remember it, and try again. */
+        uint32_t step = write && dev->write_unit > 1 ? dev->write_unit : 1;
+        if (((err == -EIO && sense[0] == 5 && sense[1] == 0x24 && sense[2] == 0) || err == -EINVAL) &&
+            n > step) {
+            uint32_t half = n / 2 / step * step;
+            atomic_store(&dev->max_xfer, half ? half : step);
+            continue;
+        }
+        if (err) {
+            dev->last_sense[0] = sense[0];
+            dev->last_sense[1] = sense[1];
+            dev->last_sense[2] = sense[2];
+            return err == -EIO && sense[0] == 2 ? -EAGAIN : err;
+        }
+        lba += n;
+        count -= n;
+        p += (size_t)n * dev->block_size;
+    }
+    return 0;
+}
+
+/* Files and block devices: pread/pwrite with EINTR/short-transfer handling. */
+static int file_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *buf)
+{
+    size_t len = (size_t)count * dev->block_size;
+    off_t off = (off_t)(lba * dev->block_size);
+    uint8_t *p = buf;
+
+    while (len > 0) {
+        ssize_t n = write ? pwrite(dev->fd, p, len, off) : pread(dev->fd, p, len, off);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -errno;
+        }
+        if (n == 0)
+            return -EIO;            /* past end of medium */
+        p += n;
+        off += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+static int raw_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
+{
+    return dev->have_mmc ? mmc_xfer_raw(dev, write, lba, count, p) : file_xfer_raw(dev, write, lba, count, p);
+}
+
+/*
+ * Media written in order (seq_grow, write_once): blocks at or past seq_end were never
+ * written and read as zeros without asking the drive; a write past seq_end
+ * first fills the gap with zeros, in order, at the drive's speed.
+ */
+/* The drive says the block was never recorded: LBA out of range, or blank check. */
+static bool unrecorded_sense(const udf_dev_t *dev)
+{
+    return (dev->last_sense[0] == 5 && dev->last_sense[1] == 0x21) || dev->last_sense[0] == 8;
+}
+
+static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
+{
+    uint64_t end = atomic_load(&dev->seq_end);
+    if (write && dev->write_once && lba < end) {
+        /* write-once: a block once written can never be written again */
+        dev->last_sense[0] = 5; dev->last_sense[1] = 0x21; dev->last_sense[2] = 2;
+        return -EPERM;              /* a bug in the caller, not the medium: no retries */
+    }
+    if (!write) {
+        uint32_t have = lba >= end ? 0 : (uint32_t)(end - lba < count ? end - lba : count);
+        if (have < count)
+            memset(p + (size_t)have * dev->block_size, 0, (size_t)(count - have) * dev->block_size);
+        if (!have)
+            return 0;
+        int err = raw_xfer(dev, false, lba, have, p);
+        if (err && dev->write_once && dev->have_mmc && unrecorded_sense(dev)) {
+            /* a write-once disc has unreadable link blocks between recorded
+             * runs (and before the next writable address): those read as
+             * zeros, any other error stays an error */
+            err = 0;
+            for (uint32_t i = 0; i < have && !err; i++) {
+                uint8_t *q = p + (size_t)i * dev->block_size;
+                err = raw_xfer(dev, false, lba + i, 1, q);
+                if (err && unrecorded_sense(dev)) {
+                    memset(q, 0, dev->block_size);
+                    err = 0;
+                }
+            }
+        }
+        return err;
+    }
+    if (lba > end) {
+        uint32_t zn = atomic_load(&dev->max_xfer);
+        if (zn == 0)
+            zn = 256;                       /* files and block devices */
+        uint8_t *z = calloc(zn, dev->block_size);
+        if (!z)
+            return -ENOMEM;
+        int err = 0;
+        while (end < lba && !err) {
+            uint32_t n = lba - end < zn ? (uint32_t)(lba - end) : zn;
+            err = raw_xfer(dev, true, end, n, z);
+            if (!err) {
+                end += n;
+                atomic_store(&dev->seq_end, end);
+                atomic_fetch_add(&dev->blocks_filled, n);
+            }
+        }
+        free(z);
+        if (err)
+            return err;
+    }
+    int err = raw_xfer(dev, true, lba, count, p);
+    if (!err && lba + count > end)
+        atomic_store(&dev->seq_end, lba + count);
+    return err;
+}
+
+/* One full transfer. Returns 0 or -errno. */
+static int xfer_once(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *buf)
+{
+    if (dev->seq_grow || dev->write_once)
+        return seq_xfer(dev, write, lba, count, buf);
+    return raw_xfer(dev, write, lba, count, buf);
+}
+
+static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *buf)
+{
+    if (dev->fd < 0 || !buf || count == 0)
+        return -EINVAL;
+    if (write && dev->read_only)
+        return -EROFS;
+    if (lba + count > dev->total_blocks)
+        return -ENOSPC;
+
+    int err = 0;
+    uint64_t t0 = mono_ns();
+    for (unsigned attempt = 0; attempt <= dev->max_retries; attempt++) {
+        if (attempt > 0)
+            sleep_ns(RETRY_PAUSE_MS * 1000000ull);
+
+        if (write && dev->fault_end > dev->fault_start &&
+            lba < dev->fault_end && lba + count > dev->fault_start)
+            err = -EIO;     /* injected fault */
+        else
+            err = xfer_once(dev, write, lba, count, buf);
+
+        if (err == 0 || (err != -EIO && err != -EAGAIN))
+            break;          /* success, or an error that retrying will not fix */
+    }
+
+    atomic_fetch_add(write ? &dev->ns_write : &dev->ns_read, mono_ns() - t0);
+    if (err) {
+        atomic_fetch_add(&dev->errors, 1);
+    } else if (write) {
+        atomic_fetch_add(&dev->writes, 1);
+        atomic_fetch_add(&dev->blocks_written, count);
+        if (dev->sim_write_bps)
+            sleep_ns((uint64_t)count * dev->block_size * 1000000000ull / dev->sim_write_bps);
+    } else {
+        atomic_fetch_add(&dev->reads, 1);
+        atomic_fetch_add(&dev->blocks_read, count);
+    }
+
+    if (dev->trace && err == 0)
+        dev->trace(dev->trace_arg, write ? UDF_DEV_OP_WRITE : UDF_DEV_OP_READ, lba, count, buf);
+    return err;
+}
+
+int udf_dev_read(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf)
+{
+    return xfer(dev, false, lba, count, buf);
+}
+
+/* Read [lba, lba+count) for a read-modify-write; blocks never written (blank,
+ * or past the formatted part of a quick-formatted DVD-RW) read as zeros. */
+static int rmw_read(udf_dev_t *dev, uint64_t lba, uint32_t count, uint8_t *p)
+{
+    if (count == 0)
+        return 0;
+    int err = xfer(dev, false, lba, count, p);
+    if (err && (dev->last_sense[0] == 8 ||                          /* BLANK CHECK */
+                (dev->last_sense[0] == 5 && dev->last_sense[1] == 0x21) || /* LBA out of range */
+                (dev->last_sense[0] == 3 && dev->last_sense[1] == 0x11 &&
+                 dev->mmc.profile == MMC_PROF_DVD_RW_RO))) {        /* unrecorded packet */
+        memset(p, 0, (size_t)count * dev->block_size);
+        err = 0;
+    }
+    return err;
+}
+
+int udf_dev_write(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *buf)
+{
+    uint64_t wu = dev->write_unit, sh = dev->align_shift;
+    if (!dev->have_mmc || wu <= 1 || count == 0 || dev->read_only)
+        return xfer(dev, true, lba, count, (void *)buf);
+
+    /* Optical media take whole write units only: complete a partial one from
+     * the medium. Callers are single writers per unit (the block cache's
+     * writer thread, mkudf26), so no unit is modified twice at once. */
+    uint64_t a = (lba + sh) / wu * wu, b = ((lba + count - 1 + sh) / wu + 1) * wu - sh;
+    a = a >= sh ? a - sh : 0;
+    if (b > dev->total_blocks)
+        b = dev->total_blocks;
+    if (a == lba && b == lba + count)
+        return xfer(dev, true, lba, count, (void *)buf);
+
+    uint8_t *t = malloc((size_t)(b - a) * dev->block_size);
+    if (!t)
+        return -ENOMEM;
+    int err = rmw_read(dev, a, (uint32_t)(lba - a), t);
+    if (!err)
+        err = rmw_read(dev, lba + count, (uint32_t)(b - lba - count), t + (lba + count - a) * dev->block_size);
+    if (!err) {
+        memcpy(t + (lba - a) * dev->block_size, buf, (size_t)count * dev->block_size);
+        err = xfer(dev, true, a, (uint32_t)(b - a), t);
+    }
+    free(t);
+    return err;
+}
+
+/* SCSI SYNCHRONIZE CACHE (10): flush the drive's internal write buffer. */
+static int scsi_sync_cache(int fd)
+{
+    unsigned char cdb[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    unsigned char sense[32];
+    sg_io_hdr_t io;
+
+    memset(&io, 0, sizeof(io));
+    io.interface_id = 'S';
+    io.cmd_len = sizeof(cdb);
+    io.cmdp = cdb;
+    io.dxfer_direction = SG_DXFER_NONE;
+    io.sbp = sense;
+    io.mx_sb_len = sizeof(sense);
+    io.timeout = SYNC_CACHE_TIMEOUT;
+
+    if (ioctl(fd, SG_IO, &io) < 0)
+        return -errno;
+    if ((io.info & SG_INFO_OK_MASK) != SG_INFO_OK)
+        return -EIO;
+    return 0;
+}
+
+int udf_dev_sync(udf_dev_t *dev)
+{
+    if (dev->fd < 0)
+        return -EINVAL;
+    if (dev->read_only)
+        return 0;
+
+    int err = 0;
+    uint64_t t0 = mono_ns();
+    if (!dev->have_mmc && fsync(dev->fd) < 0)
+        err = -errno;
+    if (!err && dev->kind == UDF_DEV_OPTICAL)
+        err = scsi_sync_cache(dev->fd);
+    atomic_fetch_add(&dev->ns_sync, mono_ns() - t0);
+
+    if (err)
+        atomic_fetch_add(&dev->errors, 1);
+    else
+        atomic_fetch_add(&dev->syncs, 1);
+    if (dev->trace && err == 0)
+        dev->trace(dev->trace_arg, UDF_DEV_OP_SYNC, 0, 0, NULL);
+    return err;
+}
+
+void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len)
+{
+    uint64_t bs = dev->block_size;
+    snprintf(buf, len,
+             "reads %llu (%.1f MB, %.1f s), writes %llu (%.1f MB, %.1f s), syncs %llu (%.1f s), "
+             "gap fill %.1f MB, errors %llu, max blocks/command %u",
+             (unsigned long long)dev->reads, (double)dev->blocks_read * bs / 1e6, dev->ns_read / 1e9,
+             (unsigned long long)dev->writes, (double)dev->blocks_written * bs / 1e6, dev->ns_write / 1e9,
+             (unsigned long long)dev->syncs, dev->ns_sync / 1e9, (double)dev->blocks_filled * bs / 1e6,
+             (unsigned long long)dev->errors, (unsigned)dev->max_xfer);
+}
+
+void udf_dev_set_write_once(udf_dev_t *dev, uint64_t written, uint64_t total_blocks)
+{
+    dev->write_once = true;
+    atomic_store(&dev->seq_end, written);
+    if (total_blocks > dev->total_blocks)
+        dev->total_blocks = total_blocks;
+}

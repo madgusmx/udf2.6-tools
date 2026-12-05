@@ -1,0 +1,298 @@
+# Makefile for udf2.6-tools: udf26fs (FUSE driver), mkudf26 and helper tools.
+# Build with ./build.sh, which also checks that the build is coherent.
+
+# ============================================================================
+# Configuration
+# ============================================================================
+
+# Project information
+PROJECT_NAME := udf2.6-tools
+VERSION := 0.3.0
+
+# Compiler and tools
+CC := gcc
+AR := ar
+LD := $(CC)
+INSTALL := install
+
+# Directories
+SRC_DIR := src
+INC_DIR := include
+BUILD_DIR := build
+OBJ_DIR := $(BUILD_DIR)/obj
+BIN_DIR := $(BUILD_DIR)/bin
+LIB_DIR := $(BUILD_DIR)/lib
+TEST_DIR := tests
+TOOL_DIR := tools
+DOC_DIR := docs
+
+# Installation directories
+PREFIX ?= /usr/local
+BINDIR := $(PREFIX)/bin
+MANDIR := $(PREFIX)/share/man
+DOCDIR := $(PREFIX)/share/doc/$(PROJECT_NAME)
+
+# pkg-config for FUSE
+PKG_CONFIG ?= pkg-config
+FUSE_PKG := fuse3
+
+# ============================================================================
+# Compiler Flags
+# ============================================================================
+
+# Include paths
+INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
+
+# Base compiler flags
+CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
+CFLAGS += $(INCLUDES)
+
+# Linker flags
+LDFLAGS := $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread
+
+# Debug vs Release
+ifdef DEBUG
+    CFLAGS += -g -O0 -DDEBUG -fsanitize=address -fsanitize=undefined
+    LDFLAGS += -fsanitize=address -fsanitize=undefined
+else ifdef RELEASE
+    CFLAGS += -O3 -march=native -DNDEBUG
+else
+    # Default: debug
+    CFLAGS += -g -O0 -DDEBUG
+endif
+
+# Verbose output
+ifdef VERBOSE
+    Q :=
+    ECHO := @true
+else ifdef V
+    Q :=
+    ECHO := @true
+else
+    Q := @
+    ECHO := @echo
+endif
+
+# ============================================================================
+# Source Files
+# ============================================================================
+
+# New core (docs/WRITE_ENGINE.md): volume layer, space management, formatter,
+# block cache, device layer. The tools (mkudf26, udf-inspect) use only this.
+CORE_SRCS := $(wildcard $(SRC_DIR)/core/*.c) $(SRC_DIR)/io/dev.c $(SRC_DIR)/io/bcache.c $(SRC_DIR)/io/mmc.c
+CORE_OBJS := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(CORE_SRCS))
+
+# File system layer on top of the core (src/fs/) and the FUSE front end
+FS_SRCS := $(wildcard $(SRC_DIR)/fs/*.c)
+FS_OBJS := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(FS_SRCS))
+UDF26FS := $(BIN_DIR)/udf26fs
+
+# Tools sources
+TOOL_SRCS := $(wildcard $(TOOL_DIR)/*.c)
+TOOL_BINS := $(patsubst $(TOOL_DIR)/%.c,$(BIN_DIR)/tools/%,$(TOOL_SRCS))
+
+# Test sources
+TEST_SRCS := $(wildcard $(TEST_DIR)/unit/*.c) $(wildcard $(TEST_DIR)/integration/*.c)
+TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/tests/%,$(TEST_SRCS))
+
+# ============================================================================
+# Main Targets
+# ============================================================================
+
+.PHONY: all clean distclean install uninstall test tools help
+
+# Default target: the driver (udf26fs) and the tools (mkudf26, udf-inspect)
+all: $(UDF26FS) tools
+
+# The FUSE driver
+$(UDF26FS): $(OBJ_DIR)/fuse/udf26fs.o $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)
+	$(ECHO) "  LD      $@"
+	$(Q)$(LD) $^ $(LDFLAGS) -o $@
+
+# ============================================================================
+# Compilation Rules
+# ============================================================================
+
+# Compile source files
+$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)
+	$(ECHO) "  CC      $<"
+	$(Q)mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -c $< -o $@
+
+# ============================================================================
+# Tools
+# ============================================================================
+
+tools: $(TOOL_BINS)
+
+# mkudf26 (formatter) and udf-inspect (volume dump) link only the new core
+$(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS) | $(BIN_DIR)/tools
+	$(ECHO) "  LD      $@"
+	$(Q)mkdir -p $(OBJ_DIR)/tools
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) -pthread -o $@
+
+# ============================================================================
+# Tests
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Automated test batteries (every run leaves a timestamped log in tests/results/)
+#
+#   make test-unit   engine unit tests on the host (plain, ASan+UBSan, TSan);
+#                    image files only, nothing is mounted
+#   make test-vm     filesystem tests in the disposable test VM (UDF_VM=user@host)
+#   make check       build + test-unit
+#   make check-all   check + test-vm
+# ----------------------------------------------------------------------------
+.PHONY: test test-unit test-vm test-run check check-all
+
+test: test-unit
+
+test-unit:
+	$(Q)tests/run.sh unit
+
+test-vm: all
+	$(Q)tests/run.sh vm -slow
+
+# any selection from the catalog: make test-run T="windows,udf260"  (see tests/run.sh --list)
+test-run:
+	$(Q)tests/run.sh $(T)
+
+check: all test-unit
+
+check-all: check test-vm
+
+# ============================================================================
+# Code Quality
+# ============================================================================
+
+.PHONY: lint format format-check
+
+lint:
+	$(ECHO) "Running static analysis..."
+	$(Q)cppcheck --enable=all --suppress=missingIncludeSystem \
+		-I$(INC_DIR) $(SRC_DIR)/
+
+format:
+	$(ECHO) "Formatting code..."
+	$(Q)clang-format -i $(SRC_DIR)/**/*.c $(INC_DIR)/**/*.h
+
+format-check:
+	$(ECHO) "Checking code formatting..."
+	$(Q)clang-format --dry-run -Werror $(SRC_DIR)/**/*.c $(INC_DIR)/**/*.h
+
+# ============================================================================
+# Installation
+# ============================================================================
+
+install: all
+	$(ECHO) "Installing to $(PREFIX)..."
+	$(Q)$(INSTALL) -d $(BINDIR)
+	$(Q)$(INSTALL) -m 755 $(UDF26FS) $(BINDIR)/
+	$(Q)for tool in $(TOOL_BINS); do \
+		$(INSTALL) -m 755 $$tool $(BINDIR)/$$(basename $$tool); \
+	done
+	$(Q)$(INSTALL) -d $(PREFIX)/share/man/man8
+	$(Q)$(INSTALL) -m 644 man/mkudf26.8 man/udf26fs.8 $(PREFIX)/share/man/man8/
+	$(Q)$(INSTALL) -d $(DOCDIR)
+	$(Q)$(INSTALL) -m 644 README.md $(DOCDIR)/
+	$(Q)$(INSTALL) -m 644 docs/*.md $(DOCDIR)/
+	$(ECHO) "Installation complete!"
+
+uninstall:
+	$(ECHO) "Uninstalling from $(PREFIX)..."
+	$(Q)rm -f $(BINDIR)/udf26fs
+	$(Q)for tool in $(TOOL_BINS); do \
+		rm -f $(BINDIR)/$$(basename $$tool); \
+	done
+	$(Q)rm -f $(PREFIX)/share/man/man8/mkudf26.8 $(PREFIX)/share/man/man8/udf26fs.8
+	$(Q)rm -rf $(DOCDIR)
+	$(ECHO) "Uninstallation complete!"
+
+# ============================================================================
+# Cleanup
+# ============================================================================
+
+clean:
+	$(ECHO) "Cleaning build artifacts..."
+	$(Q)rm -rf $(BUILD_DIR)
+	$(ECHO) "Clean complete!"
+
+distclean: clean
+	$(ECHO) "Removing all generated files..."
+	$(Q)rm -rf $(DOC_DIR)/html $(DOC_DIR)/latex
+	$(Q)find . -name "*.o" -delete
+	$(Q)find . -name "*~" -delete
+	$(ECHO) "Distclean complete!"
+
+# ============================================================================
+# Directory Creation
+# ============================================================================
+
+$(BUILD_DIR) $(OBJ_DIR) $(BIN_DIR) $(LIB_DIR):
+	$(Q)mkdir -p $@
+
+$(BIN_DIR)/tools:
+	$(Q)mkdir -p $@
+
+$(BUILD_DIR)/tests:
+	$(Q)mkdir -p $@
+
+# ============================================================================
+# Help
+# ============================================================================
+
+help:
+	@echo "udf2.6-tools - Build System"
+	@echo "==========================="
+	@echo ""
+	@echo "Targets:"
+	@echo "  all              - Build udf26fs and the tools (default; prefer ./build.sh)"
+	@echo "  tools            - Build utility tools"
+	@echo "  test             - Build and run tests"
+	@echo "  lint             - Run static analysis"
+	@echo "  format           - Format code with clang-format"
+	@echo "  format-check     - Check code formatting"
+	@echo "  install          - Install system-wide (requires sudo)"
+	@echo "  uninstall        - Uninstall from system"
+	@echo "  clean            - Remove build artifacts"
+	@echo "  distclean        - Remove all generated files"
+	@echo "  help             - Show this help message"
+	@echo ""
+	@echo "Build Configurations:"
+	@echo "  make DEBUG=1     - Debug build with sanitizers"
+	@echo "  make RELEASE=1   - Optimized release build"
+	@echo "  make VERBOSE=1   - Show full compiler commands"
+	@echo ""
+	@echo "Installation:"
+	@echo "  make PREFIX=/custom/path install"
+	@echo ""
+	@echo "Examples:"
+	@echo "  make -j\$$(nproc)              - Parallel build"
+	@echo "  make DEBUG=1 test          - Debug build and test"
+	@echo "  make RELEASE=1 install     - Release build and install"
+
+# ============================================================================
+# Dependencies
+# ============================================================================
+
+# Every object records the headers it includes (-MMD -MP in CFLAGS), so a
+# changed header rebuilds everything that uses it.
+-include $(shell find $(OBJ_DIR) -name '*.d' 2>/dev/null)
+
+# ============================================================================
+# Phony Targets
+# ============================================================================
+
+.PHONY: all clean distclean install uninstall test tools help \
+        lint format format-check
+
+# ============================================================================
+# Special Targets
+# ============================================================================
+
+# Don't delete intermediate files
+.SECONDARY:
+
+# Keep going on errors (for parallel builds)
+.KEEP_GOING:
