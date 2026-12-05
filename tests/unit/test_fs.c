@@ -1,0 +1,1072 @@
+/*
+ * test_fs.c - Unit tests for the file system layer (src/fs/, udf_fs.h)
+ *
+ * Formats images with mkudf26's library (and mkudffs for 2.01), works on
+ * them through udf_fs.h, unmounts, mounts again and checks that everything
+ * reads back the same; udfinfo (udftools) independently checks the free
+ * space count. Nothing is mounted through the kernel here: that is done in
+ * the VM tests.
+ *
+ * Usage: test_fs [workdir] [test-name...]
+ *
+ * Part of the UDF FUSE driver. License: GPL-3.0.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+#include "udf_fs.h"
+#include "udf_mkfs.h"
+#include "../../src/fs/fs_internal.h"     /* white-box checks of the extents */
+
+static const char *g_workdir = "build/test-work";
+static int g_failures;
+
+#define CHECK(cond, ...) do {                                               \
+        if (!(cond)) {                                                      \
+            g_failures++;                                                   \
+            fprintf(stderr, "    FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
+            fprintf(stderr, __VA_ARGS__);                                   \
+            fputc('\n', stderr);                                            \
+        }                                                                   \
+    } while (0)
+
+#define CHECK_OK(expr) do {                                                 \
+        int r_ = (int)(expr);                                               \
+        CHECK(r_ >= 0, "%s returned %d (%s)", #expr, r_, strerror(-r_));    \
+    } while (0)
+
+static void note(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("    ", stdout);
+    vprintf(fmt, ap);
+    fputc('\n', stdout);
+    va_end(ap);
+}
+
+/* ------------------------------------------------------------------------- */
+/* images                                                                    */
+/* ------------------------------------------------------------------------- */
+
+typedef struct fmt {
+    const char *name;
+    uint16_t    rev;
+    uint32_t    bs;
+    uint32_t    meta;               /* initial metadata partition size (2.50+) */
+    bool        dup;
+} fmt_t;
+
+static const fmt_t FORMATS[] = {
+    { "201-2k",   0x0201, 2048, 0,  false },
+    { "250-512",  0x0250, 512,  32, false },
+    { "260-2k",   0x0260, 2048, 32, true  },
+    { "260-4k",   0x0260, 4096, 0,  false },
+};
+#define NFORMATS (sizeof(FORMATS) / sizeof(FORMATS[0]))
+
+static void make_image(char *path, size_t n, const char *test, const fmt_t *f, uint64_t bytes)
+{
+    snprintf(path, n, "%s/fs-%s-%s.img", g_workdir, test, f->name);
+    unlink(path);
+    udf_mkfs_opts_t mo = { .udf_rev = f->rev, .block_size = f->bs, .blocks = bytes / f->bs,
+                           .create = true, .meta_blocks = f->meta, .dup_metadata = f->dup,
+                           .uid = UINT32_MAX, .gid = UINT32_MAX, .label = "fs test" };
+    CHECK_OK(udf_mkfs(path, &mo, NULL));
+}
+
+static udf_bc_config_t g_cache;
+
+static udf_fs_t *mount_fs(const char *path)
+{
+    udf_bc_default_config(&g_cache);
+    g_cache.idle_ms = 3600000;              /* commits only when asked */
+    g_cache.max_age_ms = 3600000;
+    udf_fs_options_t o = { .uid = 1000, .gid = 1000, .cache = &g_cache };
+    udf_fs_t *fs = NULL;
+    int r = udf_fs_mount(path, &o, &fs);
+    CHECK(r == 0, "udf_fs_mount(%s) = %d (%s)", path, r, strerror(-r));
+    if (fs)
+        CHECK(udf_fs_writable(fs), "%s should mount read-write", path);
+    return r == 0 ? fs : NULL;
+}
+
+static long long udfinfo_free(const char *path, char *integ, size_t n)
+{
+    char cmd[600], line[256];
+    snprintf(cmd, sizeof(cmd), "udfinfo '%s' 2>/dev/null", path);
+    FILE *f = popen(cmd, "r");
+    long long fb = -1;
+    if (integ)
+        integ[0] = 0;
+    if (!f)
+        return -1;
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\n")] = 0;
+        if (!strncmp(line, "freeblocks=", 11))
+            fb = atoll(line + 11);
+        else if (integ && !strncmp(line, "integrity=", 10))
+            snprintf(integ, n, "%.20s", line + 10);
+    }
+    return pclose(f) == 0 ? fb : -2;
+}
+
+/* After unmount: udfinfo accepts the volume, it is closed, and its free count
+ * matches what statfs said before unmounting. */
+static void check_closed(const char *img, unsigned long long free_before)
+{
+    char integ[32];
+    long long fb = udfinfo_free(img, integ, sizeof(integ));
+    CHECK(fb >= 0, "udfinfo rejects %s", img);
+    CHECK(!strcmp(integ, "closed"), "integrity '%s' after unmount", integ);
+    CHECK((unsigned long long)fb == free_before, "udfinfo freeblocks %lld, statfs said %llu", fb, free_before);
+}
+
+static unsigned long long fs_free(udf_fs_t *fs)
+{
+    struct statvfs sv;
+    udf_fs_statfs(fs, &sv);
+    return sv.f_bfree;
+}
+
+/* ------------------------------------------------------------------------- */
+/* path helpers                                                              */
+/* ------------------------------------------------------------------------- */
+
+static const udf_fs_ctx_t CTX = { 1000, 1000, 022 };
+
+/* Resolve "a/b/c" (lookups are balanced with forget). */
+static int resolve(udf_fs_t *fs, const char *path, uint64_t *ino, struct stat *st)
+{
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "%s", path);
+    uint64_t cur = UDF_FS_ROOT_INO;
+    struct stat s;
+    int r = udf_fs_getattr(fs, cur, &s);
+    char *save = NULL;
+    for (char *t = strtok_r(buf, "/", &save); t && !r; t = strtok_r(NULL, "/", &save)) {
+        r = udf_fs_lookup(fs, cur, t, &s);
+        if (!r) {
+            if (cur != UDF_FS_ROOT_INO)
+                udf_fs_forget(fs, cur, 1);
+            cur = s.st_ino;
+        }
+    }
+    if (!r) {
+        *ino = cur;
+        if (st)
+            *st = s;
+    } else if (cur != UDF_FS_ROOT_INO) {
+        udf_fs_forget(fs, cur, 1);
+    }
+    return r;
+}
+
+static void done_ino(udf_fs_t *fs, uint64_t ino)
+{
+    if (ino != UDF_FS_ROOT_INO)
+        udf_fs_forget(fs, ino, 1);
+}
+
+static void split(const char *path, char *dir, char *name)
+{
+    const char *s = strrchr(path, '/');
+    if (s) {
+        memcpy(dir, path, (size_t)(s - path));
+        dir[s - path] = 0;
+        strcpy(name, s + 1);
+    } else {
+        dir[0] = 0;
+        strcpy(name, path);
+    }
+}
+
+static int mkdir_p(udf_fs_t *fs, const char *path)
+{
+    char dir[1024], name[256];
+    split(path, dir, name);
+    uint64_t d;
+    struct stat st;
+    int r = resolve(fs, dir, &d, NULL);
+    if (r)
+        return r;
+    r = udf_fs_mkdir(fs, &CTX, d, name, 0755, &st);
+    if (!r)
+        udf_fs_forget(fs, st.st_ino, 1);
+    done_ino(fs, d);
+    return r;
+}
+
+static int write_file(udf_fs_t *fs, const char *path, const void *data, size_t len)
+{
+    char dir[1024], name[256];
+    split(path, dir, name);
+    uint64_t d;
+    struct stat st;
+    int r = resolve(fs, dir, &d, NULL);
+    if (r)
+        return r;
+    r = udf_fs_mknod(fs, &CTX, d, name, S_IFREG | 0644, &st);
+    if (r == -EEXIST)
+        r = udf_fs_lookup(fs, d, name, &st);
+    done_ino(fs, d);
+    if (r)
+        return r;
+    r = udf_fs_open(fs, st.st_ino, true);
+    size_t off = 0;
+    while (!r && off < len) {
+        size_t chunk = len - off > 131072 ? 131072 : len - off;
+        ssize_t n = udf_fs_write(fs, st.st_ino, (const char *)data + off, chunk, (off_t)off);
+        if (n < 0)
+            r = (int)n;
+        else
+            off += (size_t)n;
+    }
+    udf_fs_release(fs, st.st_ino);
+    udf_fs_forget(fs, st.st_ino, 1);
+    return r;
+}
+
+/* Read a whole file; returns its length or -errno. */
+static ssize_t read_file(udf_fs_t *fs, const char *path, void *buf, size_t cap)
+{
+    uint64_t ino;
+    struct stat st;
+    int r = resolve(fs, path, &ino, &st);
+    if (r)
+        return r;
+    if ((size_t)st.st_size > cap) {
+        done_ino(fs, ino);
+        return -EFBIG;
+    }
+    ssize_t n = udf_fs_read(fs, ino, buf, cap, 0);
+    done_ino(fs, ino);
+    return n;
+}
+
+static void pattern(uint8_t *b, size_t n, uint32_t seed)
+{
+    uint32_t x = seed * 2654435761u + 1;
+    for (size_t i = 0; i < n; i++) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        b[i] = (uint8_t)x;
+    }
+}
+
+typedef struct listing {
+    char   **names;
+    size_t   n;
+} listing_t;
+
+static int fill_cb(void *ctx, const char *name, const struct stat *st, off_t next)
+{
+    (void)st;
+    (void)next;
+    listing_t *l = ctx;
+    if (!strcmp(name, ".") || !strcmp(name, ".."))
+        return 0;
+    l->names = realloc(l->names, (l->n + 1) * sizeof(char *));
+    l->names[l->n++] = strdup(name);
+    return 0;
+}
+
+static void listing_free(listing_t *l)
+{
+    for (size_t i = 0; i < l->n; i++)
+        free(l->names[i]);
+    free(l->names);
+    l->names = NULL;
+    l->n = 0;
+}
+
+/* readdir must never call a symlink (or anything else) a regular file:
+ * find -type f trusts d_type. Unknown (0) is fine. */
+static int types_cb(void *ctx, const char *name, const struct stat *st, off_t next)
+{
+    (void)next;
+    int *bad = ctx;
+    mode_t t = st->st_mode & S_IFMT;
+    if ((!strcmp(name, "link") || !strcmp(name, "abs")) && t != S_IFLNK && t != 0)
+        (*bad)++;
+    if (!strcmp(name, "sub") && t != S_IFDIR)
+        (*bad)++;
+    return 0;
+}
+
+static size_t count_dir(udf_fs_t *fs, const char *path)
+{
+    uint64_t ino;
+    if (resolve(fs, path, &ino, NULL))
+        return (size_t)-1;
+    listing_t l = { 0 };
+    udf_fs_readdir(fs, ino, 0, fill_cb, &l);
+    size_t n = l.n;
+    listing_free(&l);
+    done_ino(fs, ino);
+    return n;
+}
+
+/* ------------------------------------------------------------------------- */
+/* tests                                                                     */
+/* ------------------------------------------------------------------------- */
+
+/* Files of many sizes (embedded, one block, unaligned, multi-megabyte),
+ * nested directories, a symlink; read back after remount. */
+static void basic_case(const fmt_t *f)
+{
+    char img[512];
+    make_image(img, sizeof(img), "basic", f, 64ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    static const size_t sizes[] = { 0, 1, 100, 1000, 2047, 2048, 2049, 4096, 10000, 65536, 1000003, 5u << 20 };
+    enum { NS = sizeof(sizes) / sizeof(sizes[0]) };
+    uint8_t *buf = malloc(6u << 20), *rb = malloc(6u << 20);
+    CHECK_OK(mkdir_p(fs, "dir"));
+    CHECK_OK(mkdir_p(fs, "dir/sub"));
+    CHECK_OK(mkdir_p(fs, "dir/sub/deep"));
+    for (int i = 0; i < NS; i++) {
+        char p[64];
+        snprintf(p, sizeof(p), "dir/sub/f%zu", sizes[i]);
+        pattern(buf, sizes[i], (uint32_t)i);
+        CHECK_OK(write_file(fs, p, buf, sizes[i]));
+    }
+    CHECK_OK(write_file(fs, "dir/sub/deep/ñandú — ünïcødé.txt", "hola\n", 5));
+    struct stat st;
+    uint64_t d;
+    CHECK_OK(resolve(fs, "dir", &d, NULL));
+    CHECK_OK(udf_fs_symlink(fs, &CTX, d, "link", "sub/deep/../f100", &st));
+    udf_fs_forget(fs, st.st_ino, 1);
+    CHECK_OK(udf_fs_symlink(fs, &CTX, d, "abs", "/etc/passwd", &st));
+    udf_fs_forget(fs, st.st_ino, 1);
+    done_ino(fs, d);
+    /* read back before the commit (from RAM) */
+    for (int i = 0; i < NS; i++) {
+        char p[64];
+        snprintf(p, sizeof(p), "dir/sub/f%zu", sizes[i]);
+        pattern(buf, sizes[i], (uint32_t)i);
+        ssize_t n = read_file(fs, p, rb, 6u << 20);
+        CHECK(n == (ssize_t)sizes[i] && !memcmp(buf, rb, sizes[i]), "%s before commit: %zd", p, n);
+    }
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+
+    fs = mount_fs(img);
+    if (!fs)
+        goto out;
+    for (int i = 0; i < NS; i++) {
+        char p[64];
+        snprintf(p, sizeof(p), "dir/sub/f%zu", sizes[i]);
+        pattern(buf, sizes[i], (uint32_t)i);
+        memset(rb, 0xEE, sizes[i] + 1);
+        ssize_t n = read_file(fs, p, rb, 6u << 20);
+        CHECK(n == (ssize_t)sizes[i] && !memcmp(buf, rb, sizes[i]), "%s after remount: %zd", p, n);
+    }
+    ssize_t n = read_file(fs, "dir/sub/deep/ñandú — ünïcødé.txt", rb, 100);
+    CHECK(n == 5 && !memcmp(rb, "hola\n", 5), "unicode name: %zd", n);
+    uint64_t ino;
+    char target[256];
+    CHECK_OK(resolve(fs, "dir/link", &ino, &st));
+    CHECK(S_ISLNK(st.st_mode), "dir/link mode %o", st.st_mode);
+    CHECK_OK(udf_fs_readlink(fs, ino, target, sizeof(target)));
+    CHECK(!strcmp(target, "sub/deep/../f100"), "symlink target '%s'", target);
+    done_ino(fs, ino);
+    CHECK_OK(resolve(fs, "dir/abs", &ino, &st));
+    CHECK_OK(udf_fs_readlink(fs, ino, target, sizeof(target)));
+    CHECK(!strcmp(target, "/etc/passwd"), "symlink target '%s'", target);
+    done_ino(fs, ino);
+    CHECK_OK(resolve(fs, "dir", &ino, &st));
+    CHECK(S_ISDIR(st.st_mode) && st.st_nlink == 3, "dir nlink %lu", (unsigned long)st.st_nlink);
+    CHECK(st.st_uid == 1000 && (st.st_mode & 07777) == 0755, "dir owner %u mode %o", st.st_uid, st.st_mode);
+    done_ino(fs, ino);
+    CHECK(count_dir(fs, "dir/sub") == NS + 1, "dir/sub has %zu entries", count_dir(fs, "dir/sub"));
+    int bad = 0;
+    CHECK_OK(resolve(fs, "dir", &ino, NULL));
+    CHECK_OK(udf_fs_readdir(fs, ino, 0, types_cb, &bad));
+    CHECK(bad == 0, "readdir reported %d wrong entry types", bad);
+    uint64_t l2;
+    CHECK_OK(resolve(fs, "dir/link", &l2, &st));            /* now known: must be a symlink */
+    CHECK(st.st_size == (off_t)strlen("sub/deep/../f100"), "symlink size %lld", (long long)st.st_size);
+    done_ino(fs, l2);
+    bad = 0;
+    CHECK_OK(udf_fs_readdir(fs, ino, 0, types_cb, &bad));
+    CHECK(bad == 0, "readdir reported %d wrong entry types after lookup", bad);
+    done_ino(fs, ino);
+    fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+out:
+    free(buf);
+    free(rb);
+}
+
+static void test_basic(void)
+{
+    for (size_t i = 0; i < NFORMATS; i++) {
+        note("%s", FORMATS[i].name);
+        basic_case(&FORMATS[i]);
+    }
+}
+
+/* No extent in the metadata partition may cross from one extent of the
+ * metadata file to the next: the Linux kernel maps only an extent's start
+ * (found by vm.t03.man260: a directory read as garbage by the kernel). */
+static void check_extents_contiguous(udf_fs_t *fs, const char *what)
+{
+    int bad = 0;
+    pthread_mutex_lock(&fs->vol->fs_lock);
+    for (uint32_t h = 0; h < fs->itab_size; h++)
+        for (udf_inode_t *in = fs->itab[h]; in; in = in->hnext)
+            for (uint32_t i = 0; i < in->ext.n; i++) {
+                udf_extent_t *e = &in->ext.v[i];
+                if (e->type == EXT_UNALLOCATED)
+                    continue;
+                uint32_t c = udf_vol_contig(fs->vol, e->loc.pref, e->loc.lbn);
+                if (c < e->len / fs->bs && bad++ < 5)
+                    fprintf(stderr, "    %s: inode %u:%u extent %u:%u+%u crosses after %u blocks\n", what,
+                            in->icb.pref, in->icb.lbn, e->loc.pref, e->loc.lbn, e->len / fs->bs, c);
+            }
+    pthread_mutex_unlock(&fs->vol->fs_lock);
+    CHECK(bad == 0, "%s: %d extents cross a metadata file extent", what, bad);
+}
+
+/* Thousands of entries in one directory (its FIDs leave the file entry and
+ * span many blocks), then delete every other one. */
+static void bigdir_case(const fmt_t *f)
+{
+    char img[512];
+    make_image(img, sizeof(img), "bigdir", f, 128ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    enum { N = 3000 };
+    CHECK_OK(mkdir_p(fs, "big"));
+    for (int i = 0; i < N; i++) {
+        char p[128], c[32];
+        snprintf(p, sizeof(p), "big/a-rather-long-file-name-number-%05d.dat", i);
+        snprintf(c, sizeof(c), "%d", i);
+        int r = write_file(fs, p, c, strlen(c));
+        if (r) {
+            CHECK(r == 0, "%s: %d", p, r);
+            break;
+        }
+        if (i == N / 2)
+            CHECK_OK(udf_fs_sync(fs));
+    }
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (!fs)
+        return;
+    CHECK(count_dir(fs, "big") == N, "big has %zu entries", count_dir(fs, "big"));
+    check_extents_contiguous(fs, f->name);
+    uint64_t d;
+    CHECK_OK(resolve(fs, "big", &d, NULL));
+    for (int i = 0; i < N; i += 2) {
+        char nm[128];
+        snprintf(nm, sizeof(nm), "a-rather-long-file-name-number-%05d.dat", i);
+        CHECK_OK(udf_fs_unlink(fs, d, nm));
+    }
+    done_ino(fs, d);
+    fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (!fs)
+        return;
+    CHECK(count_dir(fs, "big") == N / 2, "big has %zu entries", count_dir(fs, "big"));
+    for (int i = 1; i < N; i += 98) {
+        char p[128], c[32], want[32];
+        snprintf(p, sizeof(p), "big/a-rather-long-file-name-number-%05d.dat", i);
+        snprintf(want, sizeof(want), "%d", i);
+        ssize_t n = read_file(fs, p, c, sizeof(c));
+        CHECK(n == (ssize_t)strlen(want) && !memcmp(c, want, (size_t)n), "%s: %zd", p, n);
+    }
+    CHECK_OK(udf_fs_unmount(fs));
+}
+
+static void test_bigdir(void)
+{
+    for (size_t i = 0; i < NFORMATS; i++) {
+        note("%s", FORMATS[i].name);
+        bigdir_case(&FORMATS[i]);
+    }
+}
+
+/* Many directories growing in turns while the metadata partition grows (what
+ * rsync does): no directory extent may cross a metadata file extent, before
+ * or after remount. */
+static void test_meta_extents(void)
+{
+    static const fmt_t fm[] = { { "250-512", 0x0250, 512, 32, false }, { "260-512-dup", 0x0260, 512, 32, true } };
+    for (size_t k = 0; k < 2; k++) {
+        const fmt_t *f = &fm[k];
+        note("%s", f->name);
+        char img[512];
+        make_image(img, sizeof(img), "metaext", f, 128ull << 20);
+        udf_fs_t *fs = mount_fs(img);
+        if (!fs)
+            continue;
+        enum { ND = 24, NF = 250 };
+        for (int d = 0; d < ND; d++) {
+            char p[32];
+            snprintf(p, sizeof(p), "d%02d", d);
+            CHECK_OK(mkdir_p(fs, p));
+        }
+        for (int i = 0; i < NF; i++)
+            for (int d = 0; d < ND; d++) {
+                char p[96];
+                snprintf(p, sizeof(p), "d%02d/some-longish-file-name-%04d.txt", d, i);
+                int r = write_file(fs, p, p, strlen(p));
+                if (r) {
+                    CHECK(r == 0, "%s: %d", p, r);
+                    i = NF;
+                    break;
+                }
+            }
+        for (int d = 0; d < ND; d++) {          /* keep every directory in RAM for the check */
+            char p[32];
+            snprintf(p, sizeof(p), "d%02d", d);
+            uint64_t ino;
+            if (!resolve(fs, p, &ino, NULL)) {
+                udf_fs_open(fs, ino, false);
+                done_ino(fs, ino);
+            }
+        }
+        check_extents_contiguous(fs, f->name);
+        unsigned long long fr = fs_free(fs);
+        CHECK_OK(udf_fs_unmount(fs));
+        check_closed(img, fr);
+        fs = mount_fs(img);
+        if (!fs)
+            continue;
+        for (int d = 0; d < ND; d++) {
+            char p[32];
+            snprintf(p, sizeof(p), "d%02d", d);
+            CHECK(count_dir(fs, p) == NF, "%s has %zu entries", p, count_dir(fs, p));
+            uint64_t ino;
+            if (!resolve(fs, p, &ino, NULL)) {
+                udf_fs_open(fs, ino, false);
+                done_ino(fs, ino);
+            }
+        }
+        check_extents_contiguous(fs, "after remount");
+        CHECK_OK(udf_fs_unmount(fs));
+    }
+}
+
+/* Two files written block by block in turns: each gets hundreds of extents,
+ * more than fit in the file entry (Allocation Extent Descriptors). */
+static void fragment_case(const fmt_t *f)
+{
+    char img[512];
+    make_image(img, sizeof(img), "frag", f, 64ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    struct stat a, b;
+    CHECK_OK(udf_fs_mknod(fs, &CTX, UDF_FS_ROOT_INO, "a", S_IFREG | 0644, &a));
+    CHECK_OK(udf_fs_mknod(fs, &CTX, UDF_FS_ROOT_INO, "b", S_IFREG | 0644, &b));
+    uint32_t bs = f->bs;
+    enum { NB = 1500 };
+    uint8_t *blk = malloc(bs);
+    for (uint32_t i = 0; i < NB; i++) {
+        pattern(blk, bs, i);
+        CHECK_OK(udf_fs_write(fs, a.st_ino, blk, bs, (off_t)i * bs));
+        pattern(blk, bs, i + 100000);
+        CHECK_OK(udf_fs_write(fs, b.st_ino, blk, bs, (off_t)i * bs));
+    }
+    udf_fs_forget(fs, a.st_ino, 1);
+    udf_fs_forget(fs, b.st_ino, 1);
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (!fs)
+        goto out;
+    uint8_t *all = malloc((size_t)NB * bs), *want = malloc(bs);
+    ssize_t n = read_file(fs, "a", all, (size_t)NB * bs);
+    CHECK(n == (ssize_t)NB * bs, "a: %zd", n);
+    for (uint32_t i = 0; n > 0 && i < NB; i++) {
+        pattern(want, bs, i);
+        if (memcmp(all + (size_t)i * bs, want, bs)) {
+            CHECK(0, "a block %u differs", i);
+            break;
+        }
+    }
+    /* shrink b to a few blocks: its descriptor blocks are released */
+    uint64_t ino;
+    CHECK_OK(resolve(fs, "b", &ino, NULL));
+    struct stat sa = { .st_size = 3 * bs + 5 };
+    CHECK_OK(udf_fs_setattr(fs, ino, &sa, UDF_SET_SIZE, NULL));
+    done_ino(fs, ino);
+    fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (fs) {
+        n = read_file(fs, "b", all, (size_t)NB * bs);
+        CHECK(n == 3 * bs + 5, "b after truncate: %zd", n);
+        pattern(want, bs, 100003);
+        CHECK(n > 0 && !memcmp(all + 3 * bs, want, 5), "b tail differs");
+        CHECK_OK(udf_fs_unmount(fs));
+    }
+    free(all);
+    free(want);
+out:
+    free(blk);
+}
+
+static void test_fragment(void)
+{
+    for (size_t i = 0; i < NFORMATS; i++) {
+        note("%s", FORMATS[i].name);
+        fragment_case(&FORMATS[i]);
+    }
+}
+
+/* Sparse files, extending truncates, overwrites in the middle. */
+static void test_holes(void)
+{
+    const fmt_t *f = &FORMATS[2];
+    char img[512];
+    make_image(img, sizeof(img), "holes", f, 64ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    struct stat st;
+    CHECK_OK(udf_fs_mknod(fs, &CTX, UDF_FS_ROOT_INO, "sparse", S_IFREG | 0644, &st));
+    uint64_t ino = st.st_ino;
+    unsigned long long fr0 = fs_free(fs);
+    CHECK_OK(udf_fs_write(fs, ino, "start", 5, 0));
+    CHECK_OK(udf_fs_write(fs, ino, "middle", 6, 5000000));
+    CHECK_OK(udf_fs_write(fs, ino, "end", 3, 20000000));
+    struct stat sa = { .st_size = 30000000 };
+    CHECK_OK(udf_fs_setattr(fs, ino, &sa, UDF_SET_SIZE, NULL));
+    CHECK_OK(udf_fs_getattr(fs, ino, &st));
+    CHECK(st.st_size == 30000000, "size %lld", (long long)st.st_size);
+    CHECK(fr0 - fs_free(fs) <= 4, "sparse file took %llu blocks", fr0 - fs_free(fs));
+    udf_fs_forget(fs, ino, 1);
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (!fs)
+        return;
+    uint8_t *b = malloc(30000000);
+    ssize_t n = read_file(fs, "sparse", b, 30000000);
+    CHECK(n == 30000000, "read %zd", n);
+    bool ok = n == 30000000 && !memcmp(b, "start", 5) && !memcmp(b + 5000000, "middle", 6) &&
+              !memcmp(b + 20000000, "end", 3);
+    for (size_t i = 5; ok && i < 30000000; i++)
+        if (b[i] && !(i >= 5000000 && i < 5000006) && !(i >= 20000000 && i < 20000003)) {
+            CHECK(0, "byte %zu of a hole is %u", i, b[i]);
+            ok = false;
+        }
+    CHECK(ok, "sparse contents wrong");
+    /* fill a hole partially, cut in the middle of a block, extend again */
+    CHECK_OK(resolve(fs, "sparse", &ino, NULL));
+    CHECK_OK(udf_fs_write(fs, ino, "XYZ", 3, 10000001));
+    sa.st_size = 5000003;
+    CHECK_OK(udf_fs_setattr(fs, ino, &sa, UDF_SET_SIZE, NULL));
+    sa.st_size = 5100000;
+    CHECK_OK(udf_fs_setattr(fs, ino, &sa, UDF_SET_SIZE, NULL));
+    done_ino(fs, ino);
+    fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (fs) {
+        n = read_file(fs, "sparse", b, 30000000);
+        CHECK(n == 5100000, "read %zd", n);
+        CHECK(n > 0 && !memcmp(b + 5000000, "mid", 3) && b[5000003] == 0 && b[5000004] == 0,
+              "truncated block not zeroed");
+        CHECK_OK(udf_fs_unmount(fs));
+    }
+    free(b);
+}
+
+/* rename (files, directories, replacing, across directories), hard links,
+ * unlink of an open file, rmdir. */
+static void test_namespace(void)
+{
+    const fmt_t *f = &FORMATS[1];
+    char img[512];
+    make_image(img, sizeof(img), "names", f, 32ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    unsigned long long fr0 = fs_free(fs);
+    CHECK_OK(mkdir_p(fs, "a"));
+    CHECK_OK(mkdir_p(fs, "a/b"));
+    CHECK_OK(mkdir_p(fs, "c"));
+    CHECK_OK(write_file(fs, "a/b/x", "xxxx", 4));
+    CHECK_OK(write_file(fs, "c/y", "yy", 2));
+    uint64_t a, b, c, ino;
+    struct stat st;
+    CHECK_OK(resolve(fs, "a", &a, NULL));
+    CHECK_OK(resolve(fs, "a/b", &b, NULL));
+    CHECK_OK(resolve(fs, "c", &c, NULL));
+    /* a directory cannot move inside itself */
+    CHECK(udf_fs_rename(fs, UDF_FS_ROOT_INO, "a", b, "a2", 0) == -EINVAL, "rename into own subtree");
+    /* move b from a to c; link counts follow */
+    CHECK_OK(udf_fs_rename(fs, a, "b", c, "b", 0));
+    CHECK_OK(udf_fs_getattr(fs, a, &st));
+    CHECK(st.st_nlink == 2, "a nlink %lu", (unsigned long)st.st_nlink);
+    CHECK_OK(udf_fs_getattr(fs, c, &st));
+    CHECK(st.st_nlink == 3, "c nlink %lu", (unsigned long)st.st_nlink);
+    /* replace y with x (file over file) and refuse with NOREPLACE */
+    CHECK(udf_fs_rename(fs, b, "x", c, "y", 1) == -EEXIST, "NOREPLACE");
+    CHECK_OK(udf_fs_rename(fs, b, "x", c, "y", 0));
+    /* hard link and unlink while open */
+    CHECK_OK(udf_fs_link(fs, (resolve(fs, "c/y", &ino, NULL), ino), a, "hard", &st));
+    CHECK(st.st_nlink == 2, "nlink after link %lu", (unsigned long)st.st_nlink);
+    udf_fs_forget(fs, ino, 1);
+    CHECK_OK(udf_fs_open(fs, ino, false));
+    CHECK_OK(udf_fs_unlink(fs, c, "y"));
+    CHECK_OK(udf_fs_unlink(fs, a, "hard"));
+    char buf[8];
+    CHECK(udf_fs_read(fs, ino, buf, 8, 0) == 4 && !memcmp(buf, "xxxx", 4), "read after unlink");
+    CHECK_OK(udf_fs_sync(fs));                  /* a commit while it is unlinked but open */
+    CHECK_OK(udf_fs_release(fs, ino));
+    udf_fs_forget(fs, ino, 1);
+    CHECK(udf_fs_rmdir(fs, UDF_FS_ROOT_INO, "c") == -ENOTEMPTY, "rmdir non-empty");
+    CHECK_OK(udf_fs_rmdir(fs, c, "b"));
+    done_ino(fs, a);
+    done_ino(fs, b);
+    done_ino(fs, c);
+    CHECK_OK(udf_fs_rmdir(fs, UDF_FS_ROOT_INO, "c"));
+    CHECK_OK(udf_fs_rmdir(fs, UDF_FS_ROOT_INO, "a"));
+    CHECK(count_dir(fs, "") == 0, "root not empty: %zu", count_dir(fs, ""));
+    CHECK_OK(udf_fs_sync(fs));
+    CHECK(fs_free(fs) == fr0, "space leak: %llu free, %llu at start", fs_free(fs), fr0);
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (fs) {
+        CHECK(count_dir(fs, "") == 0, "root not empty after remount");
+        CHECK_OK(udf_fs_getattr(fs, UDF_FS_ROOT_INO, &st));
+        CHECK(st.st_nlink == 2, "root nlink %lu", (unsigned long)st.st_nlink);
+        CHECK_OK(udf_fs_unmount(fs));
+    }
+}
+
+/* Fill the volume: writes stop with ENOSPC, nothing is corrupted, deleting
+ * gives the space back. */
+static void test_full(void)
+{
+    const fmt_t *f = &FORMATS[2];
+    char img[512];
+    make_image(img, sizeof(img), "full", f, 16ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    unsigned long long fr0 = fs_free(fs);
+    uint8_t *buf = malloc(1 << 20);
+    pattern(buf, 1 << 20, 7);
+    int i, r = 0;
+    for (i = 0; i < 100 && !r; i++) {
+        char p[32];
+        snprintf(p, sizeof(p), "f%d", i);
+        r = write_file(fs, p, buf, 1 << 20);
+    }
+    CHECK(r == -ENOSPC, "filling ended with %d", r);
+    note("volume full after %d files", i);
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (!fs)
+        goto out;
+    uint8_t *rb = malloc(1 << 20);
+    ssize_t n = read_file(fs, "f0", rb, 1 << 20);
+    CHECK(n == 1 << 20 && !memcmp(rb, buf, 1 << 20), "f0 after full: %zd", n);
+    free(rb);
+    for (int k = 0; k < i; k++) {
+        char nm[32];
+        snprintf(nm, sizeof(nm), "f%d", k);
+        CHECK_OK(udf_fs_unlink(fs, UDF_FS_ROOT_INO, nm));
+    }
+    CHECK_OK(udf_fs_sync(fs));
+    CHECK(fs_free(fs) == fr0, "free %llu after deleting all, %llu at start", fs_free(fs), fr0);
+    fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+out:
+    free(buf);
+}
+
+/* Random operations against a model kept in RAM, with remounts. */
+#define MF 40
+typedef struct mfile { bool exists; size_t size; uint8_t *data; } mfile_t;
+
+static int g_op;
+static void model_check(udf_fs_t *fs, mfile_t *m, size_t cap)
+{
+    uint8_t *b = malloc(cap);
+    for (int i = 0; i < MF; i++) {
+        char p[32];
+        snprintf(p, sizeof(p), "d%d/f%d", i % 4, i);
+        ssize_t n = read_file(fs, p, b, cap);
+        if (!m[i].exists) {
+            CHECK(n == -ENOENT, "%s should not exist (%zd)", p, n);
+            continue;
+        }
+        CHECK(n == (ssize_t)m[i].size, "%s size %zd, model %zu", p, n, m[i].size);
+        if (n == (ssize_t)m[i].size && memcmp(b, m[i].data, m[i].size)) {
+            size_t k = 0;
+            while (b[k] == m[i].data[k])
+                k++;
+            CHECK(0, "%s differs at byte %zu (op %d, size %zu, got %02x want %02x)", p, k, g_op, m[i].size, b[k], m[i].data[k]);
+        }
+    }
+    free(b);
+}
+
+/* Random operations against a model, with commits and remounts. */
+static void random_run(const char *img, unsigned seed)
+{
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    enum { CAP = 3 << 20 };
+    mfile_t m[MF] = { { 0 } };
+    for (int d = 0; d < 4; d++) {
+        char p[16];
+        snprintf(p, sizeof(p), "d%d", d);
+        CHECK_OK(mkdir_p(fs, p));
+    }
+    srand(seed);
+    uint8_t *buf = malloc(CAP);
+    int fails0 = g_failures;
+    for (int op = 0; op < 3000 && g_failures == fails0; op++) {
+        int i = rand() % MF, kind = rand() % 10;
+        g_op = op;
+        if (getenv("UDF_TRACE")) fprintf(stderr, "op %d kind %d file %d size %zu\n", op, kind, i, m[i].size);
+        char dir[16], name[16];
+        snprintf(dir, sizeof(dir), "d%d", i % 4);
+        snprintf(name, sizeof(name), "f%d", i);
+        uint64_t d;
+        resolve(fs, dir, &d, NULL);
+        if (kind <= 5) {                    /* write somewhere */
+            size_t off = rand() % 3 == 0 ? (size_t)rand() % (CAP / 2) : (m[i].exists ? m[i].size : 0);
+            size_t len = (size_t)(rand() % 4 == 0 ? rand() % 300000 : rand() % 5000) + 1;
+            if (off + len > CAP)
+                len = CAP - off;
+            struct stat st;
+            int r = udf_fs_mknod(fs, &CTX, d, name, S_IFREG | 0644, &st);
+            if (r == -EEXIST)
+                r = udf_fs_lookup(fs, d, name, &st);
+            CHECK_OK(r);
+            if (!m[i].exists) {
+                m[i].exists = true;
+                m[i].size = 0;
+                m[i].data = calloc(1, CAP);
+            }
+            pattern(buf, len, (uint32_t)op);
+            if (getenv("UDF_TRACE")) fprintf(stderr, "   write %zu@%zu\n", len, off);
+            ssize_t n = udf_fs_write(fs, st.st_ino, buf, len, (off_t)off);
+            CHECK(n == (ssize_t)len, "write %zu@%zu = %zd", len, off, n);
+            memcpy(m[i].data + off, buf, len);
+            if (off + len > m[i].size)
+                m[i].size = off + len;
+            udf_fs_forget(fs, st.st_ino, 1);
+        } else if (kind <= 7 && m[i].exists) {      /* truncate */
+            size_t ns = rand() % 2 ? (size_t)rand() % (m[i].size + 1) : (size_t)rand() % CAP;
+            struct stat st, sa = { .st_size = (off_t)ns };
+            CHECK_OK(udf_fs_lookup(fs, d, name, &st));
+            CHECK_OK(udf_fs_setattr(fs, st.st_ino, &sa, UDF_SET_SIZE, NULL));
+            if (ns < m[i].size)
+                memset(m[i].data + ns, 0, m[i].size - ns);
+            m[i].size = ns;
+            udf_fs_forget(fs, st.st_ino, 1);
+        } else if (kind == 8 && m[i].exists) {      /* delete */
+            CHECK_OK(udf_fs_unlink(fs, d, name));
+            free(m[i].data);
+            m[i] = (mfile_t){ 0 };
+        } else if (kind == 9) {
+            if (rand() % 3 == 0) {
+                CHECK_OK(udf_fs_sync(fs));     /* on write-once media a commit uses space */
+                unsigned long long fr = fs_free(fs);
+                done_ino(fs, d);
+                d = UDF_FS_ROOT_INO;
+                CHECK_OK(udf_fs_unmount(fs));
+                check_closed(img, fr);
+                fs = mount_fs(img);
+                if (!fs)
+                    break;
+                model_check(fs, m, CAP);
+            } else {
+                CHECK_OK(udf_fs_sync(fs));
+            }
+        }
+        done_ino(fs, d);
+    }
+    if (fs) {
+        model_check(fs, m, CAP);
+        CHECK_OK(udf_fs_sync(fs));     /* on write-once media a commit uses space */
+                unsigned long long fr = fs_free(fs);
+        CHECK_OK(udf_fs_unmount(fs));
+        check_closed(img, fr);
+        fs = mount_fs(img);
+        if (fs) {
+            model_check(fs, m, CAP);
+            CHECK_OK(udf_fs_unmount(fs));
+        }
+    }
+    for (int i = 0; i < MF; i++)
+        free(m[i].data);
+    free(buf);
+}
+
+static void test_random(void)
+{
+    for (size_t fi = 0; fi < NFORMATS; fi++) {
+        const fmt_t *f = &FORMATS[fi];
+        note("%s", f->name);
+        char img[512];
+        make_image(img, sizeof(img), "random", f, 96ull << 20);
+        random_run(img, 1234 + (unsigned)fi);
+    }
+    /* write-once (VAT) volumes, as mkudffs makes them for BD-R: the device
+     * refuses any rewrite of a committed block, so a copy-on-write mistake
+     * fails the test */
+    static const char *const vat_revs[] = { "2.50", "2.60" };
+    for (size_t k = 0; k < 2; k++) {
+        note("vat%s", vat_revs[k]);
+        char img[512], cmd[800];
+        snprintf(img, sizeof(img), "%s/fs-random-vat%s.img", g_workdir, vat_revs[k]);
+        unlink(img);
+        snprintf(cmd, sizeof(cmd), "/usr/sbin/mkudffs --media-type=bdr --udfrev=%s --new-file '%s' 262144 "
+                 ">/dev/null 2>&1", vat_revs[k], img);
+        CHECK(system(cmd) == 0, "mkudffs failed");
+        random_run(img, 777 + (unsigned)k);
+    }
+    /* and as mkudf26 --write-once makes them */
+    static const uint16_t wo_revs[] = { 0x0201, 0x0250, 0x0260 };
+    for (size_t k = 0; k < 3; k++) {
+        note("wo%x", wo_revs[k]);
+        char img[512];
+        snprintf(img, sizeof(img), "%s/fs-random-wo%x.img", g_workdir, wo_revs[k]);
+        unlink(img);
+        udf_mkfs_opts_t mo = { .udf_rev = wo_revs[k], .block_size = 2048, .blocks = 262144, .create = true,
+                               .write_once = true, .uid = UINT32_MAX, .gid = UINT32_MAX, .label = "wo test" };
+        CHECK_OK(udf_mkfs(img, &mo, NULL));
+        random_run(img, 999 + (unsigned)k);
+    }
+}
+
+/* A volume made by mkudffs (2.01) and the Windows-written 2.50 reference:
+ * read every file, add some, check with udfinfo. */
+static void test_foreign(void)
+{
+    char img[512];
+    snprintf(img, sizeof(img), "%s/fs-foreign-mkudffs.img", g_workdir);
+    unlink(img);
+    char cmd[700];
+    snprintf(cmd, sizeof(cmd), "/usr/sbin/mkudffs --media-type=hd --udfrev=2.01 --blocksize=2048 "
+             "--new-file '%s' 16384 >/dev/null 2>&1", img);
+    CHECK(system(cmd) == 0, "mkudffs failed");
+    udf_fs_t *fs = mount_fs(img);
+    if (fs) {
+        CHECK_OK(mkdir_p(fs, "from-us"));
+        CHECK_OK(write_file(fs, "from-us/hello", "hello", 5));
+        unsigned long long fr = fs_free(fs);
+        CHECK_OK(udf_fs_unmount(fs));
+        check_closed(img, fr);
+    }
+    const char *win = "tests/fixtures/images/win250-populated.img";
+    if (access(win, R_OK)) {
+        note("skip Windows image (not present)");
+        return;
+    }
+    snprintf(img, sizeof(img), "%s/fs-foreign-win250.img", g_workdir);
+    snprintf(cmd, sizeof(cmd), "cp --sparse=always '%s' '%s'", win, img);
+    CHECK(system(cmd) == 0, "copy failed");
+    fs = mount_fs(img);
+    if (!fs)
+        return;
+    note("Windows image: %zu entries in the root", count_dir(fs, ""));
+    CHECK(count_dir(fs, "") > 0, "empty root");
+    uint8_t *b = malloc(1 << 20);
+    for (int i = 0; i < 200; i++) {
+        char p[64];
+        snprintf(p, sizeof(p), "added-by-linux/file-%03d", i);
+        if (i == 0)
+            CHECK_OK(mkdir_p(fs, "added-by-linux"));
+        pattern(b, (size_t)i * 977, (uint32_t)i);
+        CHECK_OK(write_file(fs, p, b, (size_t)i * 977));
+    }
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (fs) {
+        CHECK(count_dir(fs, "added-by-linux") == 200, "added dir has %zu", count_dir(fs, "added-by-linux"));
+        uint8_t *w = malloc(1 << 20);
+        ssize_t n = read_file(fs, "added-by-linux/file-150", b, 1 << 20);
+        pattern(w, 150 * 977, 150);
+        CHECK(n == 150 * 977 && !memcmp(b, w, (size_t)n), "file-150: %zd", n);
+        free(w);
+        CHECK_OK(udf_fs_unmount(fs));
+    }
+    free(b);
+}
+
+/* ------------------------------------------------------------------------- */
+
+static const struct { const char *name; void (*fn)(void); } tests[] = {
+    { "basic",     test_basic },
+    { "bigdir",    test_bigdir },
+    { "fragment",  test_fragment },
+    { "meta_extents", test_meta_extents },
+    { "holes",     test_holes },
+    { "namespace", test_namespace },
+    { "full",      test_full },
+    { "random",    test_random },
+    { "foreign",   test_foreign },
+};
+
+int main(int argc, char **argv)
+{
+    int first = 1;
+    if (argc > 1 && strchr(argv[1], '/')) {
+        g_workdir = argv[1];
+        first = 2;
+    }
+    mkdir(g_workdir, 0755);
+    int ran = 0;
+    for (size_t t = 0; t < sizeof(tests) / sizeof(tests[0]); t++) {
+        bool want = argc <= first;
+        for (int a = first; a < argc; a++)
+            if (!strcmp(argv[a], tests[t].name))
+                want = true;
+        if (!want)
+            continue;
+        int before = g_failures;
+        printf("  %s\n", tests[t].name);
+        fflush(stdout);
+        tests[t].fn();
+        printf("  %s: %s\n", tests[t].name, g_failures == before ? "ok" : "FAILED");
+        fflush(stdout);
+        ran++;
+    }
+    printf("test_fs: %d test(s), %d failure(s)\n", ran, g_failures);
+    return g_failures ? 1 : 0;
+}

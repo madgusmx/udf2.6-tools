@@ -1,0 +1,83 @@
+.TH MKUDF26 8 "December 2026" "udf-fuse" "System Administration"
+.SH NAME
+mkudf26 \- create a UDF 2.01, 2.50 or 2.60 file system
+.SH SYNOPSIS
+.B mkudf26
+[\fIoptions\fR] \fIDEVICE\fR|\fIIMAGE\fR [\fIBLOCKS\fR]
+.SH DESCRIPTION
+.B mkudf26
+writes an empty UDF file system to a hard disk, USB stick, memory card,
+partition or image file.
+Revisions 2.50 and 2.60 get a metadata partition, the layout Windows uses;
+the volumes pass Windows
+.B chkdsk
+and are readable by the Linux kernel's udf driver.
+.PP
+It is named
+.B mkudf26
+so that it never conflicts with
+.BR mkudffs (8)
+from udftools.
+.PP
+If \fIBLOCKS\fR is given, the file system has that many blocks; an \fIIMAGE\fR
+that does not exist (or any regular file) is created or resized to that size.
+Without it the whole device or file is used.
+.SH OPTIONS
+.TP
+.BR \-r ", " \-\-udfrev " " \fIREV\fR
+UDF revision: 2.01, 2.50 or 2.60 (default 2.60).
+.TP
+.BR \-b ", " \-\-blocksize " " \fISIZE\fR
+Logical block size: 512, 1024, 2048 or 4096. Default: the device's logical
+sector size; 2048 for optical drives and image files.
+.TP
+.BR \-l ", " \-\-label " " \fITEXT\fR
+Volume label (default "UDF Volume"): up to 30 Latin-1 or 15 other characters.
+.TP
+.BR \-d ", " \-\-dup\-metadata
+2.50 and later: keep a separate copy of all metadata (the metadata mirror),
+placed at the end of the partition.
+.TP
+.BR \-m ", " \-\-meta\-blocks " " \fIN\fR
+2.50 and later: size of the metadata partition in blocks (default about 0.1%
+of the volume, at least 32 blocks).
+.TP
+.BR \-s ", " \-\-speed " " \fIN\fR
+Optical write speed: the fastest the drive offers for the disc up to
+\fIN\fRx. Default: the slowest offered, at most 4x (see
+.BR udf26fs (8),
+option speed).
+.TP
+.BR \-w ", " \-\-write\-once
+Write-once layout (BD-R, DVD\(+-R): a virtual partition with a Virtual
+Allocation Table. Only the start of the medium is written; every later
+change is appended. Chosen by itself for a blank write-once disc; use it
+for an image. Incompatible with \-d and \-m.
+.TP
+.BR \-u ", " \-\-uid " " \fIUID\fR ", " \-g ", " \-\-gid " " \fIGID\fR
+Owner and group of the root directory (default: unspecified, which UDF
+readers map to the mounting user).
+.TP
+.BR \-n ", " \-\-dry\-run
+Print the layout, write nothing.
+.TP
+.BR \-f ", " \-\-force
+Format even if the device is mounted. This destroys the mounted file system.
+.TP
+.BR \-q ", " \-\-quiet
+Print only errors.
+.SH EXAMPLES
+.TP
+.B mkudf26 -l Backup /dev/sdX
+UDF 2.60 on a whole USB stick, with its sector size as block size.
+.TP
+.B mkudf26 -r 2.50 -b 512 disk.img 2097152
+A 1 GiB image for Windows interchange.
+.SH NOTES
+Rewritable optical discs (BD-RE, DVD-RW in restricted overwrite) are
+formatted through the drive, and blank BD-R/DVD\(+-R discs get the
+write-once layout (a recorded write-once disc cannot be formatted again).
+.SH SEE ALSO
+.BR udfinfo (1),
+.BR mkudffs (8),
+.BR mount (8)

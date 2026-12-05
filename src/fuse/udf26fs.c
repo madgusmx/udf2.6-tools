@@ -1,0 +1,628 @@
+/*
+ * udf26fs.c - Mount a UDF 2.01/2.50/2.60 volume read-write with FUSE
+ *
+ *   udf26fs [options] DEVICE|IMAGE MOUNTPOINT
+ *
+ * A thin adapter from the FUSE low-level API to udf_fs.h. Changes are kept
+ * in RAM and committed in the background (see docs/WRITE_ENGINE.md); a
+ * clean unmount (fusermount3 -u, umount) or SIGTERM writes everything and
+ * marks the volume closed.
+ *
+ * Part of the UDF FUSE driver. License: GPL-3.0.
+ */
+
+#define FUSE_USE_VERSION 312      /* libfuse 3.12 or later */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"   /* stray semicolons in the libfuse headers */
+#include <fuse_lowlevel.h>
+#pragma GCC diagnostic pop
+#include <limits.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "udf_dev.h"
+#include "udf_fs.h"
+
+#define UDF26FS_VERSION "0.2.0"
+#define TIMEOUT 3600.0          /* we are the only writer: the kernel may cache long */
+#define MAX_IO  (1u << 20)
+
+static udf_fs_t *g_fs;
+
+/* ------------------------------------------------------------------------- */
+/* helpers                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static uint64_t ino_in(fuse_ino_t ino) { return ino == FUSE_ROOT_ID ? UDF_FS_ROOT_INO : ino; }
+
+static void reply_entry(fuse_req_t req, int err, const struct stat *st)
+{
+    if (err) {
+        fuse_reply_err(req, -err);
+        return;
+    }
+    struct fuse_entry_param e;
+    memset(&e, 0, sizeof(e));
+    e.ino = st->st_ino;
+    e.attr = *st;
+    e.attr_timeout = TIMEOUT;
+    e.entry_timeout = TIMEOUT;
+    fuse_reply_entry(req, &e);
+}
+
+static udf_fs_ctx_t req_ctx(fuse_req_t req)
+{
+    const struct fuse_ctx *c = fuse_req_ctx(req);
+    udf_fs_ctx_t x = { c->uid, c->gid, c->umask };
+    return x;
+}
+
+/* ------------------------------------------------------------------------- */
+/* operations                                                                */
+/* ------------------------------------------------------------------------- */
+
+static void op_init(void *userdata, struct fuse_conn_info *conn)
+{
+    (void)userdata;
+    if (conn->capable & FUSE_CAP_SPLICE_READ)
+        conn->want &= ~FUSE_CAP_SPLICE_READ;
+    conn->max_write = MAX_IO;
+    conn->max_readahead = MAX_IO;
+    if (conn->capable & FUSE_CAP_ASYNC_READ)
+        conn->want |= FUSE_CAP_ASYNC_READ;
+}
+
+static void op_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
+{
+    struct stat st;
+    int err = udf_fs_lookup(g_fs, ino_in(parent), name, &st);
+    if (err == -ENOENT) {
+        /* negative entry, cached by the kernel */
+        struct fuse_entry_param e;
+        memset(&e, 0, sizeof(e));
+        e.entry_timeout = TIMEOUT;
+        fuse_reply_entry(req, &e);
+        return;
+    }
+    reply_entry(req, err, &st);
+}
+
+static void op_forget(fuse_req_t req, fuse_ino_t ino, uint64_t n)
+{
+    udf_fs_forget(g_fs, ino_in(ino), n);
+    fuse_reply_none(req);
+}
+
+static void op_forget_multi(fuse_req_t req, size_t count, struct fuse_forget_data *f)
+{
+    for (size_t i = 0; i < count; i++)
+        udf_fs_forget(g_fs, ino_in(f[i].ino), f[i].nlookup);
+    fuse_reply_none(req);
+}
+
+static void op_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
+{
+    (void)fi;
+    struct stat st;
+    int err = udf_fs_getattr(g_fs, ino_in(ino), &st);
+    if (err)
+        fuse_reply_err(req, -err);
+    else
+        fuse_reply_attr(req, &st, TIMEOUT);
+}
+
+static void op_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to_set,
+                       struct fuse_file_info *fi)
+{
+    (void)fi;
+    int set = 0;
+    if (to_set & FUSE_SET_ATTR_MODE)      set |= UDF_SET_MODE;
+    if (to_set & FUSE_SET_ATTR_UID)       set |= UDF_SET_UID;
+    if (to_set & FUSE_SET_ATTR_GID)       set |= UDF_SET_GID;
+    if (to_set & FUSE_SET_ATTR_SIZE)      set |= UDF_SET_SIZE;
+    if (to_set & FUSE_SET_ATTR_ATIME)     set |= UDF_SET_ATIME;
+    if (to_set & FUSE_SET_ATTR_MTIME)     set |= UDF_SET_MTIME;
+    if (to_set & FUSE_SET_ATTR_ATIME_NOW) set |= UDF_SET_ATIME_NOW;
+    if (to_set & FUSE_SET_ATTR_MTIME_NOW) set |= UDF_SET_MTIME_NOW;
+    struct stat st;
+    int err = udf_fs_setattr(g_fs, ino_in(ino), attr, set, &st);
+    if (err)
+        fuse_reply_err(req, -err);
+    else
+        fuse_reply_attr(req, &st, TIMEOUT);
+}
+
+static void op_readlink(fuse_req_t req, fuse_ino_t ino)
+{
+    char buf[PATH_MAX + 1];
+    int err = udf_fs_readlink(g_fs, ino_in(ino), buf, sizeof(buf));
+    if (err)
+        fuse_reply_err(req, -err);
+    else
+        fuse_reply_readlink(req, buf);
+}
+
+static void op_mknod(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode, dev_t rdev)
+{
+    (void)rdev;
+    udf_fs_ctx_t c = req_ctx(req);
+    struct stat st;
+    reply_entry(req, udf_fs_mknod(g_fs, &c, ino_in(parent), name, mode, &st), &st);
+}
+
+static void op_mkdir(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode)
+{
+    udf_fs_ctx_t c = req_ctx(req);
+    struct stat st;
+    reply_entry(req, udf_fs_mkdir(g_fs, &c, ino_in(parent), name, mode, &st), &st);
+}
+
+static void op_symlink(fuse_req_t req, const char *target, fuse_ino_t parent, const char *name)
+{
+    udf_fs_ctx_t c = req_ctx(req);
+    struct stat st;
+    reply_entry(req, udf_fs_symlink(g_fs, &c, ino_in(parent), name, target, &st), &st);
+}
+
+static void op_link(fuse_req_t req, fuse_ino_t ino, fuse_ino_t newparent, const char *newname)
+{
+    struct stat st;
+    reply_entry(req, udf_fs_link(g_fs, ino_in(ino), ino_in(newparent), newname, &st), &st);
+}
+
+static void op_unlink(fuse_req_t req, fuse_ino_t parent, const char *name)
+{
+    fuse_reply_err(req, -udf_fs_unlink(g_fs, ino_in(parent), name));
+}
+
+static void op_rmdir(fuse_req_t req, fuse_ino_t parent, const char *name)
+{
+    fuse_reply_err(req, -udf_fs_rmdir(g_fs, ino_in(parent), name));
+}
+
+static void op_rename(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_ino_t newparent,
+                      const char *newname, unsigned int flags)
+{
+    fuse_reply_err(req, -udf_fs_rename(g_fs, ino_in(parent), name, ino_in(newparent), newname, flags));
+}
+
+static void op_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
+{
+    int err = udf_fs_open(g_fs, ino_in(ino), (fi->flags & O_TRUNC) != 0);
+    if (err) {
+        fuse_reply_err(req, -err);
+        return;
+    }
+    fi->keep_cache = 1;
+    fuse_reply_open(req, fi);
+}
+
+static void op_create(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode,
+                      struct fuse_file_info *fi)
+{
+    udf_fs_ctx_t c = req_ctx(req);
+    struct stat st;
+    int err = udf_fs_mknod(g_fs, &c, ino_in(parent), name, (mode & ~S_IFMT) | S_IFREG, &st);
+    if (err == -EEXIST && !(fi->flags & O_EXCL))
+        err = udf_fs_lookup(g_fs, ino_in(parent), name, &st);
+    if (!err && (err = udf_fs_open(g_fs, st.st_ino, (fi->flags & O_TRUNC) != 0))) {
+        udf_fs_forget(g_fs, st.st_ino, 1);
+    }
+    if (err) {
+        fuse_reply_err(req, -err);
+        return;
+    }
+    struct fuse_entry_param e;
+    memset(&e, 0, sizeof(e));
+    e.ino = st.st_ino;
+    udf_fs_getattr(g_fs, st.st_ino, &e.attr);
+    e.attr_timeout = e.entry_timeout = TIMEOUT;
+    fi->keep_cache = 1;
+    if (fuse_reply_create(req, &e, fi) == -ENOENT) {
+        /* the caller went away: undo the open and the lookup */
+        udf_fs_release(g_fs, st.st_ino);
+        udf_fs_forget(g_fs, st.st_ino, 1);
+    }
+}
+
+static void op_read(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi)
+{
+    (void)fi;
+    if (size > MAX_IO)
+        size = MAX_IO;
+    char *buf = malloc(size ? size : 1);
+    if (!buf) {
+        fuse_reply_err(req, ENOMEM);
+        return;
+    }
+    ssize_t n = udf_fs_read(g_fs, ino_in(ino), buf, size, off);
+    if (n < 0)
+        fuse_reply_err(req, (int)-n);
+    else
+        fuse_reply_buf(req, buf, (size_t)n);
+    free(buf);
+}
+
+static void op_write(fuse_req_t req, fuse_ino_t ino, const char *buf, size_t size, off_t off,
+                     struct fuse_file_info *fi)
+{
+    (void)fi;
+    ssize_t n = udf_fs_write(g_fs, ino_in(ino), buf, size, off);
+    if (n < 0)
+        fuse_reply_err(req, (int)-n);
+    else
+        fuse_reply_write(req, (size_t)n);
+}
+
+static void op_flush(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
+{
+    (void)ino;
+    (void)fi;
+    fuse_reply_err(req, 0);         /* close(2) does not commit; fsync and unmount do */
+}
+
+static void op_release(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
+{
+    (void)fi;
+    fuse_reply_err(req, -udf_fs_release(g_fs, ino_in(ino)));
+}
+
+static void op_fsync(fuse_req_t req, fuse_ino_t ino, int datasync, struct fuse_file_info *fi)
+{
+    (void)ino;
+    (void)datasync;
+    (void)fi;
+    fuse_reply_err(req, -udf_fs_sync(g_fs));
+}
+
+static void op_opendir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
+{
+    struct stat st;
+    int err = udf_fs_getattr(g_fs, ino_in(ino), &st);
+    if (!err && !S_ISDIR(st.st_mode))
+        err = -ENOTDIR;
+    if (err) {
+        fuse_reply_err(req, -err);
+        return;
+    }
+    fi->cache_readdir = 1;
+    fi->keep_cache = 1;
+    fuse_reply_open(req, fi);
+}
+
+typedef struct dirbuf {
+    fuse_req_t req;
+    char      *buf;
+    size_t     size, used;
+} dirbuf_t;
+
+static int fill_entry(void *ctx, const char *name, const struct stat *st, off_t next)
+{
+    dirbuf_t *d = ctx;
+    size_t need = fuse_add_direntry(d->req, d->buf + d->used, d->size - d->used, name, st, next);
+    if (need > d->size - d->used)
+        return 1;
+    d->used += need;
+    return 0;
+}
+
+static void op_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi)
+{
+    (void)fi;
+    dirbuf_t d = { req, malloc(size), size, 0 };
+    if (!d.buf) {
+        fuse_reply_err(req, ENOMEM);
+        return;
+    }
+    int err = udf_fs_readdir(g_fs, ino_in(ino), off, fill_entry, &d);
+    if (err)
+        fuse_reply_err(req, -err);
+    else
+        fuse_reply_buf(req, d.buf, d.used);
+    free(d.buf);
+}
+
+static void op_releasedir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
+{
+    (void)ino;
+    (void)fi;
+    fuse_reply_err(req, 0);
+}
+
+static void op_fsyncdir(fuse_req_t req, fuse_ino_t ino, int datasync, struct fuse_file_info *fi)
+{
+    op_fsync(req, ino, datasync, fi);
+}
+
+static void op_statfs(fuse_req_t req, fuse_ino_t ino)
+{
+    (void)ino;
+    struct statvfs sv;
+    int err = udf_fs_statfs(g_fs, &sv);
+    if (err)
+        fuse_reply_err(req, -err);
+    else
+        fuse_reply_statfs(req, &sv);
+}
+
+static const struct fuse_lowlevel_ops OPS = {
+    .init         = op_init,
+    .lookup       = op_lookup,
+    .forget       = op_forget,
+    .forget_multi = op_forget_multi,
+    .getattr      = op_getattr,
+    .setattr      = op_setattr,
+    .readlink     = op_readlink,
+    .mknod        = op_mknod,
+    .mkdir        = op_mkdir,
+    .unlink       = op_unlink,
+    .rmdir        = op_rmdir,
+    .symlink      = op_symlink,
+    .rename       = op_rename,
+    .link         = op_link,
+    .open         = op_open,
+    .read         = op_read,
+    .write        = op_write,
+    .flush        = op_flush,
+    .release      = op_release,
+    .fsync        = op_fsync,
+    .opendir      = op_opendir,
+    .readdir      = op_readdir,
+    .releasedir   = op_releasedir,
+    .fsyncdir     = op_fsyncdir,
+    .statfs       = op_statfs,
+    .create       = op_create,
+};
+
+/* ------------------------------------------------------------------------- */
+/* options                                                                   */
+/* ------------------------------------------------------------------------- */
+
+typedef struct opts {
+    char    *device;
+    int      speed;
+    int      ro, force, close_disc, show_help, show_version, foreground, debug, single;
+    int      uid, gid;
+    unsigned commit;                /* seconds */
+    unsigned cache_mb;
+    char    *spill;
+    char    *log;
+} opts_t;
+
+#define OPT(t, p) { t, offsetof(opts_t, p), 1 }
+static const struct fuse_opt OPT_SPEC[] = {
+    OPT("ro", ro),
+    OPT("force", force),
+    OPT("close", close_disc),
+    OPT("speed=%d", speed),
+    OPT("uid=%d", uid),
+    OPT("gid=%d", gid),
+    OPT("commit=%u", commit),
+    OPT("cache=%u", cache_mb),
+    OPT("spill=%s", spill),
+    OPT("log=%s", log),
+    OPT("-h", show_help),
+    OPT("--help", show_help),
+    OPT("-V", show_version),
+    OPT("--version", show_version),
+    OPT("-f", foreground),
+    OPT("-d", debug),
+    OPT("debug", debug),
+    OPT("-s", single),
+    FUSE_OPT_END
+};
+
+static char *g_mountpoint;
+
+static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outargs)
+{
+    opts_t *o = data;
+    (void)outargs;
+    if (key == FUSE_OPT_KEY_NONOPT) {
+        if (!o->device) {
+            o->device = realpath(arg, NULL);
+            if (!o->device) {
+                fprintf(stderr, "udf26fs: %s: %s\n", arg, strerror(errno));
+                return -1;
+            }
+            return 0;
+        }
+        if (!g_mountpoint) {
+            g_mountpoint = strdup(arg);
+            return 0;
+        }
+        fprintf(stderr, "udf26fs: unexpected argument '%s'\n", arg);
+        return -1;
+    }
+    return 1;                       /* keep for FUSE (-o allow_other, ...) */
+}
+
+static void usage(void)
+{
+    printf("usage: udf26fs [options] DEVICE|IMAGE MOUNTPOINT\n"
+           "\n"
+           "Mount a UDF 2.01, 2.50 or 2.60 volume read-write.\n"
+           "\n"
+           "options:\n"
+           "  -o ro            mount read-only\n"
+           "  -o force         mount read-write even if the volume was not closed cleanly\n"
+           "  -o close         DVD-RW, BD-R, DVD±R: close the session at unmount so that other systems read it\n"
+           "  -o speed=N       optical write speed: the fastest the disc offers up to Nx (default: the\n"
+           "                   slowest it offers, at most 4x; 0 = the drive's choice)\n"
+           "  -o uid=N,gid=N   owner shown for files with no owner recorded (default: you)\n"
+           "  -o commit=SEC    commit changes at most SEC seconds after they are made (default 30)\n"
+           "  -o cache=MB      changes kept in RAM before writes wait for a commit (default 512)\n"
+           "  -o spill=DIR     let changes beyond the RAM limit overflow into a file in DIR\n"
+           "  -o log=FILE      append messages to FILE (they are discarded in the background)\n"
+           "  -o allow_other   let other users access the mount (see fuse(8))\n"
+           "  -f               stay in the foreground\n"
+           "  -d               debug: foreground, print every FUSE request\n"
+           "  -s               single-threaded\n"
+           "  -V, --version    print the version\n"
+           "  -h, --help       this help\n"
+           "\n"
+           "Changes are kept in RAM and written in the background; unmount with\n"
+           "'fusermount3 -u MOUNTPOINT' (or umount) to write everything and close the volume.\n");
+}
+
+/* ------------------------------------------------------------------------- */
+/* main                                                                      */
+/* ------------------------------------------------------------------------- */
+
+int main(int argc, char **argv)
+{
+    struct fuse_args args = FUSE_ARGS_INIT(argc, argv);
+    opts_t o = { .uid = -1, .gid = -1, .speed = -1 };
+    if (fuse_opt_parse(&args, &o, OPT_SPEC, opt_proc) == -1)
+        return 2;
+    if (o.show_version) {
+        printf("udf26fs %s (libfuse %s)\n", UDF26FS_VERSION, fuse_pkgversion());
+        return 0;
+    }
+    if (o.show_help) {
+        usage();
+        return 0;
+    }
+    if (!o.device || !g_mountpoint) {
+        usage();
+        return 2;
+    }
+    if (o.debug) {
+        o.foreground = 1;
+        fuse_opt_add_arg(&args, "-d");
+    }
+    char fsname[PATH_MAX + 16];
+    snprintf(fsname, sizeof(fsname), "-ofsname=%s,subtype=udf26,default_permissions", o.device);
+    fuse_opt_add_arg(&args, fsname);
+    if (o.ro)
+        fuse_opt_add_arg(&args, "-oro");
+    if (o.speed >= 0)
+        udf_dev_write_speed_x = (unsigned)o.speed, udf_dev_write_speed_auto = false;
+
+    /*
+     * The block cache starts a writer thread, which a fork would lose: go to
+     * the background first, and let the parent report how the mount went.
+     */
+    int pfd[2] = { -1, -1 };
+    if (!o.foreground) {
+        if (pipe(pfd)) {
+            perror("udf26fs: pipe");
+            return 1;
+        }
+        pid_t pid = fork();
+        if (pid < 0) {
+            perror("udf26fs: fork");
+            return 1;
+        }
+        if (pid > 0) {
+            close(pfd[1]);
+            char status = 1;
+            if (read(pfd[0], &status, 1) != 1)
+                status = 1;
+            if (status)
+                waitpid(pid, NULL, 0);
+            return status;
+        }
+        close(pfd[0]);
+        setsid();
+    }
+
+    udf_bc_config_t cache;
+    udf_bc_default_config(&cache);
+    if (o.commit) {
+        cache.max_age_ms = o.commit * 1000;
+        if (cache.idle_ms > cache.max_age_ms)
+            cache.idle_ms = cache.max_age_ms;
+    }
+    if (o.cache_mb)
+        cache.ram_limit = (size_t)o.cache_mb << 20;
+    if (o.spill)
+        cache.spill_dir = o.spill;
+    udf_fs_options_t fo = { .read_only = o.ro, .force = o.force, .close_disc = o.close_disc, .cache = &cache,
+                            .uid = o.uid >= 0 ? (uid_t)o.uid : getuid(),
+                            .gid = o.gid >= 0 ? (gid_t)o.gid : getgid() };
+    int rc = 1;
+    int err = udf_fs_mount(o.device, &fo, &g_fs);
+    if (err) {
+        fprintf(stderr, "udf26fs: cannot mount %s: %s\n", o.device, strerror(-err));
+        goto report;
+    }
+    if (!o.ro && !udf_fs_writable(g_fs))
+        fprintf(stderr, "udf26fs: %s is mounted read-only (see the messages above)\n", o.device);
+    if (!udf_fs_writable(g_fs))
+        fuse_opt_add_arg(&args, "-oro");
+
+    struct fuse_session *se = fuse_session_new(&args, &OPS, sizeof(OPS), NULL);
+    if (!se)
+        goto unmount_udf;
+    if (fuse_set_signal_handlers(se))
+        goto destroy;
+    if (fuse_session_mount(se, g_mountpoint))
+        goto signals;
+
+    if (!o.foreground) {
+        char ok = 0;
+        if (write(pfd[1], &ok, 1) != 1)
+            perror("udf26fs: write");
+        close(pfd[1]);
+        pfd[1] = -1;
+        if (chdir("/"))
+            perror("udf26fs: chdir");
+        int nul = open("/dev/null", O_RDWR);
+        int logfd = o.log ? open(o.log, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
+        if (nul >= 0) {
+            dup2(nul, 0);
+            dup2(nul, 1);
+            dup2(logfd >= 0 ? logfd : nul, 2);
+            if (nul > 2)
+                close(nul);
+        }
+        if (logfd > 2)
+            close(logfd);
+    }
+
+    if (o.single) {
+        rc = fuse_session_loop(se) ? 1 : 0;
+    } else {
+        struct fuse_loop_config *lc = fuse_loop_cfg_create();
+        fuse_loop_cfg_set_clone_fd(lc, 0);
+        fuse_loop_cfg_set_max_threads(lc, 16);
+        rc = fuse_session_loop_mt(se, lc) ? 1 : 0;
+        fuse_loop_cfg_destroy(lc);
+    }
+    fuse_session_unmount(se);
+signals:
+    fuse_remove_signal_handlers(se);
+destroy:
+    fuse_session_destroy(se);
+unmount_udf:
+    err = udf_fs_unmount(g_fs);             /* writes everything, closes the volume */
+    if (err) {
+        fprintf(stderr, "udf26fs: final commit of %s failed: %s\n", o.device, strerror(-err));
+        rc = 1;
+    }
+report:
+    if (pfd[1] >= 0) {
+        char st = 1;
+        if (write(pfd[1], &st, 1) != 1)
+            rc = 1;
+        close(pfd[1]);
+    }
+    fuse_opt_free_args(&args);
+    free(o.device);
+    free(g_mountpoint);
+    return rc;
+}

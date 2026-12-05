@@ -1,0 +1,4 @@
+numfiles=316
+numdirs=8
+lvid=WIN250
+x-pmap1=metadata partition:8192 file:512 mirror:2592 bitmap:513 alloc:32 align:32 duplicate:0 size:1048576 extents:1

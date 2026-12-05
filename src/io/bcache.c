@@ -1,0 +1,1239 @@
+/*
+ * bcache.c - Epoch-based block cache with non-blocking background commits
+ *
+ * See include/udf_bcache.h for the model. Implementation notes:
+ *
+ *  - One mutex (bc->mu) protects every structure here. It is held only for
+ *    memory operations and, when file data spills over, for short pwrites
+ *    to the local staging file. It is never held during medium I/O.
+ *  - Each cached block is an entry. The hash table maps an LBA to its
+ *    newest version. An entry is CLEAN (equal to the medium), DIRTY
+ *    (changed in the current epoch) or FROZEN (part of the epoch being
+ *    committed). FROZEN entries are immutable: a write to one creates a new
+ *    DIRTY entry that replaces it in the hash ("detaching" the frozen one),
+ *    so the writer thread can read frozen data without locking.
+ *  - Only the writer thread frees frozen entries, after the commit.
+ *
+ * Part of the UDF FUSE driver. License: GPL-3.0.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "udf_bcache.h"
+
+#define MiB (1024ull * 1024ull)
+#define GiB (1024ull * MiB)
+#define MAX_MISS_RUN 256            /* blocks per medium read on a cache miss */
+
+enum { ST_CLEAN = 0, ST_DIRTY, ST_FROZEN };
+
+typedef struct bc_entry {
+    uint64_t         lba;
+    struct bc_entry *hnext;         /* hash chain */
+    struct bc_entry *lprev, *lnext; /* clean LRU list */
+    uint8_t         *data;          /* contents in RAM, or NULL if spilled */
+    int64_t          slot;          /* spill slot, or -1 */
+    uint8_t          cls;
+    uint8_t          state;
+    bool             in_hash;
+    bool             failed;        /* writer only: this block was not written */
+} bc_entry_t;
+
+typedef struct {
+    bc_entry_t **v;
+    size_t       n, cap;
+} entvec_t;
+
+struct udf_bcache {
+    udf_dev_t       *dev;
+    udf_bc_config_t  cfg;
+    uint32_t         bs;
+
+    pthread_mutex_t  mu;
+    pthread_cond_t   writer_cv;     /* wakes the writer thread */
+    pthread_cond_t   done_cv;       /* a commit finished (sync waiters) */
+    pthread_cond_t   space_cv;      /* staging space was released (throttled writers) */
+    pthread_t        thread;
+    bool             thread_started;
+
+    /* LBA -> newest entry */
+    bc_entry_t     **htab;
+    size_t           hsize, hcount;
+
+    /* clean read cache, most recently used first */
+    bc_entry_t      *lru_head, *lru_tail;
+    uint64_t         clean_bytes;
+
+    entvec_t         cur;           /* DIRTY entries of the current epoch */
+    entvec_t         frozen;        /* entries of the epoch being committed */
+    uint64_t         cur_epoch;
+    uint64_t         frozen_epoch;
+    uint64_t         committed_epoch;   /* highest epoch fully on the medium */
+    uint64_t         done_epoch;        /* highest epoch whose commit was attempted */
+    uint64_t         sync_req;          /* highest epoch someone is waiting for */
+    int              last_err;
+    uint64_t         last_err_epoch;
+    bool             failing;           /* the last commit attempt failed */
+
+    uint64_t         cur_bytes;         /* bytes dirty in the current epoch */
+    uint64_t         ram_dirty_bytes;   /* dirty + frozen data held in RAM */
+    uint64_t         first_dirty_ms, last_write_ms;
+    uint64_t         retry_at_ms;
+    unsigned         backoff_ms;
+
+    /* spill-over file for file data */
+    int              spill_fd;
+    bool             spill_failed;
+    int64_t         *spill_free;
+    size_t           spill_nfree, spill_freecap;
+    int64_t          spill_next;
+    uint64_t         spill_used;
+
+    uint64_t         evict_gen;     /* bumped whenever an entry leaves the hash */
+    unsigned         throttled;
+    bool             stop, kick, in_snapshot, writer_exited;
+    bool             append;        /* write-once medium: commit in address order */
+    bool             ext_pending;   /* filesystem changes not yet serialized */
+
+    uint8_t         *scratch;       /* one block, used under mu */
+    uint8_t         *scratch2;      /* one block, used under mu */
+    uint8_t         *runbuf;        /* writer thread only */
+    size_t           runbuf_blocks;
+
+    uint64_t         commits, commit_errors, blocks_committed, throttle_waits;
+};
+
+/* ------------------------------------------------------------------------- */
+/* helpers                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void cond_wait_until(pthread_cond_t *cv, pthread_mutex_t *mu, uint64_t deadline_ms)
+{
+    struct timespec ts = { (time_t)(deadline_ms / 1000), (long)(deadline_ms % 1000) * 1000000L };
+    pthread_cond_timedwait(cv, mu, &ts);
+}
+
+static int vec_push(entvec_t *v, bc_entry_t *e)
+{
+    if (v->n == v->cap) {
+        size_t cap = v->cap ? v->cap * 2 : 1024;
+        bc_entry_t **nv = realloc(v->v, cap * sizeof(*nv));
+        if (!nv)
+            return -ENOMEM;
+        v->v = nv;
+        v->cap = cap;
+    }
+    v->v[v->n++] = e;
+    return 0;
+}
+
+/* --- hash table --- */
+
+static size_t hidx(const udf_bcache_t *bc, uint64_t lba)
+{
+    return (size_t)((lba * 0x9E3779B97F4A7C15ull) >> 17) & (bc->hsize - 1);
+}
+
+static bc_entry_t *h_find(udf_bcache_t *bc, uint64_t lba)
+{
+    for (bc_entry_t *e = bc->htab[hidx(bc, lba)]; e; e = e->hnext)
+        if (e->lba == lba)
+            return e;
+    return NULL;
+}
+
+static void h_grow(udf_bcache_t *bc)
+{
+    size_t nsize = bc->hsize * 2;
+    bc_entry_t **nt = calloc(nsize, sizeof(*nt));
+    if (!nt)
+        return;                     /* keep the old table; chains just get longer */
+    bc_entry_t **old = bc->htab;
+    size_t osize = bc->hsize;
+    bc->htab = nt;
+    bc->hsize = nsize;
+    for (size_t i = 0; i < osize; i++) {
+        for (bc_entry_t *e = old[i], *next; e; e = next) {
+            next = e->hnext;
+            size_t k = hidx(bc, e->lba);
+            e->hnext = nt[k];
+            nt[k] = e;
+        }
+    }
+    free(old);
+}
+
+static void h_insert(udf_bcache_t *bc, bc_entry_t *e)
+{
+    if (bc->hcount >= bc->hsize)
+        h_grow(bc);
+    size_t k = hidx(bc, e->lba);
+    e->hnext = bc->htab[k];
+    bc->htab[k] = e;
+    e->in_hash = true;
+    bc->hcount++;
+}
+
+static void h_remove(udf_bcache_t *bc, bc_entry_t *e)
+{
+    bc_entry_t **pp = &bc->htab[hidx(bc, e->lba)];
+    while (*pp && *pp != e)
+        pp = &(*pp)->hnext;
+    if (*pp) {
+        *pp = e->hnext;
+        bc->hcount--;
+    }
+    e->hnext = NULL;
+    e->in_hash = false;
+    bc->evict_gen++;
+}
+
+/* --- clean LRU --- */
+
+static void lru_unlink(udf_bcache_t *bc, bc_entry_t *e)
+{
+    if (e->lprev) e->lprev->lnext = e->lnext; else bc->lru_head = e->lnext;
+    if (e->lnext) e->lnext->lprev = e->lprev; else bc->lru_tail = e->lprev;
+    e->lprev = e->lnext = NULL;
+}
+
+static void lru_push_head(udf_bcache_t *bc, bc_entry_t *e)
+{
+    e->lprev = NULL;
+    e->lnext = bc->lru_head;
+    if (bc->lru_head) bc->lru_head->lprev = e; else bc->lru_tail = e;
+    bc->lru_head = e;
+}
+
+static void lru_trim(udf_bcache_t *bc)
+{
+    while (bc->clean_bytes > bc->cfg.clean_limit && bc->lru_tail) {
+        bc_entry_t *e = bc->lru_tail;
+        lru_unlink(bc, e);
+        h_remove(bc, e);
+        bc->clean_bytes -= bc->bs;
+        free(e->data);
+        free(e);
+    }
+}
+
+/* --- spill file --- */
+
+static int64_t spill_alloc(udf_bcache_t *bc)
+{
+    if (!bc->cfg.spill_dir || bc->spill_failed)
+        return -1;
+    if (bc->spill_used + bc->bs > bc->cfg.spill_limit)
+        return -1;
+    if (bc->spill_fd < 0) {
+        char path[4096];
+        snprintf(path, sizeof(path), "%s/udf-fuse-spill-XXXXXX", bc->cfg.spill_dir);
+        bc->spill_fd = mkostemp(path, O_CLOEXEC);
+        if (bc->spill_fd < 0) {
+            bc->spill_failed = true;
+            return -1;
+        }
+        unlink(path);               /* anonymous: vanishes when we exit */
+    }
+    bc->spill_used += bc->bs;
+    if (bc->spill_nfree > 0)
+        return bc->spill_free[--bc->spill_nfree];
+    return bc->spill_next++;
+}
+
+static void spill_release(udf_bcache_t *bc, int64_t slot)
+{
+    if (slot < 0)
+        return;
+    bc->spill_used -= bc->bs;
+    if (bc->spill_nfree == bc->spill_freecap) {
+        size_t cap = bc->spill_freecap ? bc->spill_freecap * 2 : 1024;
+        int64_t *nf = realloc(bc->spill_free, cap * sizeof(*nf));
+        if (!nf)
+            return;                 /* leak one slot rather than fail */
+        bc->spill_free = nf;
+        bc->spill_freecap = cap;
+    }
+    bc->spill_free[bc->spill_nfree++] = slot;
+}
+
+static int spill_io(udf_bcache_t *bc, bool write, int64_t slot, void *buf)
+{
+    off_t off = (off_t)slot * bc->bs;
+    size_t done = 0;
+    while (done < bc->bs) {
+        ssize_t n = write ? pwrite(bc->spill_fd, (uint8_t *)buf + done, bc->bs - done, off + done)
+                          : pread(bc->spill_fd, (uint8_t *)buf + done, bc->bs - done, off + done);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return n < 0 ? -errno : -EIO;
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+/* Copy an entry's contents into buf. */
+static int entry_load(udf_bcache_t *bc, const bc_entry_t *e, void *buf)
+{
+    if (e->data) {
+        memcpy(buf, e->data, bc->bs);
+        return 0;
+    }
+    return spill_io(bc, false, e->slot, buf);
+}
+
+/* Release an entry that is no longer referenced (dirty/frozen accounting). */
+static void entry_free_dirty(udf_bcache_t *bc, bc_entry_t *e)
+{
+    if (e->data)
+        bc->ram_dirty_bytes -= bc->bs;
+    spill_release(bc, e->slot);
+    free(e->data);
+    free(e);
+}
+
+/*
+ * Give entry e (fresh, clean or a new COW copy, not yet dirty) the full-block
+ * contents src as dirty data. File data spills to the staging file when RAM
+ * is over its limit.
+ */
+static int entry_store(udf_bcache_t *bc, bc_entry_t *e, const void *src)
+{
+    if (e->cls == UDF_BC_DATA && bc->ram_dirty_bytes + bc->bs > bc->cfg.ram_limit) {
+        int64_t slot = spill_alloc(bc);
+        if (slot >= 0) {
+            if (spill_io(bc, true, slot, (void *)src) == 0) {
+                free(e->data);
+                e->data = NULL;
+                e->slot = slot;
+                return 0;
+            }
+            spill_release(bc, slot);
+            bc->spill_failed = true;    /* staging disk trouble: keep data in RAM */
+        }
+    }
+    if (!e->data) {
+        e->data = malloc(bc->bs);
+        if (!e->data)
+            return -ENOMEM;
+    }
+    memcpy(e->data, src, bc->bs);
+    bc->ram_dirty_bytes += bc->bs;
+    return 0;
+}
+
+static void mark_dirty_current(udf_bcache_t *bc, bc_entry_t *e)
+{
+    e->state = ST_DIRTY;
+    if (vec_push(&bc->cur, e) < 0) {
+        /* Out of memory for the epoch list: nothing safe to do but abort. */
+        fprintf(stderr, "udf-fuse: out of memory in block cache\n");
+        abort();
+    }
+    bc->cur_bytes += bc->bs;
+    if (bc->cur.n == 1) {
+        bc->first_dirty_ms = now_ms();
+        pthread_cond_signal(&bc->writer_cv);
+    } else if (bc->cur_bytes == bc->cfg.dirty_trigger) {
+        pthread_cond_signal(&bc->writer_cv);
+    }
+}
+
+/*
+ * Apply a write to one block. Called with mu held.
+ * base: the block's current contents read from the medium, or NULL.
+ * If the block is not cached, the write is partial, UDF_BC_F_NEW is not set
+ * and base is NULL, sets *need_base and changes nothing.
+ * is_new: the block was just allocated; whatever is cached for it belongs to
+ * a previous owner, so the bytes not written become zeros.
+ */
+static int write_block_locked(udf_bcache_t *bc, uint64_t lba, uint32_t off, uint32_t len,
+                              const void *src, udf_bc_class_t cls, bool is_new,
+                              const void *base, bool *need_base)
+{
+    bc_entry_t *e = h_find(bc, lba);
+    bool full = (off == 0 && len == bc->bs);
+    int err;
+
+    if (e && e->state == ST_DIRTY) {
+        /* Already changed in this epoch: modify in place. */
+        e->cls = (uint8_t)cls;
+        if (e->data) {
+            if (is_new && !full)
+                memset(e->data, 0, bc->bs);
+            memcpy(e->data + off, src, len);
+            return 0;
+        }
+        if (full)
+            return spill_io(bc, true, e->slot, (void *)src);
+        if (is_new)
+            memset(bc->scratch2, 0, bc->bs);
+        else if ((err = spill_io(bc, false, e->slot, bc->scratch2)) < 0)
+            return err;
+        memcpy(bc->scratch2 + off, src, len);
+        return spill_io(bc, true, e->slot, bc->scratch2);
+    }
+
+    /* Build the full new contents. */
+    const void *contents = src;
+    if (!full) {
+        if (is_new) {
+            memset(bc->scratch, 0, bc->bs);
+        } else if (e) {
+            if ((err = entry_load(bc, e, bc->scratch)) < 0)
+                return err;
+        } else if (base) {
+            memcpy(bc->scratch, base, bc->bs);
+        } else {
+            *need_base = true;
+            return 0;
+        }
+        memcpy(bc->scratch + off, src, len);
+        contents = bc->scratch;
+    }
+
+    if (e && e->state == ST_CLEAN) {
+        /* Reuse the clean entry as the dirty version. */
+        lru_unlink(bc, e);
+        if (e->data)
+            bc->clean_bytes -= bc->bs;
+        e->cls = (uint8_t)cls;
+        if ((err = entry_store(bc, e, contents)) < 0) {
+            h_remove(bc, e);
+            free(e->data);
+            free(e);
+            return err;
+        }
+    } else {
+        /* Not cached, or frozen: create a new version (copy-on-write). */
+        bc_entry_t *n = calloc(1, sizeof(*n));
+        if (!n)
+            return -ENOMEM;
+        n->lba = lba;
+        n->slot = -1;
+        n->cls = (uint8_t)cls;
+        if ((err = entry_store(bc, n, contents)) < 0) {
+            free(n);
+            return err;
+        }
+        if (e)
+            h_remove(bc, e);        /* the frozen version stays with its epoch */
+        h_insert(bc, n);
+        e = n;
+    }
+    mark_dirty_current(bc, e);
+    return 0;
+}
+
+static int check_range(udf_bcache_t *bc, uint64_t lba, uint64_t count)
+{
+    if (bc->dev->read_only)
+        return -EROFS;
+    if (count == 0 || lba + count > bc->dev->total_blocks || lba + count < lba)
+        return -ENOSPC;
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* public API: reads and writes                                              */
+/* ------------------------------------------------------------------------- */
+
+int udf_bc_write(udf_bcache_t *bc, uint64_t lba, uint32_t count, const void *buf,
+                 udf_bc_class_t cls)
+{
+    int err = check_range(bc, lba, count);
+    if (err || cls >= UDF_BC_NCLASSES)
+        return err ? err : -EINVAL;
+
+    pthread_mutex_lock(&bc->mu);
+    for (uint32_t i = 0; i < count && !err; i++)
+        err = write_block_locked(bc, lba + i, 0, bc->bs, (const uint8_t *)buf + (size_t)i * bc->bs,
+                                 cls, false, NULL, NULL);
+    bc->last_write_ms = now_ms();
+    pthread_mutex_unlock(&bc->mu);
+    return err;
+}
+
+int udf_bc_write_partial(udf_bcache_t *bc, uint64_t lba, uint32_t off, uint32_t len,
+                         const void *buf, udf_bc_class_t cls, unsigned flags)
+{
+    int err = check_range(bc, lba, 1);
+    if (err)
+        return err;
+    if (cls >= UDF_BC_NCLASSES || off >= bc->bs || len == 0 || len > bc->bs - off)
+        return -EINVAL;
+
+    uint8_t *base = NULL;
+    pthread_mutex_lock(&bc->mu);
+    for (;;) {
+        bool need_base = false;
+        err = write_block_locked(bc, lba, off, len, buf, cls, flags & UDF_BC_F_NEW, base, &need_base);
+        if (err || !need_base)
+            break;
+
+        /* Read the current contents without holding the lock, then retry.
+         * If an entry left the cache meanwhile, our read may be stale: redo it. */
+        uint64_t gen = bc->evict_gen;
+        pthread_mutex_unlock(&bc->mu);
+        if (!base && !(base = malloc(bc->bs))) {
+            pthread_mutex_lock(&bc->mu);
+            err = -ENOMEM;
+            break;
+        }
+        err = udf_dev_read(bc->dev, lba, 1, base);
+        pthread_mutex_lock(&bc->mu);
+        if (err)
+            break;
+        if (gen != bc->evict_gen && !h_find(bc, lba)) {
+            free(base);
+            base = NULL;
+        }
+    }
+    bc->last_write_ms = now_ms();
+    pthread_mutex_unlock(&bc->mu);
+    free(base);
+    return err;
+}
+
+int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
+{
+    uint8_t *out = buf;
+    uint32_t i = 0;
+    int err = 0;
+
+    if (count == 0 || lba + count > bc->dev->total_blocks)
+        return -EINVAL;
+
+    pthread_mutex_lock(&bc->mu);
+    while (i < count) {
+        bc_entry_t *e = h_find(bc, lba + i);
+        if (e) {
+            if ((err = entry_load(bc, e, out + (size_t)i * bc->bs)) < 0)
+                break;
+            if (e->state == ST_CLEAN) {
+                lru_unlink(bc, e);
+                lru_push_head(bc, e);
+            }
+            i++;
+            continue;
+        }
+
+        /* Read the run of uncached blocks from the medium, unlocked. */
+        uint32_t j = i + 1;
+        while (j < count && j - i < MAX_MISS_RUN && !h_find(bc, lba + j))
+            j++;
+        /* Read ahead: extend the medium read past the request over blocks
+         * not cached (they are kept as clean copies below). */
+        uint32_t ra = 0;
+        uint8_t *rabuf = NULL;
+        if (j == count && bc->cfg.readahead > j - i && bc->cfg.clean_limit > 0) {
+            uint64_t stop = lba + i + bc->cfg.readahead;
+            if (stop > bc->dev->total_blocks)
+                stop = bc->dev->total_blocks;
+            uint64_t k = lba + j;
+            while (k < stop && !h_find(bc, k))
+                k++;
+            ra = (uint32_t)(k - (lba + j));
+            if (ra && !(rabuf = malloc((size_t)(j - i + ra) * bc->bs)))
+                ra = 0;
+        }
+        uint64_t gen = bc->evict_gen;
+        pthread_mutex_unlock(&bc->mu);
+        if (ra) {
+            err = udf_dev_read(bc->dev, lba + i, j - i + ra, rabuf);
+            if (!err)
+                memcpy(out + (size_t)i * bc->bs, rabuf, (size_t)(j - i) * bc->bs);
+        } else {
+            err = udf_dev_read(bc->dev, lba + i, j - i, out + (size_t)i * bc->bs);
+        }
+        pthread_mutex_lock(&bc->mu);
+        if (err) {
+            free(rabuf);
+            break;
+        }
+
+        /* Keep a clean copy, unless the cache changed meanwhile. */
+        if (gen == bc->evict_gen && bc->cfg.clean_limit > 0) {
+            for (uint32_t k = i; k < j + ra; k++) {
+                if (h_find(bc, lba + k))
+                    continue;
+                bc_entry_t *n = calloc(1, sizeof(*n));
+                if (!n || !(n->data = malloc(bc->bs))) {
+                    free(n);
+                    break;
+                }
+                memcpy(n->data, rabuf ? rabuf + (size_t)(k - i) * bc->bs : out + (size_t)k * bc->bs, bc->bs);
+                n->lba = lba + k;
+                n->slot = -1;
+                n->state = ST_CLEAN;
+                h_insert(bc, n);
+                lru_push_head(bc, n);
+                bc->clean_bytes += bc->bs;
+            }
+            lru_trim(bc);
+        }
+        free(rabuf);
+        i = j;
+    }
+    pthread_mutex_unlock(&bc->mu);
+    return err;
+}
+
+/* ------------------------------------------------------------------------- */
+/* public API: flow control and durability                                   */
+/* ------------------------------------------------------------------------- */
+
+static bool staging_full(udf_bcache_t *bc, size_t bytes)
+{
+    if (bc->ram_dirty_bytes + bytes <= bc->cfg.ram_limit)
+        return false;
+    if (bc->cfg.spill_dir && !bc->spill_failed && bc->spill_used + bytes <= bc->cfg.spill_limit)
+        return false;
+    return true;
+}
+
+void udf_bc_throttle(udf_bcache_t *bc, size_t bytes)
+{
+    pthread_mutex_lock(&bc->mu);
+    while (!bc->stop && !bc->writer_exited && !bc->failing && staging_full(bc, bytes)) {
+        bc->throttled++;
+        bc->throttle_waits++;
+        pthread_cond_signal(&bc->writer_cv);
+        pthread_cond_wait(&bc->space_cv, &bc->mu);
+        bc->throttled--;
+    }
+    pthread_mutex_unlock(&bc->mu);
+}
+
+int udf_bc_sync(udf_bcache_t *bc)
+{
+    int err = 0;
+    pthread_mutex_lock(&bc->mu);
+
+    uint64_t target = 0;
+    if (bc->cur.n > 0 || bc->ext_pending)
+        target = bc->cur_epoch;
+    else if (bc->frozen.n > 0)
+        target = bc->frozen_epoch;
+
+    if (target && bc->failing && bc->cur.n > 0) {
+        err = bc->last_err;         /* the medium is refusing writes right now */
+    } else if (target) {
+        if (bc->sync_req < target)
+            bc->sync_req = target;
+        pthread_cond_signal(&bc->writer_cv);
+        while (bc->done_epoch < target && !bc->writer_exited)
+            pthread_cond_wait(&bc->done_cv, &bc->mu);
+        if (bc->done_epoch < target)
+            err = -EIO;
+        else if (bc->last_err_epoch >= target)
+            err = bc->last_err;
+    }
+    pthread_mutex_unlock(&bc->mu);
+    return err;
+}
+
+void udf_bc_kick(udf_bcache_t *bc)
+{
+    pthread_mutex_lock(&bc->mu);
+    bc->kick = true;
+    pthread_cond_signal(&bc->writer_cv);
+    pthread_mutex_unlock(&bc->mu);
+}
+
+uint64_t udf_bc_freeze(udf_bcache_t *bc)
+{
+    uint64_t epoch = 0;
+    pthread_mutex_lock(&bc->mu);
+    if (bc->in_snapshot && bc->frozen.n == 0 && bc->cur.n > 0) {
+        entvec_t t = bc->frozen;
+        bc->frozen = bc->cur;
+        bc->cur = t;
+        bc->cur.n = 0;
+        for (size_t i = 0; i < bc->frozen.n; i++)
+            bc->frozen.v[i]->state = ST_FROZEN;
+        epoch = bc->frozen_epoch = bc->cur_epoch++;
+        bc->cur_bytes = 0;
+        bc->first_dirty_ms = 0;
+    }
+    pthread_mutex_unlock(&bc->mu);
+    return epoch;
+}
+
+/* ------------------------------------------------------------------------- */
+/* writer thread                                                             */
+/* ------------------------------------------------------------------------- */
+
+static int cmp_lba(const void *a, const void *b)
+{
+    const bc_entry_t *x = *(bc_entry_t *const *)a, *y = *(bc_entry_t *const *)b;
+    return (x->lba > y->lba) - (x->lba < y->lba);
+}
+
+static int cmp_entry(const void *a, const void *b)
+{
+    const bc_entry_t *x = *(bc_entry_t *const *)a, *y = *(bc_entry_t *const *)b;
+    if (x->cls != y->cls)
+        return x->cls < y->cls ? -1 : 1;
+    return (x->lba > y->lba) - (x->lba < y->lba);
+}
+
+static void mark_failed(entvec_t *v, size_t from, size_t to)
+{
+    for (size_t k = from; k < to; k++)
+        v->v[k]->failed = true;
+}
+
+/*
+ * Committing an epoch
+ *
+ * The frozen entries are written in groups: contiguous blocks (up to
+ * max_run), or blocks sharing a write unit, each group widened to whole
+ * write units. Blocks inside a widened group that are not part of it
+ * ("fill") must be written with the right contents:
+ *   - a block of an earlier group of this epoch: its new contents (that is
+ *     what the medium holds by then);
+ *   - a block of a later group: the medium's old contents (it is written,
+ *     in order, by its own group; writing it early would break the
+ *     data-before-metadata order);
+ *   - any other block: the medium's contents, from a clean cached copy or
+ *     read from the medium.
+ * Medium reads for a batch of groups are all done before the batch is
+ * written: on DVD-RW every switch between reading and writing costs about
+ * half a second, and reading one group's fill just before writing it made
+ * a commit of 800 groups take twenty minutes.
+ */
+typedef struct {
+    size_t   i, j;          /* frozen entries [i, j) */
+    uint64_t a, b;          /* blocks written [a, b) */
+    uint64_t fill_off;      /* first fill block of the group in the batch buffer */
+} bc_group_t;
+
+typedef struct { uint64_t lba; size_t k; } fz_idx_t;
+
+static int cmp_fz_idx(const void *x, const void *y)
+{
+    const fz_idx_t *p = x, *q = y;
+    return (p->lba > q->lba) - (p->lba < q->lba);
+}
+
+/* frozen index of block lba, or SIZE_MAX */
+static size_t fz_find(const fz_idx_t *ix, size_t n, uint64_t lba)
+{
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (ix[mid].lba < lba)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < n && ix[lo].lba == lba ? ix[lo].k : SIZE_MAX;
+}
+
+typedef struct { uint64_t lba; uint8_t *dst; } fill_req_t;
+
+static int cmp_fill_req(const void *x, const void *y)
+{
+    const fill_req_t *p = x, *q = y;
+    return (p->lba > q->lba) - (p->lba < q->lba);
+}
+
+#define FILL_BATCH_BYTES (32u << 20)
+
+/*
+ * Prepare the fill blocks of groups [g0, g1) into fbuf: copies from frozen
+ * entries and clean cache entries, then the rest read from the medium in
+ * ascending order, adjacent blocks in one read.
+ */
+static int prepare_fill(udf_bcache_t *bc, bc_group_t *G, size_t g0, size_t g1, const fz_idx_t *ix,
+                        const uint32_t *grp_of, uint8_t *fbuf)
+{
+    entvec_t *fz = &bc->frozen;
+    size_t nreq = 0, cap = 0;
+    fill_req_t *req = NULL;
+    int err = 0;
+
+    pthread_mutex_lock(&bc->mu);
+    for (size_t g = g0; g < g1 && !err; g++) {
+        uint64_t off = G[g].fill_off - G[g0].fill_off;
+        size_t k = G[g].i;
+        for (uint64_t l = G[g].a; l < G[g].b; l++) {
+            if (k < G[g].j && fz->v[k]->lba == l) {
+                k++;
+                continue;                       /* part of the group */
+            }
+            uint8_t *dst = fbuf + off++ * bc->bs;
+            size_t f = fz_find(ix, fz->n, l);
+            if (f != SIZE_MAX && grp_of[f] < g) {
+                if ((err = entry_load(bc, fz->v[f], dst)) < 0)
+                    break;
+                continue;                       /* written earlier in this epoch */
+            }
+            bc_entry_t *e = f == SIZE_MAX ? h_find(bc, l) : NULL;
+            if (e && e->state == ST_CLEAN && e->data) {
+                memcpy(dst, e->data, bc->bs);
+                continue;
+            }
+            if (nreq == cap) {
+                cap = cap ? 2 * cap : 256;
+                fill_req_t *nr = realloc(req, cap * sizeof(*req));
+                if (!nr) {
+                    err = -ENOMEM;
+                    break;
+                }
+                req = nr;
+            }
+            req[nreq++] = (fill_req_t){ l, dst };
+        }
+    }
+    pthread_mutex_unlock(&bc->mu);
+
+    if (!err && nreq) {
+        qsort(req, nreq, sizeof(*req), cmp_fill_req);
+        for (size_t r = 0; r < nreq && !err;) {
+            size_t q = r + 1;
+            while (q < nreq && req[q].lba <= req[q - 1].lba + 1 && req[q].lba - req[r].lba < bc->runbuf_blocks)
+                q++;
+            uint64_t n = req[q - 1].lba - req[r].lba + 1;
+            err = udf_dev_read(bc->dev, req[r].lba, (uint32_t)n, bc->runbuf);
+            for (size_t t = r; t < q && !err; t++)
+                memcpy(req[t].dst, bc->runbuf + (req[t].lba - req[r].lba) * bc->bs, bc->bs);
+            r = q;
+        }
+    }
+    free(req);
+    return err;
+}
+
+/* Write group g: its entries and its prepared fill blocks. */
+static int write_group(udf_bcache_t *bc, const bc_group_t *gr, const uint8_t *fill)
+{
+    entvec_t *fz = &bc->frozen;
+    size_t k = gr->i;
+    int err = 0;
+    for (uint64_t l = gr->a; l < gr->b && !err; l++) {
+        uint8_t *dst = bc->runbuf + (l - gr->a) * bc->bs;
+        if (k < gr->j && fz->v[k]->lba == l)
+            err = entry_load(bc, fz->v[k++], dst);
+        else
+            memcpy(dst, fill, bc->bs), fill += bc->bs;
+    }
+    if (!err)
+        err = udf_dev_write(bc->dev, gr->a, (uint32_t)(gr->b - gr->a), bc->runbuf);
+    if (err) {
+        mark_failed(fz, gr->i, gr->j);
+        if (bc->cfg.on_error)
+            bc->cfg.on_error(bc->cfg.on_error_arg, gr->a, (uint32_t)(gr->b - gr->a), err);
+    }
+    return err;
+}
+
+/* Write the frozen epoch to the medium. Runs without the lock. */
+static int commit_frozen(udf_bcache_t *bc, uint64_t *written)
+{
+    entvec_t *fz = &bc->frozen;
+    uint64_t wu = bc->dev->write_unit ? bc->dev->write_unit : 1;
+    uint64_t sh = bc->dev->align_shift;
+    uint64_t maxb = bc->cfg.max_run / bc->bs;
+    bool unsynced = false;
+    int err = 0;
+
+    if (fz->n == 0)
+        return 0;
+    /* Write-once media take blocks in address order only; there the VAT,
+     * written last at the highest address, is what commits the epoch, so
+     * address order alone keeps everything before it durable first. */
+    bool by_lba = bc->append;
+    qsort(fz->v, fz->n, sizeof(fz->v[0]), by_lba ? cmp_lba : cmp_entry);
+
+    /* plan the groups */
+    bc_group_t *G = malloc(fz->n * sizeof(*G));
+    uint32_t *grp_of = malloc(fz->n * sizeof(*grp_of));
+    fz_idx_t *ix = malloc(fz->n * sizeof(*ix));
+    if (!G || !grp_of || !ix) {
+        free(G), free(grp_of), free(ix);
+        mark_failed(fz, 0, fz->n);
+        return -ENOMEM;
+    }
+    size_t ng = 0;
+    uint64_t fills = 0;
+    for (size_t i = 0; i < fz->n;) {
+        uint8_t cls = fz->v[i]->cls;
+        size_t j = i + 1;
+        uint64_t start = fz->v[i]->lba, last = start;
+        while (j < fz->n && (by_lba || fz->v[j]->cls == cls)) {
+            uint64_t l = fz->v[j]->lba;
+            bool same_unit = ((l + sh) / wu == (last + sh) / wu);
+            bool contiguous = (l == last + 1) && !((l + sh) % wu == 0 && l - start >= maxb);
+            if (!same_unit && !contiguous)
+                break;
+            last = l;
+            j++;
+        }
+        uint64_t a = (start + sh) / wu * wu, b = ((last + sh) / wu + 1) * wu - sh;
+        a = a >= sh ? a - sh : 0;
+        if (b > bc->dev->total_blocks)
+            b = bc->dev->total_blocks;
+        G[ng] = (bc_group_t){ i, j, a, b, fills };
+        fills += (b - a) - (j - i);
+        for (size_t k = i; k < j; k++) {
+            grp_of[k] = (uint32_t)ng;
+            ix[k] = (fz_idx_t){ fz->v[k]->lba, k };
+        }
+        ng++;
+        i = j;
+    }
+    qsort(ix, fz->n, sizeof(*ix), cmp_fz_idx);
+
+    /* batches: fill prepared (reads), then the groups written in order */
+    uint8_t *fbuf = NULL;
+    for (size_t g0 = 0; g0 < ng && !err;) {
+        size_t g1 = g0 + 1;
+        while (g1 < ng && (G[g1].fill_off - G[g0].fill_off + (G[g1].b - G[g1].a)) * bc->bs <= FILL_BATCH_BYTES)
+            g1++;
+        uint64_t nfill = (g1 < ng ? G[g1].fill_off : fills) - G[g0].fill_off;
+        free(fbuf);
+        fbuf = nfill ? malloc(nfill * bc->bs) : NULL;
+        if (nfill && !fbuf) {
+            err = -ENOMEM;
+            break;
+        }
+        if (nfill && (err = prepare_fill(bc, G, g0, g1, ix, grp_of, fbuf)) < 0)
+            break;
+        for (size_t g = g0; g < g1 && !err; g++) {
+            uint8_t cls = fz->v[G[g].i]->cls;
+            /* Barriers: file data must be durable before any metadata, and
+             * everything else before the integrity descriptor / VAT. */
+            if (!by_lba && unsynced && (cls == UDF_BC_LVID || cls == UDF_BC_VAT ||
+                             (cls > UDF_BC_DATA && fz->v[G[g].i - 1]->cls == UDF_BC_DATA))) {
+                if ((err = udf_dev_sync(bc->dev)) < 0)
+                    break;
+                unsynced = false;
+            }
+            if ((err = write_group(bc, &G[g], fbuf ? fbuf + (G[g].fill_off - G[g0].fill_off) * bc->bs : NULL)) == 0) {
+                *written += G[g].j - G[g].i;
+                unsynced = true;
+            }
+        }
+        g0 = g1;
+    }
+    free(fbuf);
+    free(G), free(grp_of), free(ix);
+
+    if (!err && unsynced)
+        err = udf_dev_sync(bc->dev);
+
+    if (err)
+        mark_failed(fz, 0, fz->n);  /* durability unknown: retry the whole epoch */
+    return err;
+}
+
+/* After a commit: release, clean or re-dirty the frozen entries. With mu held. */
+static void finish_commit(udf_bcache_t *bc)
+{
+    entvec_t *fz = &bc->frozen;
+    for (size_t k = 0; k < fz->n; k++) {
+        bc_entry_t *e = fz->v[k];
+        if (!e->in_hash) {
+            entry_free_dirty(bc, e);            /* superseded by a newer version */
+        } else if (e->failed) {
+            e->failed = false;
+            mark_dirty_current(bc, e);          /* back to the current epoch */
+        } else if (e->data && bc->cfg.clean_limit > 0) {
+            e->state = ST_CLEAN;                /* keep as read cache */
+            bc->ram_dirty_bytes -= bc->bs;
+            bc->clean_bytes += bc->bs;
+            lru_push_head(bc, e);
+        } else {
+            h_remove(bc, e);
+            entry_free_dirty(bc, e);
+        }
+    }
+    fz->n = 0;
+    lru_trim(bc);
+}
+
+static void *writer_main(void *arg)
+{
+    udf_bcache_t *bc = arg;
+
+    pthread_mutex_lock(&bc->mu);
+    for (;;) {
+        uint64_t now = now_ms();
+        bool due = false;
+        uint64_t deadline = UINT64_MAX;
+
+        if (bc->cur.n == 0 && !bc->ext_pending) {
+            bc->kick = false;
+            if (bc->stop)
+                break;
+        } else if (bc->stop) {
+            due = true;                 /* final commit: ignore back-off */
+        } else {
+            /* After a failure, unwritten blocks are retried as soon as the
+             * back-off expires, whatever the normal timers say. */
+            due = bc->kick || bc->throttled || bc->failing || bc->sync_req > bc->done_epoch ||
+                  bc->cur_bytes >= bc->cfg.dirty_trigger;
+            if (!due) {
+                uint64_t idle_dl = bc->last_write_ms + bc->cfg.idle_ms;
+                uint64_t age_dl = bc->first_dirty_ms + bc->cfg.max_age_ms;
+                deadline = idle_dl < age_dl ? idle_dl : age_dl;
+                due = now >= deadline;
+            }
+            if (due && bc->failing && now < bc->retry_at_ms) {
+                due = false;            /* the medium failed recently: back off */
+                deadline = bc->retry_at_ms;
+            }
+        }
+
+        if (!due) {
+            if (deadline == UINT64_MAX)
+                pthread_cond_wait(&bc->writer_cv, &bc->mu);
+            else
+                cond_wait_until(&bc->writer_cv, &bc->mu, deadline);
+            continue;
+        }
+
+        bc->kick = false;
+        bc->in_snapshot = true;
+        bc->ext_pending = false;        /* the snapshot serializes everything up to now */
+        pthread_mutex_unlock(&bc->mu);
+        if (bc->cfg.snapshot)
+            bc->cfg.snapshot(bc, bc->cfg.snapshot_arg);
+        else
+            udf_bc_freeze(bc);
+        pthread_mutex_lock(&bc->mu);
+        bc->in_snapshot = false;
+        if (bc->frozen.n == 0) {
+            if (bc->cur.n == 0 && !bc->ext_pending && bc->sync_req > bc->done_epoch) {
+                /* Nothing to write after all: this epoch is trivially done. */
+                uint64_t e = bc->cur_epoch++;
+                bc->done_epoch = bc->committed_epoch = e;
+                pthread_cond_broadcast(&bc->done_cv);
+            }
+            continue;
+        }
+
+        uint64_t epoch = bc->frozen_epoch;
+        pthread_mutex_unlock(&bc->mu);
+        uint64_t written = 0;
+        int err = commit_frozen(bc, &written);
+        pthread_mutex_lock(&bc->mu);
+        bc->blocks_committed += written;
+
+        finish_commit(bc);
+        bc->done_epoch = epoch;
+        bc->commits++;
+        if (err) {
+            bc->commit_errors++;
+            bc->last_err = err;
+            bc->last_err_epoch = epoch;
+            bc->failing = true;
+            bc->retry_at_ms = now_ms() + bc->backoff_ms;
+            bc->backoff_ms = bc->backoff_ms * 2 > bc->cfg.retry_max_ms ? bc->cfg.retry_max_ms
+                                                                       : bc->backoff_ms * 2;
+        } else {
+            bc->committed_epoch = epoch;
+            bc->failing = false;
+            bc->backoff_ms = bc->cfg.retry_min_ms;
+        }
+        if (!err && bc->cfg.on_committed) {
+            pthread_mutex_unlock(&bc->mu);
+            bc->cfg.on_committed(bc->cfg.on_committed_arg, epoch);
+            pthread_mutex_lock(&bc->mu);
+        }
+        pthread_cond_broadcast(&bc->done_cv);
+        pthread_cond_broadcast(&bc->space_cv);
+
+        if (err && bc->stop)
+            break;                      /* unmounting on a failing medium: give up */
+    }
+    bc->writer_exited = true;
+    pthread_cond_broadcast(&bc->done_cv);
+    pthread_cond_broadcast(&bc->space_cv);
+    pthread_mutex_unlock(&bc->mu);
+    return NULL;
+}
+
+/* ------------------------------------------------------------------------- */
+/* lifecycle                                                                 */
+/* ------------------------------------------------------------------------- */
+
+void udf_bc_default_config(udf_bc_config_t *cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->ram_limit = 512 * MiB;
+    cfg->clean_limit = 64 * MiB;
+    cfg->spill_limit = 16 * GiB;
+    cfg->idle_ms = 5000;
+    cfg->max_age_ms = 30000;
+    cfg->dirty_trigger = 256 * MiB;
+    cfg->max_run = 4 * MiB;
+    cfg->retry_min_ms = 5000;
+    cfg->retry_max_ms = 60000;
+}
+
+int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out)
+{
+    udf_bcache_t *bc = calloc(1, sizeof(*bc));
+    if (!bc)
+        return -ENOMEM;
+
+    bc->dev = dev;
+    bc->bs = dev->block_size;
+    if (cfg)
+        bc->cfg = *cfg;
+    else
+        udf_bc_default_config(&bc->cfg);
+    if (bc->cfg.max_run < bc->bs)
+        bc->cfg.max_run = bc->bs;
+    if (bc->cfg.dirty_trigger == 0)
+        bc->cfg.dirty_trigger = bc->bs;
+    bc->cfg.dirty_trigger = (bc->cfg.dirty_trigger + bc->bs - 1) / bc->bs * bc->bs;
+    if (bc->cfg.retry_min_ms == 0)
+        bc->cfg.retry_min_ms = 1;
+    if (bc->cfg.retry_max_ms < bc->cfg.retry_min_ms)
+        bc->cfg.retry_max_ms = bc->cfg.retry_min_ms;
+    bc->backoff_ms = bc->cfg.retry_min_ms;
+    bc->cur_epoch = 1;
+    bc->spill_fd = -1;
+
+    if (bc->cfg.readahead == 0 && dev->kind == UDF_DEV_OPTICAL)
+        bc->cfg.readahead = 128;
+    uint32_t wu = dev->write_unit ? dev->write_unit : 1;
+    bc->runbuf_blocks = bc->cfg.max_run / bc->bs + 2 * (size_t)wu;
+    bc->hsize = 1 << 16;
+    bc->htab = calloc(bc->hsize, sizeof(*bc->htab));
+    bc->scratch = malloc(bc->bs);
+    bc->scratch2 = malloc(bc->bs);
+    bc->runbuf = malloc(bc->runbuf_blocks * bc->bs);
+    if (!bc->htab || !bc->scratch || !bc->scratch2 || !bc->runbuf)
+        goto fail;
+
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_mutex_init(&bc->mu, NULL);
+    pthread_cond_init(&bc->writer_cv, &ca);
+    pthread_cond_init(&bc->done_cv, &ca);
+    pthread_cond_init(&bc->space_cv, &ca);
+    pthread_condattr_destroy(&ca);
+
+    if (pthread_create(&bc->thread, NULL, writer_main, bc) != 0)
+        goto fail;
+    bc->thread_started = true;
+    *out = bc;
+    return 0;
+
+fail:
+    free(bc->htab);
+    free(bc->scratch);
+    free(bc->scratch2);
+    free(bc->runbuf);
+    free(bc);
+    return -ENOMEM;
+}
+
+int udf_bc_destroy(udf_bcache_t *bc)
+{
+    if (!bc)
+        return 0;
+
+    pthread_mutex_lock(&bc->mu);
+    bc->stop = true;
+    pthread_cond_broadcast(&bc->writer_cv);
+    pthread_cond_broadcast(&bc->space_cv);
+    pthread_mutex_unlock(&bc->mu);
+    if (bc->thread_started)
+        pthread_join(bc->thread, NULL);
+
+    int err = 0;
+    if (bc->cur.n > 0)
+        err = bc->last_err ? bc->last_err : -EIO;   /* changes that never reached the medium */
+
+    for (size_t i = 0; i < bc->hsize; i++) {
+        for (bc_entry_t *e = bc->htab[i], *next; e; e = next) {
+            next = e->hnext;
+            free(e->data);
+            free(e);
+        }
+    }
+    if (bc->spill_fd >= 0)
+        close(bc->spill_fd);
+    pthread_mutex_destroy(&bc->mu);
+    pthread_cond_destroy(&bc->writer_cv);
+    pthread_cond_destroy(&bc->done_cv);
+    pthread_cond_destroy(&bc->space_cv);
+    free(bc->cur.v);
+    free(bc->frozen.v);
+    free(bc->spill_free);
+    free(bc->htab);
+    free(bc->scratch);
+    free(bc->scratch2);
+    free(bc->runbuf);
+    free(bc);
+    return err;
+}
+
+void udf_bc_get_stats(udf_bcache_t *bc, udf_bc_stats_t *st)
+{
+    pthread_mutex_lock(&bc->mu);
+    st->dirty_blocks = bc->cur.n;
+    st->frozen_blocks = bc->frozen.n;
+    st->ram_dirty_bytes = bc->ram_dirty_bytes;
+    st->spill_bytes = bc->spill_used;
+    st->clean_bytes = bc->clean_bytes;
+    st->current_epoch = bc->cur_epoch;
+    st->committed_epoch = bc->committed_epoch;
+    st->commits = bc->commits;
+    st->commit_errors = bc->commit_errors;
+    st->blocks_committed = bc->blocks_committed;
+    st->throttle_waits = bc->throttle_waits;
+    pthread_mutex_unlock(&bc->mu);
+}
+
+void udf_bc_note_pending(udf_bcache_t *bc)
+{
+    pthread_mutex_lock(&bc->mu);
+    if (!bc->ext_pending && bc->cur.n == 0)
+        bc->first_dirty_ms = now_ms();
+    bc->ext_pending = true;
+    bc->last_write_ms = now_ms();
+    pthread_mutex_unlock(&bc->mu);
+}
+
+uint64_t udf_bc_current_epoch(udf_bcache_t *bc)
+{
+    pthread_mutex_lock(&bc->mu);
+    uint64_t e = bc->cur_epoch;
+    pthread_mutex_unlock(&bc->mu);
+    return e;
+}
+
+void udf_bc_set_append(udf_bcache_t *bc, bool on)
+{
+    pthread_mutex_lock(&bc->mu);
+    bc->append = on;
+    pthread_mutex_unlock(&bc->mu);
+}

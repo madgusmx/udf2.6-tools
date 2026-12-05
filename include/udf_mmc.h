@@ -1,0 +1,133 @@
+/*
+ * udf_mmc.h - SCSI MultiMedia Commands (MMC) for optical drives
+ *
+ * What the driver needs to know about a rewritable optical medium before it
+ * writes: the current profile (DVD-RW restricted overwrite, DVD+RW, BD-RE...),
+ * how the medium is formatted, and the physical write unit (packet or
+ * cluster) that every write must cover completely and be aligned to.
+ *
+ * Written from the MMC-6 specification. Commands go through SG_IO on the
+ * open file descriptor of the drive (/dev/srN or /dev/sgN).
+ *
+ * Part of the UDF FUSE driver. License: GPL-3.0.
+ */
+
+#ifndef UDF_MMC_H
+#define UDF_MMC_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* MMC profiles we know by name (GET CONFIGURATION, current profile) */
+enum {
+    MMC_PROF_NONE      = 0x0000,
+    MMC_PROF_CD_ROM    = 0x0008,
+    MMC_PROF_CD_R      = 0x0009,
+    MMC_PROF_CD_RW     = 0x000A,
+    MMC_PROF_DVD_ROM   = 0x0010,
+    MMC_PROF_DVD_R     = 0x0011,
+    MMC_PROF_DVD_RAM   = 0x0012,
+    MMC_PROF_DVD_RW_RO = 0x0013,    /* restricted overwrite */
+    MMC_PROF_DVD_RW_SEQ = 0x0014,   /* sequential recording */
+    MMC_PROF_DVD_R_DL  = 0x0015,
+    MMC_PROF_DVD_PLUS_RW = 0x001A,
+    MMC_PROF_DVD_PLUS_R  = 0x001B,
+    MMC_PROF_DVD_PLUS_R_DL = 0x002B,
+    MMC_PROF_BD_ROM    = 0x0040,
+    MMC_PROF_BD_R_SRM  = 0x0041,
+    MMC_PROF_BD_R_RRM  = 0x0042,
+    MMC_PROF_BD_RE     = 0x0043,
+};
+
+typedef struct udf_mmc_info {
+    uint16_t profile;           /* current profile, MMC_PROF_* */
+    bool     random_writable;   /* feature 0020h current: plain WRITE anywhere */
+    bool     restricted_ovw;    /* feature 002Ch current (DVD-RW restricted overwrite) */
+
+    /* READ DISC INFORMATION */
+    uint8_t  disc_status;       /* 0 empty, 1 incomplete/appendable, 2 complete, 3 other */
+    uint8_t  last_session_state;/* 0 empty, 1 incomplete, 2 reserved/damaged, 3 complete */
+    bool     erasable;
+    uint8_t  bg_format_status;  /* DVD+RW/BD background format: 0 none, 1 started, 2 in progress, 3 done */
+
+    /* READ TRACK INFORMATION, track 1 */
+    uint16_t track;             /* the track below: 1, or on write-once media the last one (the open one) */
+    uint16_t sessions;
+    uint32_t track_start;       /* first LBA of that track */
+    uint32_t track_size;        /* blocks */
+    uint32_t free_blocks;
+    uint32_t next_writable;     /* valid if nwa_valid */
+    bool     nwa_valid;
+    bool     packet;            /* packet/incremental track */
+    bool     fixed_packet;
+    uint32_t packet_size;       /* fixed packet size in blocks (0 if none) */
+
+    /* READ CAPACITY and READ FORMAT CAPACITIES */
+    uint32_t capacity;          /* readable blocks (last LBA + 1) */
+    uint32_t formatted_blocks;  /* current/maximum capacity descriptor */
+    uint8_t  formatted_type;    /* descriptor type: 1 unformatted, 2 formatted, 3 none */
+
+    /* derived */
+    uint32_t write_unit;        /* blocks every write must cover, aligned to align_base */
+    uint32_t align_base;        /* write units are counted from this LBA */
+    bool     writable;          /* a medium this driver can write in place */
+    bool     write_once;        /* DVD-R, DVD+R, BD-R: recorded in order, never rewritten (VAT) */
+    bool     quick_grow;        /* DVD-RW RO: format 13h (quick grow) offered: a closed disc can reopen */
+    const char *why_not;        /* reason when !writable */
+} udf_mmc_info_t;
+
+/*
+ * Send one command. dir: 0 none, 1 from device (read), 2 to device (write).
+ * On a CHECK CONDITION, *sense_key/asc/ascq (if given) receive the sense
+ * data. Returns 0, -EIO for a command the drive rejected, or a negative
+ * errno from the ioctl.
+ */
+int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf,
+                size_t len, unsigned timeout_ms, uint8_t sense[3]);
+
+/* Fill *info for the medium in the drive. Returns 0 or a negative errno. */
+int udf_mmc_probe(int fd, udf_mmc_info_t *info);
+
+/* Name of a profile, e.g. "BD-RE" ("unknown" if not known). */
+const char *udf_mmc_profile_name(uint16_t profile);
+
+/* Wait while the drive reports "becoming ready"/"operation in progress",
+ * up to max_s seconds. 0, or -EIO with the sense in sense[] (may be NULL). */
+int udf_mmc_wait_ready(int fd, unsigned max_s, uint8_t sense[3]);
+
+/* DVD-RW in restricted overwrite, quick formatted (intermediate state):
+ * CLOSE SESSION makes the drive complete the disc so that any system reads
+ * what is written (it pads a short disc to its minimum size). */
+int udf_mmc_close_session(int fd, uint8_t sense[3]);
+
+/* Write-once disc: close the open track, then the session; the disc stays
+ * appendable (a new session can follow) and every system reads it. */
+int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3]);
+
+/* The reverse: FORMAT UNIT 13h (quick grow) reopens a closed DVD-RW so that
+ * it can be extended again; what is written stays. */
+int udf_mmc_quick_grow(int fd, uint8_t sense[3]);
+
+/* Limit the write speed to `x` times the medium's base speed (CD 176.4,
+ * DVD 1385, BD 4495 kB/s): SET STREAMING, else SET CD SPEED. Some discs
+ * are misidentified by drive firmware as faster than they are and burned
+ * too fast, unusable; the driver writes at 4x unless told otherwise. */
+int udf_mmc_set_write_speed(int fd, const udf_mmc_info_t *in, unsigned x, uint8_t sense[3]);
+int udf_mmc_set_write_speed_kbs(int fd, const udf_mmc_info_t *in, uint32_t kbs, uint8_t sense[3]);
+
+/* Base speed (1x) of the medium in kB/s: CD 176, DVD 1385, BD 4495. */
+unsigned udf_mmc_base_kbs(uint16_t profile);
+
+/* The write speeds the drive offers for the loaded disc, in kB/s
+ * (GET PERFORMANCE, write speed descriptors). Returns how many (<= max). */
+int udf_mmc_write_speeds(int fd, unsigned *kbs, int max);
+
+/* The write speed the drive reports as selected, in kB/s (mode page 2Ah). */
+int udf_mmc_write_speed(int fd, unsigned *kbs);
+
+/* DVD-R/DVD-RW sequential: select incremental recording in the write
+ * parameters mode page (05h) before the first write. */
+int udf_mmc_set_incremental(int fd, uint8_t sense[3]);
+
+#endif /* UDF_MMC_H */

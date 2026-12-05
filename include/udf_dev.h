@@ -1,0 +1,110 @@
+/*
+ * udf_dev.h - Block device layer
+ *
+ * Thin, thread-safe access to the underlying medium (image file, block
+ * device such as a USB stick, or optical drive) in units of UDF logical
+ * blocks. All I/O uses pread/pwrite, so any number of threads may read
+ * while the commit thread writes, without sharing a file offset.
+ *
+ * Design notes:
+ *  - Retries are deliberately bounded (default 2). Scratched discs and
+ *    unreliable drives tend to lock up when pushed with many retries, and
+ *    a disc can be lost for good after 10-15 attempts.
+ *  - The simulated-throughput and fault-injection fields exist for tests
+ *    and benchmarks; they are inert when left at zero.
+ *
+ * Part of the UDF FUSE driver. License: GPL-3.0.
+ */
+
+#ifndef UDF_DEV_H
+#define UDF_DEV_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "udf_mmc.h"
+
+typedef enum udf_dev_kind {
+    UDF_DEV_IMAGE = 0,      /* regular file */
+    UDF_DEV_BLOCK,          /* block device (USB stick, disk, partition) */
+    UDF_DEV_OPTICAL         /* CD/DVD/BD drive (SCSI/MMC, e.g. /dev/sr0) */
+} udf_dev_kind_t;
+
+enum udf_dev_op { UDF_DEV_OP_READ = 0, UDF_DEV_OP_WRITE, UDF_DEV_OP_SYNC };
+
+typedef struct udf_dev {
+    int             fd;
+    udf_dev_kind_t  kind;
+    bool            read_only;
+    uint32_t        block_size;     /* UDF logical block size in bytes */
+    uint64_t        total_blocks;   /* medium size in blocks */
+    uint32_t        write_unit;     /* physical write unit in blocks (1, 16 for DVD, 32 for BD) */
+    uint32_t        align_shift;    /* write units start at LBAs = -align_shift (mod write_unit) */
+    unsigned        max_retries;    /* extra attempts after a failed I/O (default 2) */
+
+    /* Optical drives: what the drive reported when opened */
+    bool            have_mmc;       /* I/O goes through SG_IO READ/WRITE (10) */
+    udf_mmc_info_t  mmc;
+    _Atomic uint32_t max_xfer;      /* blocks per SCSI command (halved when the drive refuses more) */
+    uint8_t         last_sense[3];  /* key, ASC, ASCQ of the last failed command */
+    bool            seq_grow;       /* written in order: quick-formatted DVD-RW */
+    bool            write_once;     /* written in order, never rewritten: DVD±R, BD-R (or an image of one) */
+    uint64_t        last_recorded;  /* write-once disc: last readable recorded block + 1; 0 = unknown */
+    uint64_t        session_start;  /* write-once disc: first block of the open session */
+    atomic_uint_fast64_t seq_end;   /* first block never written (seq_grow) */
+    atomic_uint_fast64_t blocks_filled; /* zeros written to close gaps (seq_grow) */
+
+    /* Test/benchmark hooks (0 = disabled) */
+    uint64_t        sim_write_bps;  /* simulate a medium that writes this many bytes/s */
+    uint64_t        fault_start;    /* writes touching [fault_start, fault_end) fail with EIO */
+    uint64_t        fault_end;
+    void          (*trace)(void *arg, int op, uint64_t lba, uint32_t count, const void *buf);
+    void           *trace_arg;
+
+    /* Statistics */
+    atomic_uint_fast64_t reads, writes, blocks_read, blocks_written, errors, syncs;
+    atomic_uint_fast64_t ns_read, ns_write, ns_sync;    /* time spent in the medium */
+} udf_dev_t;
+
+/*
+ * Open a medium. block_size is the UDF logical block size (normally 2048).
+ * Returns 0 or a negative errno.
+ */
+/* Optical write speed, in multiples of the medium's base speed, set when a
+ * drive is opened for writing. By default (udf_dev_write_speed_auto) the
+ * slowest speed the drive offers for the disc, and never above 4x; set
+ * udf_dev_write_speed_x (and clear _auto) to write at the fastest offered
+ * speed up to it; 0 leaves the choice to the drive. */
+extern unsigned udf_dev_write_speed_x;
+extern bool     udf_dev_write_speed_auto;
+
+int  udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size);
+/* DVD-RW written in order: close the session so that any system reads it
+ * (see udf_mmc_close_session). 0 if there is nothing to close. */
+int  udf_dev_close_disc(udf_dev_t *dev);
+
+void udf_dev_close(udf_dev_t *dev);
+
+/* Read/write count blocks starting at lba. Return 0 or a negative errno. */
+int  udf_dev_read(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf);
+int  udf_dev_write(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *buf);
+
+/*
+ * Make everything written so far durable: fsync, plus SCSI SYNCHRONIZE
+ * CACHE on optical drives (flushes the drive's own write buffer).
+ */
+int  udf_dev_sync(udf_dev_t *dev);
+
+/*
+ * Treat the medium as write-once: blocks below `written` exist and can never
+ * be written again (-EPERM); writes past the written area fill the gap with zeros
+ * first; reads past it give zeros. total_blocks may grow the medium (an
+ * image file of a write-once disc holds only what is written).
+ */
+void udf_dev_set_write_once(udf_dev_t *dev, uint64_t written, uint64_t total_blocks);
+
+/* One line of I/O statistics (counts, blocks, time) into buf. */
+void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len);
+
+#endif /* UDF_DEV_H */
