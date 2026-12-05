@@ -1,7 +1,7 @@
 #!/bin/bash
 # t04_optical.sh - udf26fs on a real rewritable optical disc (in the test VM).
 #
-#   t04_optical.sh bdre|dvdrw|dvdplusrw
+#   t04_optical.sh bdre|dvdrw|dvdplusrw|dvdram
 #
 # Formats the disc with mkudf26 (quick: nothing beyond what UDF needs),
 # rsyncs /usr/share/man into it through udf26fs, unmounts, and checks every
@@ -13,6 +13,7 @@
 #   bdre   UDF_BDRE  (default: the USB MATSHITA BD-MLT UJ260)
 #   dvdrw  UDF_DVDRW (default: the ASUS DRW-24F1ST)
 #   dvdplusrw UDF_DVDPRW (default: the ASUS DRW-24F1ST)
+#   dvdram UDF_DVDRAM (default: the ASUS DRW-24F1ST)
 set -uo pipefail
 BIN=/opt/udf-test/bin
 WORK=/opt/udf-test/work/t04
@@ -21,7 +22,8 @@ case "${1:-}" in
     bdre)  DEV="${UDF_BDRE:-$(ls /dev/disk/by-id/usb-MATSHITA_BD-MLT_UJ260* 2>/dev/null | head -1)}" ;;
     dvdrw) DEV="${UDF_DVDRW:-$(ls /dev/disk/by-id/ata-ASUS_DRW-24F1ST* 2>/dev/null | head -1)}" ;;
     dvdplusrw) DEV="${UDF_DVDPRW:-$(ls /dev/disk/by-id/ata-ASUS_DRW-24F1ST* 2>/dev/null | head -1)}" ;;
-    *) echo "usage: $0 bdre|dvdrw|dvdplusrw" >&2; exit 2 ;;
+    dvdram) DEV="${UDF_DVDRAM:-$(ls /dev/disk/by-id/ata-ASUS_DRW-24F1ST* 2>/dev/null | head -1)}" ;;
+    *) echo "usage: $0 bdre|dvdrw|dvdplusrw|dvdram" >&2; exit 2 ;;
 esac
 [ -n "$DEV" ] && [ -e "$DEV" ] || { echo "  FAIL  no drive for '$1' in this VM"; exit 1; }
 

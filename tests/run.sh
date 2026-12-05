@@ -50,7 +50,8 @@ win.ours250|windows interop driver udf250 metadata-growth|windows|udf26fs writes
 win.ours260|windows interop driver udf260 metadata-growth|windows|same, UDF 2.60|tests/run-windows.sh ours2.60
 media.bdre|media optical driver kernel udf260|media|real BD-RE: mkudf26, udf26fs rsync + changes, checked by udf26fs and kernel (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh bdre
 media.dvdrw|media optical driver udf260|media|real quick-formatted DVD-RW: same, grows as written (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh dvdrw
-media.dvdplusrw|media optical driver udf260|media|real quick-formatted DVD+RW: same, grows as written (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh dvdplusrw
+media.dvdplusrw|media optical driver udf260|media|real DVD+RW: same (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh dvdplusrw
+media.dvdram|media optical driver udf260|media|real DVD-RAM: same (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh dvdram
 EOF
 )
 
