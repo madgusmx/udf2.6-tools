@@ -1,0 +1,64 @@
+#!/bin/sh
+# mount.udf26 - mount(8) helper for udf26fs.
+#
+#   mount -t udf26 DEVICE DIR [-o options]      (or "udf26" in /etc/fstab)
+#
+# Installed also as /sbin/mount.udf (setup.sh --transparent), it takes every
+# UDF mount -- mount -t udf, /etc/fstab, the desktop's automounter (udisks2)
+# -- through udf26fs, the way ntfs-3g takes over NTFS. If udf26fs cannot
+# mount a volume, mount.udf falls back to the kernel's udf driver.
+#
+# Options: those of udf26fs (ro, uid=, gid=, force, close, speed=, commit=,
+# cache=, log=) and the generic nosuid, nodev, noexec; options meant for
+# other drivers or for mount itself (iocharset=, umask=, relatime, ...) are
+# ignored.
+#
+# Part of udf2.6-tools. License: GPL-3.0.
+
+PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+name=$(basename "$0")
+fallback=0
+[ "$name" = mount.udf ] && fallback=1
+
+[ $# -ge 2 ] || { echo "usage: $name DEVICE DIR [-sfnv] [-o options]" >&2; exit 1; }
+dev=$1 dir=$2
+shift 2
+opts="" fake=0 verbose=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) opts="${opts:+$opts,}$2"; shift ;;
+        -o*) opts="${opts:+$opts,}${1#-o}" ;;
+        -f) fake=1 ;;
+        -v) verbose=1 ;;
+        -r) opts="${opts:+$opts,}ro" ;;
+        -w) opts="${opts:+$opts,}rw" ;;
+        -t|-N) shift ;;
+        -s|-n|-i) ;;
+    esac
+    shift
+done
+
+keep=""
+add() { keep="${keep:+$keep,}$1"; }
+IFS=,
+for o in $opts; do
+    case "$o" in
+        ro|force|close|nosuid|nodev|noexec|uid=*|gid=*|speed=*|commit=*|cache=*|log=*) add "$o" ;;
+        allow_other|default_permissions) ;;              # always set below
+        *) [ $verbose -eq 1 ] && echo "$name: ignoring option '$o'" >&2 ;;
+    esac
+done
+unset IFS
+# root mounts for everyone (the desktop mounts as root for a user)
+[ "$(id -u)" -eq 0 ] && add allow_other
+
+[ $fake -eq 1 ] && exit 0
+[ $verbose -eq 1 ] && echo "$name: udf26fs ${keep:+-o $keep} $dev $dir" >&2
+if udf26fs ${keep:+-o "$keep"} "$dev" "$dir"; then
+    exit 0
+fi
+if [ $fallback -eq 1 ]; then
+    echo "$name: udf26fs could not mount $dev; using the kernel's udf driver" >&2
+    exec mount -i -t udf ${opts:+-o "$opts"} "$dev" "$dir"
+fi
+exit 32

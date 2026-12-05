@@ -44,15 +44,15 @@ Rewritable optical discs (December 2026, tested on real drives):
   disc is open only `udf26fs` reads it; `udf26fs -o close` (or
   `udf-drive --close`) closes it at unmount so that every system reads it,
   and the next read-write mount reopens it in seconds.
-- DVD+RW and DVD-RAM use the same code but have not been tested on real
-  discs yet.
+- **DVD+RW** and **DVD-RAM**: written in place like a disk, no format step
+  beyond `mkudf26`.
 
 Optical I/O goes straight to the drive (SCSI commands through SG_IO):
 writes in whole packets/clusters, reads ahead 256 KiB, and learns how much
 each drive takes per command. `udf-drive /dev/srN` shows what the driver
 sees in a drive.
 
-Write-once volumes (VAT: BD-R, DVD-R, DVD+R; tested on real BD-R and DVD-R):
+Write-once volumes (VAT: BD-R, DVD-R, DVD+R; tested on real discs):
 
 - volumes with a Virtual Allocation Table are read and written: every
   change is appended after what is already recorded, and each commit ends
@@ -65,6 +65,33 @@ Write-once volumes (VAT: BD-R, DVD-R, DVD+R; tested on real BD-R and DVD-R):
   kernel then reads it. The disc stays appendable: the next read-write
   mount starts a new session (on BD-R it costs nothing; on DVD-R each
   closed session costs a border, about 56 MB the first time, 12 MB after)
+
+Write speed: optical discs are written at the slowest speed the drive
+offers for the disc, never above 4x; `-o speed=N` (`mkudf26 --speed N`)
+allows the fastest offered up to Nx. Some drive firmware takes a disc for
+faster than it is and ruins it by burning it too fast; when the drive
+offers nothing within the limit, the disc is not written.
+
+### Media tested
+
+Real discs, each written by `mkudf26` and `udf26fs` (formatting, a full
+copy, changes, a 50 MB file, unmount) and then checked file by file by
+`udf26fs` and by the Linux kernel. Drives: ASUS DRW-24F1ST (SATA),
+Panasonic UJ260 (USB).
+
+| Medium   | Drive  | Speed used | Result | Notes |
+|----------|--------|-----------:|--------|-------|
+| BD-RE    | UJ260  | drive's    | pass   | quick format without spares (31h) |
+| BD-R     | UJ260  | drive's    | pass   | VAT, two sessions, close; no cost per session |
+| DVD-RW   | ASUS   | drive's    | pass   | quick format; grows as written; `-o close` / reopen |
+| DVD-R    | ASUS   | drive's    | pass   | VAT, two sessions; border ≈56 MB, then ≈12 MB |
+| DVD+RW   | ASUS   | 6x         | pass (`udf26fs`); kernel check pending | disc offered only 6x/8x |
+| DVD+R    | UJ260  | 2.4x       | pass   | VAT, two sessions, close |
+| DVD-RAM  | ASUS   | 2x         | pass   | also reads a volume written by another system |
+| CD-R     | —      | —          | not yet | needs packet writing |
+| CD-RW    | —      | —          | not yet | needs packet writing |
+
+"Drive's": tested before the speed limit existed.
 
 In progress: **damaged areas** (blocks that fail to write are avoided and
 reported).

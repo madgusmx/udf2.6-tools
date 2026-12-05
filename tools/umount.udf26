@@ -1,0 +1,45 @@
+#!/bin/sh
+# umount.udf26 - umount(8) helper for udf26fs mounts (installed as
+# /sbin/umount.fuse.udf26).
+#
+# Unmounting a FUSE file system returns at once, while udf26fs is still
+# writing its last changes and closing the volume. This helper waits until
+# udf26fs has exited, so that "umount" (and the desktop's eject, which
+# unmounts first) returns only when everything is on the medium.
+#
+# Part of udf2.6-tools. License: GPL-3.0.
+
+PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+[ $# -ge 1 ] || { echo "usage: umount.udf26 DIR [options]" >&2; exit 1; }
+target=$1
+shift
+dir=$(findmnt -n -o TARGET --target "$target" 2>/dev/null | head -1)
+[ -n "$dir" ] || dir=$target
+src=$(findmnt -n -o SOURCE --mountpoint "$dir" 2>/dev/null | head -1)
+
+# the udf26fs process serving this mount: its command line names the
+# mount point (or, for a relative one, the device)
+pids=""
+for p in $(pgrep -x udf26fs 2>/dev/null); do
+    cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)
+    cwd=$(readlink /proc/$p/cwd 2>/dev/null)
+    for a in $cmd; do
+        case "$a" in /*) full=$a ;; *) full=$cwd/$a ;; esac
+        if [ "$(readlink -f "$full" 2>/dev/null)" = "$dir" ] || { [ -n "$src" ] && [ "$(readlink -f "$full" 2>/dev/null)" = "$(readlink -f "$src")" ]; }; then
+            pids="$pids $p"
+            break
+        fi
+    done
+done
+
+umount -i "$@" "$dir" || exit $?
+
+for p in $pids; do
+    n=0
+    while kill -0 "$p" 2>/dev/null; do
+        [ $n -eq 10 ] && echo "umount: waiting for udf26fs to finish writing $src..." >&2
+        sleep 0.5
+        n=$((n + 1))
+    done
+done
+exit 0
