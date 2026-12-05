@@ -223,6 +223,13 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         if (m->formatted_type == 2 && m->formatted_blocks > n &&
             !(m->profile == MMC_PROF_CD_RW && m->fixed_packet))
             n = m->formatted_blocks;
+        /* a CD-RW in fixed packets: Windows reads one packet less than the
+         * capacity (the last packet is not readable there); a volume that
+         * ends a packet earlier keeps its anchor and reserve descriptors
+         * where every system reads them */
+        if (m->profile == MMC_PROF_CD_RW && m->fixed_packet && m->packet_size && m->disc_status == 2 &&
+            n > m->packet_size)
+            n -= m->packet_size;
         dev->total_blocks = n;
         /* most USB bridges and HBAs take 64 KiB per command; stay a multiple of the unit */
         uint32_t chunk = 32;

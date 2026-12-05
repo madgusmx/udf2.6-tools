@@ -176,6 +176,13 @@ static int plan(mk_t *m)
         }
         L->rvds = (uint32_t)(N - 1 - UDF_MKFS_VDS_LEN);
         L->anchor2 = (uint32_t)(N - 1);
+        /* optical discs: all three standard anchors (256, N-256, N, N the
+         * last block); Windows reports one missing otherwise. The reserve
+         * VDS moves below the third. */
+        if (m->dev.have_mmc && N > (uint64_t)L->part_start + 4 * A + UDF_MKFS_VDS_LEN + 258) {
+            L->anchor3 = (uint32_t)(N - 257);
+            L->rvds = L->anchor3 - UDF_MKFS_VDS_LEN;
+        }
         plen = align_down(L->rvds - L->part_start, A);
     }
     if (plen > 0xFFFFFFE0ull) {
@@ -767,6 +774,8 @@ static int write_volume(mk_t *m)
     }
     make_vds(m, tail + (size_t)(L->rvds - tail_start) * bs, L->rvds);
     make_avdp(m, tail + (size_t)(tail_n - 1) * bs, (uint32_t)(L->blocks - 1));
+    if (L->anchor3)
+        make_avdp(m, tail + (size_t)(L->anchor3 - tail_start) * bs, L->anchor3);
     if (!err)
         err = wr(m, tail_start, tail_n, tail);
     if (!err)

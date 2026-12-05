@@ -65,6 +65,7 @@ typedef struct udf_mkfs_layout {
      * its end; anchors at 256 and 512, reserve VDS between them. */
     bool     open_end;
     uint32_t anchor2;           /* second anchor: N-1, or 512 when open_end; 0 = none yet */
+    uint32_t anchor3;           /* optical discs: also N-257 (the standard N-256); 0 = none */
     /* write-once (VAT): FSD and root are virtual blocks 0 and 1, recorded at
      * partition blocks 0 and 1; the VAT at `vat_lbn` ends what is written */
     bool     write_once;
