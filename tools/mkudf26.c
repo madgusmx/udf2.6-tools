@@ -43,7 +43,8 @@ static void usage(FILE *f)
         "  -d, --dup-metadata     2.50+: keep a separate copy of all metadata (mirror)\n"
         "  -m, --meta-blocks N    2.50+: metadata partition size in blocks (default ~0.1%%)\n"
         "  -s, --speed N          optical write speed: the fastest offered up to Nx\n"
-        "                         (default: the slowest offered, at most 4x)\n"
+        "                         (default: the slowest offered, at most 4x on DVD and BD)\n"
+        "      --improve[=N]      N steps (default 1) above the slowest speed offered\n"
         "  -w, --write-once       write-once layout (BD-R, DVD-R, DVD+R): a virtual partition\n"
         "                         and a VAT; every change is appended, nothing is rewritten\n"
         "  -u, --uid UID          owner of the root directory (default: unspecified)\n"
@@ -116,6 +117,7 @@ int main(int argc, char **argv)
         { "meta-blocks", required_argument, 0, 'm' }, { "uid", required_argument, 0, 'u' },
         { "gid", required_argument, 0, 'g' }, { "dry-run", no_argument, 0, 'n' },
         { "write-once", no_argument, 0, 'w' }, { "speed", required_argument, 0, 's' },
+        { "improve", optional_argument, 0, 'I' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
@@ -164,6 +166,13 @@ int main(int argc, char **argv)
             }
             udf_dev_write_speed_x = (unsigned)v;
             udf_dev_write_speed_auto = false;
+            break;
+        case 'I':
+            if (optarg && (parse_u64(optarg, &v) < 0 || v < 1 || v > 15)) {
+                fprintf(stderr, "mkudf26: bad --improve '%s' (1-15)\n", optarg);
+                return 2;
+            }
+            udf_dev_write_speed_improve = optarg ? (unsigned)v : 1;
             break;
         case 'f': force = true; break;
         case 'q': quiet = true; break;

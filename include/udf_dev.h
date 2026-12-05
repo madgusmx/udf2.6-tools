@@ -39,6 +39,7 @@ typedef struct udf_dev {
     bool            read_only;
     uint32_t        block_size;     /* UDF logical block size in bytes */
     uint64_t        total_blocks;   /* medium size in blocks */
+    uint64_t        write_end;      /* write-once disc: end of what can still be recorded (0: unknown) */
     uint32_t        write_unit;     /* physical write unit in blocks (1, 16 for DVD, 32 for BD) */
     uint32_t        align_shift;    /* write units start at LBAs = -align_shift (mod write_unit) */
     unsigned        max_retries;    /* extra attempts after a failed I/O (default 2) */
@@ -78,6 +79,9 @@ typedef struct udf_dev {
  * speed up to it; 0 leaves the choice to the drive. */
 extern unsigned udf_dev_write_speed_x;
 extern bool     udf_dev_write_speed_auto;
+/* N > 0: N steps above the slowest speed offered (the 4x cap of DVD and BD
+ * then does not apply; a chosen speed still does) */
+extern unsigned udf_dev_write_speed_improve;
 
 /* Apply that rule to an open drive (done by udf_dev_open for writing).
  * Returns 0, or -EROFS (m->why_not set) when the drive offers no speed

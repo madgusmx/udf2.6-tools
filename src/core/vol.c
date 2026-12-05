@@ -1080,7 +1080,8 @@ uint64_t udf_vol_free_blocks(const udf_vol_t *vol)
         const udf_pmap_t *pm = &vol->pmaps[vol->virt_pref];
         const udf_part_t *p = &vol->parts[pm->part];
         uint64_t used = vol->append ? vol->nwa : pm->vat_block + 1 - p->start;
-        return used < p->length ? p->length - used : 0;
+        uint64_t len = vol->append ? udf_vol_append_limit(vol) : p->length;
+        return used < len ? len - used : 0;
     }
     return vol->phys_bm.bits ? vol->phys_bm.nfree : 0;
 }

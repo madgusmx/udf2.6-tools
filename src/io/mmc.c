@@ -122,6 +122,10 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
             in->bg_format_status = r[7] & 3;
             in->sessions = (uint16_t)(r[4] | r[9] << 8);
             in->track = (uint16_t)(r[6] | r[11] << 8);       /* last track in the last session */
+            if (r[21] || r[22] || r[23]) {                  /* last possible lead-out start, MSF */
+                uint32_t l = ((uint32_t)r[21] * 60 + r[22]) * 75 + r[23];
+                in->cd_leadout = l > 150 ? l - 150 : 0;
+            }
         }
     }
     /* write-once media append to their last (open) track; others use track 1 */

@@ -74,6 +74,7 @@ typedef struct udf_mmc_info {
     bool     writable;          /* a medium this driver can write in place */
     bool     write_once;        /* DVD-R, DVD+R, BD-R, CD-R: recorded in order, never rewritten (VAT) */
     uint32_t cd_packet;         /* write-once CD: written in fixed packets of this many blocks */
+    uint32_t cd_leadout;        /* CD-R/RW: last possible lead-out start (the physical end), 0 unknown */
     bool     quick_grow;        /* DVD-RW RO: format 13h (quick grow) offered: a closed disc can reopen */
     const char *why_not;        /* reason when !writable */
 } udf_mmc_info_t;

@@ -147,6 +147,17 @@ static int blank_or_format(const char *path, bool format)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 3 && !strcmp(argv[1], "--improve")) {
+        char *e;
+        long v = strtol(argv[2], &e, 10);
+        if (*e || v < 1 || v > 15) {
+            fprintf(stderr, "udf-drive: --improve: steps above the slowest speed, 1-15\n");
+            return 2;
+        }
+        udf_dev_write_speed_improve = (unsigned)v;
+        argv += 2;
+        argc -= 2;
+    }
     if (argc >= 3 && !strcmp(argv[1], "--speed")) {
         char *e;
         long v = strtol(argv[2], &e, 10);
@@ -172,7 +183,7 @@ int main(int argc, char **argv)
         argv[1] = argv[2];
         printf("\n");
     } else if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: udf-drive [--speed N] [--close|--reopen|--blank|--format] DEVICE\n");
+        fprintf(stderr, "usage: udf-drive [--improve N] [--speed N] [--close|--reopen|--blank|--format] DEVICE\n");
         return 2;
     }
     int fd = open(argv[1], O_RDONLY | O_NONBLOCK);

@@ -122,6 +122,10 @@ static long long udfinfo_free(const char *path, char *integ, size_t n)
     return pclose(f) == 0 ? fb : -2;
 }
 
+/* Write-once volumes: statfs leaves out the room kept for the last VAT
+ * (udf_vol_append_limit), which udfinfo counts as free: at most this much. */
+static unsigned long long g_free_slack;
+
 /* After unmount: udfinfo accepts the volume, it is closed, and its free count
  * matches what statfs said before unmounting. */
 static void check_closed(const char *img, unsigned long long free_before)
@@ -130,7 +134,8 @@ static void check_closed(const char *img, unsigned long long free_before)
     long long fb = udfinfo_free(img, integ, sizeof(integ));
     CHECK(fb >= 0, "udfinfo rejects %s", img);
     CHECK(!strcmp(integ, "closed"), "integrity '%s' after unmount", integ);
-    CHECK((unsigned long long)fb == free_before, "udfinfo freeblocks %lld, statfs said %llu", fb, free_before);
+    CHECK((unsigned long long)fb >= free_before && (unsigned long long)fb - free_before <= g_free_slack,
+          "udfinfo freeblocks %lld, statfs said %llu", fb, free_before);
 }
 
 static unsigned long long fs_free(udf_fs_t *fs)
@@ -947,6 +952,7 @@ static void test_random(void)
     /* write-once (VAT) volumes, as mkudffs makes them for BD-R: the device
      * refuses any rewrite of a committed block, so a copy-on-write mistake
      * fails the test */
+    g_free_slack = 64 + 262144 / 512 + 262144 / 8 / 64;     /* append_reserve, generously */
     static const char *const vat_revs[] = { "2.50", "2.60" };
     for (size_t k = 0; k < 2; k++) {
         note("vat%s", vat_revs[k]);
@@ -970,6 +976,7 @@ static void test_random(void)
         CHECK_OK(udf_mkfs(img, &mo, NULL));
         random_run(img, 999 + (unsigned)k);
     }
+    g_free_slack = 0;
 }
 
 /* A volume made by mkudffs (2.01) and the Windows-written 2.50 reference:

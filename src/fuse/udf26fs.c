@@ -393,7 +393,7 @@ static const struct fuse_lowlevel_ops OPS = {
 
 typedef struct opts {
     char    *device;
-    int      speed;
+    int      speed, improve;
     int      ro, force, close_disc, show_help, show_version, foreground, debug, single;
     int      uid, gid;
     unsigned commit;                /* seconds */
@@ -408,6 +408,8 @@ static const struct fuse_opt OPT_SPEC[] = {
     OPT("force", force),
     OPT("close", close_disc),
     OPT("speed=%d", speed),
+    OPT("improve=%d", improve),
+    { "improve", offsetof(opts_t, improve), 1 },
     OPT("uid=%d", uid),
     OPT("gid=%d", gid),
     OPT("commit=%u", commit),
@@ -461,7 +463,8 @@ static void usage(void)
            "  -o force         mount read-write even if the volume was not closed cleanly\n"
            "  -o close         DVD-RW, BD-R, DVD±R: close the session at unmount so that other systems read it\n"
            "  -o speed=N       optical write speed: the fastest the disc offers up to Nx (default: the\n"
-           "                   slowest it offers, at most 4x; 0 = the drive's choice)\n"
+           "                   slowest it offers, at most 4x on DVD and BD; 0 = the drive's choice)\n"
+           "  -o improve[=N]   N steps (default 1) above the slowest speed offered\n"
            "  -o uid=N,gid=N   owner shown for files with no owner recorded (default: you)\n"
            "  -o commit=SEC    commit changes at most SEC seconds after they are made (default 30)\n"
            "  -o cache=MB      changes kept in RAM before writes wait for a commit (default 512)\n"
@@ -511,6 +514,8 @@ int main(int argc, char **argv)
         fuse_opt_add_arg(&args, "-oro");
     if (o.speed >= 0)
         udf_dev_write_speed_x = (unsigned)o.speed, udf_dev_write_speed_auto = false;
+    if (o.improve > 0)
+        udf_dev_write_speed_improve = (unsigned)o.improve;
 
     /*
      * The block cache starts a writer thread, which a fork would lose: go to

@@ -223,6 +223,11 @@ void udf_extlist_free(udf_extlist_t *l);
 /* Free blocks of the space that new file data is allocated from. */
 uint64_t udf_vol_free_blocks(const udf_vol_t *vol);
 
+/* Write-once volume being appended to: the partition block where data
+ * stops (the drive's recordable end, less room for the last VAT); free
+ * space shown and ENOSPC agree on it. */
+uint64_t udf_vol_append_limit(const udf_vol_t *vol);
+
 /*
  * Space management (space.c). Call with vol->fs_lock held.
  *
