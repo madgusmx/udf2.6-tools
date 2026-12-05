@@ -74,10 +74,19 @@ real discs):
   20 minutes) so that it is written in place instead
 
 Write speed: optical discs are written at the slowest speed the drive
-offers for the disc, never above 4x; `-o speed=N` (`mkudf26 --speed N`)
-allows the fastest offered up to Nx. Some drive firmware takes a disc for
-faster than it is and ruins it by burning it too fast; when the drive
+offers for the disc (on DVD and BD never above 4x unless told otherwise).
+Some drive firmware takes a disc for faster than it is and ruins it by
+burning it too fast (a 2x DVD burned at 4x, a 6x one at 8x); when the drive
 offers nothing within the limit, the disc is not written.
+
+- `-o improve` (`mkudf26 --improve`, `udf-drive --improve N`): one step
+  above the slowest speed offered; `improve=N`, N steps
+- `-o speed=N` (`mkudf26 --speed N`): the fastest offered up to Nx
+
+**Try faster speeds with your own discs before relying on them:** whether
+a disc burns well at a given speed depends on the disc and the drive. A
+drive today seldom writes a CD below 16x; in their day 24x was a good
+choice for CD-R.
 
 ### Media tested
 
@@ -96,8 +105,8 @@ Panasonic UJ260 (USB).
 | DVD+R    | UJ260  | 2.4x       | pass   | VAT, two sessions, close |
 | DVD-RAM  | ASUS   | 2x         | pass   | also reads a volume written by another system |
 | CD-RW, written once | UJ260 | 4x | pass | blank, VAT in fixed packets, three sessions, close |
-| CD-R     | —      | —          | not yet | same code as a CD-RW written once |
-| CD-RW, formatted | — | —        | not yet | fixed packets, in place |
+| CD-R     | ASUS   | 16x        | pass   | VAT in fixed packets, three sessions, close; 16x was the slowest offered |
+| CD-RW, formatted | UJ260 | 4x   | pass   | `udf-drive --format` (22 min), then written in place |
 
 "Drive's": tested before the speed limit existed.
 

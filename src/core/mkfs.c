@@ -857,6 +857,14 @@ int udf_mkfs(const char *path, const udf_mkfs_opts_t *opt, udf_mkfs_layout_t *la
         }
         m.L.blocks = opt->blocks && opt->blocks < m.dev.total_blocks ? opt->blocks : m.dev.total_blocks;
         m.L.open_end = m.dev.seq_grow && !opt->write_once;
+        /* a CD in fixed packets: each new track (session) starts at its
+         * physical address, so later sessions reach past the first track's
+         * capacity: the partition spans the disc up to its physical end */
+        if (!opt->blocks && m.dev.mmc.cd_packet && m.dev.mmc.cd_leadout > m.L.blocks) {
+            m.L.blocks = m.dev.mmc.cd_leadout;
+            if (m.dev.total_blocks < m.L.blocks)
+                m.dev.total_blocks = m.L.blocks;
+        }
         if (opt->blocks > m.dev.total_blocks)
             fprintf(stderr, "mkudf26: warning: %s holds only %llu blocks\n", path,
                     (unsigned long long)m.dev.total_blocks);

@@ -1,7 +1,7 @@
 #!/bin/bash
 # t04_optical.sh - udf26fs on a real rewritable optical disc (in the test VM).
 #
-#   t04_optical.sh bdre|dvdrw|dvdplusrw|dvdram
+#   t04_optical.sh bdre|dvdrw|dvdplusrw|dvdram|cdrw
 #
 # Formats the disc with mkudf26 (quick: nothing beyond what UDF needs),
 # rsyncs /usr/share/man into it through udf26fs, unmounts, and checks every
@@ -14,6 +14,7 @@
 #   dvdrw  UDF_DVDRW (default: the ASUS DRW-24F1ST)
 #   dvdplusrw UDF_DVDPRW (default: the ASUS DRW-24F1ST)
 #   dvdram UDF_DVDRAM (default: the ASUS DRW-24F1ST)
+#   cdrw   UDF_CDRW (default: the UJ260), formatted in fixed packets (udf-drive --format)
 set -uo pipefail
 BIN=/opt/udf-test/bin
 WORK=/opt/udf-test/work/t04
@@ -23,7 +24,8 @@ case "${1:-}" in
     dvdrw) DEV="${UDF_DVDRW:-$(ls /dev/disk/by-id/ata-ASUS_DRW-24F1ST* 2>/dev/null | head -1)}" ;;
     dvdplusrw) DEV="${UDF_DVDPRW:-$(ls /dev/disk/by-id/ata-ASUS_DRW-24F1ST* 2>/dev/null | head -1)}" ;;
     dvdram) DEV="${UDF_DVDRAM:-$(ls /dev/disk/by-id/ata-ASUS_DRW-24F1ST* 2>/dev/null | head -1)}" ;;
-    *) echo "usage: $0 bdre|dvdrw|dvdplusrw|dvdram" >&2; exit 2 ;;
+    cdrw) DEV="${UDF_CDRW:-$(ls /dev/disk/by-id/usb-MATSHITA_BD-MLT_UJ260* 2>/dev/null | head -1)}" ;;
+    *) echo "usage: $0 bdre|dvdrw|dvdplusrw|dvdram|cdrw" >&2; exit 2 ;;
 esac
 [ -n "$DEV" ] && [ -e "$DEV" ] || { echo "  FAIL  no drive for '$1' in this VM"; exit 1; }
 
@@ -74,8 +76,18 @@ fi
 "$BIN/udf26fs" -o ro "$DEV" m && { check "udf26fs: every file" verify m/man; umount_ours; } || fail "udf26fs read-only mount"
 
 kernel_check() {   # what: label; files: sha list (relative to the mount point)
-    # the drive may have been reformatted or closed since the kernel last sized it
-    echo 1 > "/sys/block/$(basename "$(readlink -f "$DEV")")/device/rescan" 2>/dev/null
+    # the drive may have been reformatted or closed since the kernel last sized
+    # it; only removing the device and scanning its host again resizes it
+    local n h
+    n=$(basename "$(readlink -f "$DEV")")
+    h=$(readlink -f "/sys/block/$n/device" | grep -o 'host[0-9]*' | head -1)
+    if [ -n "$h" ]; then
+        echo 1 > "/sys/block/$n/device/delete"
+        sleep 2
+        echo "- - -" > "/sys/class/scsi_host/$h/scan"
+        for _ in $(seq 30); do [ -e "$DEV" ] && break; sleep 1; done
+        udevadm settle 2>/dev/null
+    fi
     sleep 2
     if mount -t udf -o ro "$DEV" k; then
         check "kernel: $1" bash -c "cd k && sha256sum -c --quiet $2"

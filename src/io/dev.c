@@ -45,6 +45,7 @@ static void sleep_ns(uint64_t ns)
 
 unsigned udf_dev_write_speed_x = 4;
 bool     udf_dev_write_speed_auto = true;
+unsigned udf_dev_write_speed_improve = 0;
 
 /*
  * Never write faster than `x` times the base speed: drive firmware may take
@@ -55,13 +56,43 @@ bool     udf_dev_write_speed_auto = true;
  */
 int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
 {
-    unsigned base = udf_mmc_base_kbs(m->profile), limit = base * x + base / 10, sp[16], pick = 0;
+    unsigned base = udf_mmc_base_kbs(m->profile), sp[16], pick = 0, steps = 0;
     int n = udf_mmc_write_speeds(fd, sp, 16);
-    /* default: the slowest offered (a disc rated 2x may be offered at 2x and
-     * 4x by firmware that misreads it); chosen: the fastest within it */
-    for (int i = 0; i < n; i++)
-        if (sp[i] <= limit && (!pick || (udf_dev_write_speed_auto ? sp[i] < pick : sp[i] > pick)))
-            pick = sp[i];
+    /* CD by default: the slowest offered, whatever it is (drives today
+     * rarely write CDs below 16x, and a CD-R rated slower than its drive's
+     * slowest speed is rare); DVD and BD: never above x */
+    if (udf_dev_write_speed_auto && (base == udf_mmc_base_kbs(MMC_PROF_CD_R) || udf_dev_write_speed_improve))
+        x = 64;
+    unsigned limit = base * x + base / 10;
+    if (udf_dev_write_speed_improve) {
+        /* N steps above the slowest offered (within a chosen speed) */
+        unsigned c[16];
+        int k = 0;
+        for (int i = 0; i < n; i++)                 /* the distinct speeds within the limit */
+            if (sp[i] <= limit) {
+                int j = 0;
+                while (j < k && c[j] != sp[i])
+                    j++;
+                if (j == k)
+                    c[k++] = sp[i];
+            }
+        for (int i = 1; i < k; i++)                 /* ascending */
+            for (int j = i; j > 0 && c[j - 1] > c[j]; j--) {
+                unsigned t = c[j];
+                c[j] = c[j - 1];
+                c[j - 1] = t;
+            }
+        if (k) {
+            steps = udf_dev_write_speed_improve < (unsigned)k ? udf_dev_write_speed_improve : (unsigned)k - 1;
+            pick = c[steps];
+        }
+    } else {
+        /* default: the slowest offered (a disc rated 2x may be offered at 2x
+         * and 4x by firmware that misreads it); chosen: the fastest within it */
+        for (int i = 0; i < n; i++)
+            if (sp[i] <= limit && (!pick || (udf_dev_write_speed_auto ? sp[i] < pick : sp[i] > pick)))
+                pick = sp[i];
+    }
     if (n > 0 && !pick) {
         unsigned lo = sp[0];
         for (int i = 1; i < n; i++)
@@ -69,7 +100,7 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
                 lo = sp[i];
         fprintf(stderr, "udf: the drive cannot write this disc at %ux or slower (slowest offered: %.1fx);"
                 " not writing. To accept that speed: -o speed=%u (mkudf26 --speed %u)\n", x, (double)lo / base,
-                (lo + base - 1) / base, (lo + base - 1) / base);
+                (lo - base / 10 + base - 1) / base, (lo - base / 10 + base - 1) / base);   /* the limit allows base / 10 more */
         m->why_not = "the drive cannot write this disc within the speed limit";
         return -EROFS;
     }
@@ -87,8 +118,15 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
         m->why_not = "the drive selected a write speed above the limit";
         return -EROFS;
     }
-    fprintf(stderr, "udf: write speed %.1fx (%s %ux)\n", (double)(cur ? cur : pick ? pick : base * x) / base,
-            udf_dev_write_speed_auto ? "the slowest offered, at most" : "at most", x);
+    double got = (double)(cur ? cur : pick ? pick : base * x) / base;
+    if (udf_dev_write_speed_improve)
+        fprintf(stderr, "udf: write speed %.1fx (%u step%s above the slowest offered%s)\n", got, steps,
+                steps == 1 ? "" : "s", steps < udf_dev_write_speed_improve ? ", the fastest" : "");
+    else if (udf_dev_write_speed_auto && x == 64)
+        fprintf(stderr, "udf: write speed %.1fx (the slowest offered)\n", got);
+    else
+        fprintf(stderr, "udf: write speed %.1fx (%s %ux)\n", got,
+                udf_dev_write_speed_auto ? "the slowest offered, at most" : "at most", x);
     return 0;
 }
 
@@ -180,7 +218,10 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         uint64_t n = m->capacity;
         if (m->profile == MMC_PROF_DVD_RW_RO && m->track_start + (uint64_t)m->track_size > n)
             n = m->track_start + (uint64_t)m->track_size;
-        if (m->formatted_type == 2 && m->formatted_blocks > n)
+        /* (a CD-RW in fixed packets: the format descriptor counts raw blocks,
+         * link blocks included; the capacity is what can be addressed) */
+        if (m->formatted_type == 2 && m->formatted_blocks > n &&
+            !(m->profile == MMC_PROF_CD_RW && m->fixed_packet))
             n = m->formatted_blocks;
         dev->total_blocks = n;
         /* most USB bridges and HBAs take 64 KiB per command; stay a multiple of the unit */
@@ -207,6 +248,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         if (m->write_once && m->nwa_valid && m->disc_status != 2) {
             uint64_t end = m->track_start + (uint64_t)m->track_size;
             udf_dev_set_write_once(dev, m->next_writable, end);
+            dev->write_end = end;
             dev->session_start = m->track_start;
             /* what was recorded last: in the open track, or (the track still
              * empty) the end of the previous session, as READ CAPACITY says */
@@ -228,11 +270,19 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
                             strerror(-e), sk[0], sk[1], sk[2]);
                     m->writable = false;
                     m->why_not = "the drive refused fixed-packet recording";
-                } else if (!m->fixed_packet) {
-                    /* the open track becomes fixed-packet with the first write:
-                     * each packet of 32 blocks then takes 7 link blocks */
-                    uint64_t room = (end - m->next_writable) / (m->cd_packet + 7) * m->cd_packet;
-                    udf_dev_set_write_once(dev, m->next_writable, m->next_writable + room);
+                } else {
+                    /* drives report the room left in the open track by the
+                     * write parameters last set: in user blocks once in fixed
+                     * packets, else in raw blocks. Each packet of 32 blocks
+                     * takes 7 link blocks: at most this much, from the
+                     * disc's physical end */
+                    uint64_t room = m->free_blocks;
+                    if (m->cd_leadout > m->next_writable && !m->fixed_packet) {
+                        uint64_t most = (m->cd_leadout - m->next_writable) / (m->cd_packet + 7) * m->cd_packet;
+                        if (most < room)
+                            room = most;
+                    }
+                    dev->write_end = m->next_writable + room;
                 }
             }
         }

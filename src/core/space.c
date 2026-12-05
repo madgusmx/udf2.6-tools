@@ -221,6 +221,18 @@ static uint32_t append_reserve(const udf_vol_t *vol)
     return 64 + pm->vat_n / (vol->bs / 4) + pm->vat_n / 8;
 }
 
+uint64_t udf_vol_append_limit(const udf_vol_t *vol)
+{
+    const udf_part_t *p = &vol->parts[vol->pmaps[vol->phys_pref].part];
+    uint64_t len = p->length;
+    /* a disc: what the drive says can still be recorded (the partition
+     * spans the whole disc; closed sessions and link blocks take room) */
+    if (vol->dev.write_end && vol->dev.write_end > p->start && vol->dev.write_end - p->start < len)
+        len = vol->dev.write_end - p->start;
+    /* room kept for the VAT and the directories written at the last commit */
+    return len > append_reserve(vol) ? len - append_reserve(vol) : 0;
+}
+
 /*
  * Write-once volumes: file data is appended at the next block of the
  * physical partition; file entries and directories get new virtual blocks
@@ -231,8 +243,7 @@ static int append_alloc(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t 
 {
     udf_pmap_t *pm = &vol->pmaps[vol->virt_pref];
     if (sp == UDF_SPACE_DATA) {
-        const udf_part_t *p = &vol->parts[vol->pmaps[vol->phys_pref].part];
-        uint64_t limit = p->length > append_reserve(vol) ? p->length - append_reserve(vol) : 0;
+        uint64_t limit = udf_vol_append_limit(vol);
         if (vol->nwa >= limit)
             return -ENOSPC;
         *lbn = vol->nwa;

@@ -40,7 +40,14 @@ disc up to \fIN\fRx; 0 leaves the choice to the drive. Default: the slowest
 speed the drive offers, and never above 4x. Drive firmware sometimes takes a
 disc for faster than it is and ruins it by burning it too fast; when the
 drive offers nothing within the limit, the disc is not written (the message
-says which speed to accept).
+says which speed to accept). On CD the default has no 4x limit: the slowest
+speed offered, often 16x. Try faster speeds with your own discs before
+relying on them.
+.TP
+.BR "\-o improve" [ =\fIN\fR ]
+Write \fIN\fR steps (default 1) above the slowest speed the drive offers
+for the disc; the 4x limit of DVD and BD does not apply, a speed given with
+\fB\-o speed\fR does.
 .TP
 .B \-o close
 DVD-RW written in order (quick-formatted, restricted overwrite), BD-R,

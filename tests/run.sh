@@ -52,6 +52,7 @@ media.bdre|media optical driver kernel udf260|media|real BD-RE: mkudf26, udf26fs
 media.dvdrw|media optical driver udf260|media|real quick-formatted DVD-RW: same, grows as written (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh dvdrw
 media.dvdplusrw|media optical driver udf260|media|real DVD+RW: same (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh dvdplusrw
 media.dvdram|media optical driver udf260|media|real DVD-RAM: same (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh dvdram
+media.cdrw|media optical driver udf260|media|real CD-RW formatted in fixed packets: same (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh cdrw
 EOF
 )
 
