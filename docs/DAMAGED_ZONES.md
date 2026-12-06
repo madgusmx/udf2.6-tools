@@ -52,6 +52,28 @@ driver spreads the wear and steps around what fails.
   metadata points to the new place; the zone is recorded in the stream with
   that commit. Readable data of other files in the discarded unit is moved
   out (see Rescue).
+- **Only damage counts.** The drive's sense data decides: a medium error
+  (sense key 3 or 4) or data that reads back wrong is damage; a refused
+  command (5, 7, 8) or a drive that is not ready (2: no disc, tray open,
+  busy; 6: disc changed) is retried and never sets anything aside. Every
+  failure is logged with its sense bytes.
+- **A damaged run grows.** A sticker or a scratch spans many units. A
+  failure within 8 units of the current damaged run, on either side, belongs
+  to it: the run grows toward the failure, the gap included, by 1, 2, 4,
+  then 8 units at a time (three of each size); a commit that succeeds starts
+  the size over at 1. While a run exists, new data is placed at least 8
+  units away from it whenever there is free space elsewhere, so the drive
+  is not sent back to the edge of the damage. The log names each area set
+  aside and the extent of the run.
+- **Media written in order** (a quick-formatted DVD-RW past its formatted
+  area; write-once media): the drive accepts only its next writable block,
+  so damage there cannot be stepped over. The driver stops allocating, says
+  so, and new writes fail with "no space". A DVD-RW can be formatted fully
+  once (`udf-drive --format-full`, the whole disc is written: 15 to 30
+  minutes); afterwards it is rewritten in any order and damaged runs are
+  stepped over like on DVD+RW, BD-RE or a CD-RW in fixed packets. A fully
+  formatted DVD-RW is never quick grown, closed or reformatted by these
+  tools.
 - **Write-once media (VAT):** nothing to rewrite; the failed blocks are
   appended again past the zone and the VAT points to the good copy.
 
@@ -100,6 +122,9 @@ driver spreads the wear and steps around what fails.
 | Failed write or verify: unit discarded, file contents moved (from RAM, or one read per block; zeros and a log line for what cannot be read), commit retried | done for file contents in the physical partition |
 | Moving file entries and allocation extent descriptors (UDF 2.01), the metadata partition (2.50+), the space bitmap | not yet: the unit is kept and the write retried |
 | Sparable partitions (CD-RW/DVD-RW as Windows and mkudffs format them): relocated packets followed for reading and writing; a failed write moves the 32-block packet to a free spare packet (a failing spare is marked defective and the packet moved again), every copy of the sparing table rewritten at the commit; damaged zones only when the spare packets run out | done: `tests/vm/t06_sparable.sh` (mkudffs 2.01; mkudf26 `--sparable` 2.01, 2.50, 2.60, including a failure inside the metadata partition) |
+| Failure classification by sense data (medium / refused / not ready) | done |
+| Growing damaged runs, both directions, gap included; new data kept 8 units away | done (unit test; DVD+RW with a sticker) |
+| DVD-RW full format (`udf-drive --format-full`), fully formatted discs left alone | implemented; not yet verified on a real disc |
 | Write-once media (VAT) | not yet |
 | Lower drive retries (mode page 01h), short timeouts | not yet |
 | `fsck.udf26` (`--scan`, `--list`) | not yet |

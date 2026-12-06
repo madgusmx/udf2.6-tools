@@ -201,7 +201,8 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         /* A DVD-RW closed after a quick format (readable everywhere) is
          * reopened for writing; it stays readable by udf26fs only until it
          * is closed again (udf26fs -o close, or udf-drive --close). */
-        if (!read_only && m->profile == MMC_PROF_DVD_RW_RO && m->disc_status == 2 && m->quick_grow) {
+        if (!read_only && m->profile == MMC_PROF_DVD_RW_RO && m->disc_status == 2 && m->quick_grow &&
+            !m->fully_formatted) {
             uint8_t sk[3] = { 0 };
             fprintf(stderr, "udf: reopening the closed DVD-RW for writing (quick grow)\n");
             if ((err = udf_mmc_quick_grow(fd, sk)) || (err = udf_mmc_probe(fd, m))) {
@@ -358,6 +359,25 @@ static __thread uint64_t tls_bad_lba = UINT64_MAX;
 
 uint64_t udf_dev_bad_lba(void) { return tls_bad_lba; }
 
+/* Sense (key, ASC, ASCQ) of the last failed command on this thread. */
+static __thread uint8_t tls_sense[3];
+static void set_sense(udf_dev_t *dev, uint8_t k, uint8_t asc, uint8_t ascq)
+{
+    dev->last_sense[0] = tls_sense[0] = k;
+    dev->last_sense[1] = tls_sense[1] = asc;
+    dev->last_sense[2] = tls_sense[2] = ascq;
+}
+void udf_dev_thread_sense(uint8_t out[3]) { memcpy(out, tls_sense, 3); }
+
+int udf_dev_failure_kind(const uint8_t s[3])
+{
+    if (s[0] == 3 || s[0] == 4)
+        return UDF_FAIL_MEDIUM;     /* medium or hardware error: the disc there */
+    if (s[0] == 5 || s[0] == 8 || s[0] == 7)
+        return UDF_FAIL_REFUSED;    /* illegal request, blank check, data protect: not damage */
+    return UDF_FAIL_OTHER;
+}
+
 static int mmc_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
 {
     while (count > 0) {
@@ -391,9 +411,7 @@ static int mmc_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count
             continue;
         }
         if (err) {
-            dev->last_sense[0] = sense[0];
-            dev->last_sense[1] = sense[1];
-            dev->last_sense[2] = sense[2];
+            set_sense(dev, sense[0], sense[1], sense[2]);
             return err == -EIO && sense[0] == 2 ? -EAGAIN : err;
         }
         lba += n;
@@ -424,6 +442,14 @@ static int file_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t coun
         len -= (size_t)n;
     }
     return 0;
+}
+
+uint64_t udf_dev_zone_blocks(const udf_dev_t *dev)
+{
+    uint64_t n = 0;
+    for (unsigned z = 0; z < dev->nzones; z++)
+        n += dev->zones[z].len;
+    return n;
 }
 
 uint32_t udf_dev_skip_unit(const udf_dev_t *dev)
@@ -559,7 +585,7 @@ static int raw_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
             atomic_fetch_add(&dev->fault_hits, 1);
             tls_bad_lba = hit;
             /* unrecovered read error 03/11/00, write error 03/0C/00 */
-            dev->last_sense[0] = 3; dev->last_sense[1] = write ? 0x0C : 0x11; dev->last_sense[2] = 0;
+            set_sense(dev, 3, write ? 0x0C : 0x11, 0);
             return -EIO;
         }
         if (write && fault_hit(dev, lba, count, UDF_FAULT_CORRUPT) != UINT64_MAX) {
@@ -598,7 +624,7 @@ static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
     uint64_t end = atomic_load(&dev->seq_end);
     if (write && dev->write_once && lba < end) {
         /* write-once: a block once written can never be written again */
-        dev->last_sense[0] = 5; dev->last_sense[1] = 0x21; dev->last_sense[2] = 2;
+        set_sense(dev, 5, 0x21, 2);
         return -EPERM;              /* a bug in the caller, not the medium: no retries */
     }
     if (!write) {
@@ -635,6 +661,8 @@ static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
         while (end < lba && !err) {
             uint32_t n = lba - end < zn ? (uint32_t)(lba - end) : zn;
             err = raw_xfer(dev, true, end, n, z);
+            if (err && tls_bad_lba == UINT64_MAX)
+                tls_bad_lba = end;          /* the gap: written in order, so the failure is at its start */
             if (!err) {
                 end += n;
                 atomic_store(&dev->seq_end, end);
@@ -670,7 +698,7 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
     if (dev->nzones && !(tls_rescue && !write) && udf_dev_in_zone(dev, lba, count)) {
         /* a damaged zone: never send the drive back into it */
         atomic_fetch_add(&dev->zone_refusals, 1);
-        dev->last_sense[0] = 3; dev->last_sense[1] = write ? 0x0C : 0x11; dev->last_sense[2] = 0;
+        set_sense(dev, 3, write ? 0x0C : 0x11, 0);
         return -EIO;
     }
 
@@ -678,6 +706,7 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
     uint64_t t0 = mono_ns();
     unsigned retries = tls_rescue ? 0 : dev->max_retries;
     tls_bad_lba = UINT64_MAX;
+    memset(tls_sense, 0, sizeof(tls_sense));
     for (unsigned attempt = 0; attempt <= retries; attempt++) {
         if (attempt > 0)
             sleep_ns(RETRY_PAUSE_MS * 1000000ull);
@@ -712,7 +741,18 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
 
 int udf_dev_read(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf)
 {
-    return xfer(dev, false, lba, count, buf);
+    int err = xfer(dev, false, lba, count, buf);
+    uint8_t s[3];
+    udf_dev_thread_sense(s);
+    if (err && dev->nzones && udf_dev_in_zone(dev, lba, count))
+        fprintf(stderr, "udf: read of blocks %llu-%llu not sent to the drive: inside a damaged zone\n",
+                (unsigned long long)lba, (unsigned long long)(lba + count - 1));
+    else if (err && s[0])       /* the drive answered with an error */
+        fprintf(stderr, "udf: read of blocks %llu-%llu failed (sense %02X/%02X/%02X: %s)\n",
+                (unsigned long long)lba, (unsigned long long)(lba + count - 1), s[0], s[1], s[2],
+                udf_dev_failure_kind(s) == UDF_FAIL_MEDIUM ? "medium error"
+                : udf_dev_failure_kind(s) == UDF_FAIL_REFUSED ? "refused by the drive" : strerror(-err));
+    return err;
 }
 
 int udf_dev_rescue_read(udf_dev_t *dev, uint64_t lba, void *buf)
@@ -801,7 +841,7 @@ int udf_dev_verify(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *exp
                 }
             }
             atomic_fetch_add(&dev->verify_errors, 1);
-            dev->last_sense[0] = 3; dev->last_sense[1] = 0x0C; dev->last_sense[2] = 0;
+            set_sense(dev, 3, 0x0C, 0);
             return -EIO;
         }
     atomic_fetch_add(&dev->blocks_verified, count);

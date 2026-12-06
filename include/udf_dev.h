@@ -154,6 +154,14 @@ int udf_dev_add_fault(udf_dev_t *dev, uint64_t start, uint32_t len, uint32_t per
 /* Size of a skip unit in blocks: the area discarded around a failure, of
  * about the same physical size on every medium (CD 1 MiB, DVD 6 MiB, BD
  * 25 MiB; 1 MiB elsewhere), a multiple of the write unit. */
+/* What a failed command means (from its sense data). */
+enum { UDF_FAIL_OTHER, UDF_FAIL_MEDIUM, UDF_FAIL_REFUSED };
+int  udf_dev_failure_kind(const uint8_t sense[3]);
+/* Sense (key, ASC, ASCQ) of the last failed command on the calling thread. */
+void udf_dev_thread_sense(uint8_t out[3]);
+
+/* Blocks in damaged zones, in all. */
+uint64_t udf_dev_zone_blocks(const udf_dev_t *dev);
 uint32_t udf_dev_skip_unit(const udf_dev_t *dev);
 
 /* The skip unit holding `lba`: its first block. */

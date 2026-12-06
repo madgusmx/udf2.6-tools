@@ -75,7 +75,8 @@ mk hd201-big  1048576 --media-type=hd --udfrev=2.01 --blocksize=2048 && check_im
 mk dvdram201  65536  --media-type=dvdram --udfrev=2.01             && check_image dvdram201  "$WORK/dvdram201.img"
 mk bdr250     65536  --media-type=bdr --udfrev=2.50                && check_image bdr250     "$WORK/bdr250.img"
 mk bdr260     65536  --media-type=bdr --udfrev=2.60                && check_image bdr260     "$WORK/bdr260.img"
-mk dvdrw201   65536  --media-type=dvdrw --udfrev=2.01              && check_rejected dvdrw201 "$WORK/dvdrw201.img" "sparable"
+mk dvdrw201   65536  --media-type=dvdrw --udfrev=2.01              && check_image dvdrw201   "$WORK/dvdrw201.img"   # sparable
+mk cdrw201    65536  --media-type=cdrw --udfrev=2.01               && check_image cdrw201    "$WORK/cdrw201.img"    # sparable
 
 for img in tests/fixtures/images/*.img; do
     [ -e "$img" ] || continue

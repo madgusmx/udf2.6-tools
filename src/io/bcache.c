@@ -551,8 +551,10 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
             uint64_t stop = lba + i + bc->cfg.readahead;
             if (stop > bc->dev->total_blocks)
                 stop = bc->dev->total_blocks;
+            /* never into a damaged zone: the drive is not sent there for
+             * blocks nobody asked for */
             uint64_t k = lba + j;
-            while (k < stop && !h_find(bc, k))
+            while (k < stop && !h_find(bc, k) && !(bc->dev->nzones && udf_dev_in_zone(bc->dev, k, 1)))
                 k++;
             ra = (uint32_t)(k - (lba + j));
             if (ra && !(rabuf = malloc((size_t)(j - i + ra) * bc->bs)))
@@ -564,6 +566,13 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
             err = udf_dev_read(bc->dev, lba + i, j - i + ra, rabuf);
             if (!err)
                 memcpy(out + (size_t)i * bc->bs, rabuf, (size_t)(j - i) * bc->bs);
+            else {
+                /* the read-ahead failed: only what was asked for decides */
+                free(rabuf);
+                rabuf = NULL;
+                ra = 0;
+                err = udf_dev_read(bc->dev, lba + i, j - i, out + (size_t)i * bc->bs);
+            }
         } else {
             err = udf_dev_read(bc->dev, lba + i, j - i, out + (size_t)i * bc->bs);
         }
@@ -848,11 +857,30 @@ static void group_failed(udf_bcache_t *bc, const bc_group_t *gr, int err)
     mark_failed(&bc->frozen, gr->i, gr->j);
     /* the failing block when the device knows it, else the whole run */
     uint64_t bad = udf_dev_bad_lba();
+    uint8_t s[3];
+    udf_dev_thread_sense(s);
+    /* the kind travels in err: -EIO a medium error (or wrong data read back),
+     * -EINVAL the drive refused the command (not damage), else as it came */
+    int kind = udf_dev_failure_kind(s);
+    /* -EIO: the disc there (medium error, or wrong data read back); -EINVAL:
+     * the drive refused the command; -EAGAIN: the drive was not ready (no
+     * disc, tray open, busy): never damage */
+    int e = kind == UDF_FAIL_MEDIUM ? -EIO : kind == UDF_FAIL_REFUSED ? -EINVAL
+          : s[0] == 2 || s[0] == 6 || err == -EAGAIN ? -EAGAIN : err == -EIO ? -EIO : err;
+    char at[40] = "";
+    if (bad >= gr->a && bad < gr->b)
+        snprintf(at, sizeof(at), " at block %llu", (unsigned long long)bad);
+    fprintf(stderr, "udf: write of blocks %llu-%llu failed%s (sense %02X/%02X/%02X: %s)\n",
+            (unsigned long long)gr->a, (unsigned long long)(gr->b - 1), at, s[0], s[1], s[2],
+            e == -EIO ? (kind == UDF_FAIL_MEDIUM ? "medium error" : "read back wrong")
+            : e == -EINVAL ? "refused by the drive" : e == -EAGAIN ? "drive not ready" : strerror(-err));
     if (bc->cfg.on_error) {
-        if (bad >= gr->a && bad < gr->b)
-            bc->cfg.on_error(bc->cfg.on_error_arg, bad, 1, err);
+        if (bad != UINT64_MAX && bad >= gr->a && bad < gr->b)
+            bc->cfg.on_error(bc->cfg.on_error_arg, bad, 1, e);
+        else if (bad != UINT64_MAX && bad < gr->a)       /* before the group: the gap fill of media written in order */
+            bc->cfg.on_error(bc->cfg.on_error_arg, bad, 1, e);
         else
-            bc->cfg.on_error(bc->cfg.on_error_arg, gr->a, (uint32_t)(gr->b - gr->a), err);
+            bc->cfg.on_error(bc->cfg.on_error_arg, gr->a, (uint32_t)(gr->b - gr->a), e);
     }
 }
 
@@ -1086,7 +1114,8 @@ void udf_bc_discard(udf_bcache_t *bc, uint64_t lba, uint32_t count)
 static void *writer_main(void *arg)
 {
     udf_bcache_t *bc = arg;
-    unsigned stop_failures = 0;
+    unsigned stop_failures = 0, stop_attempts = 0;
+    uint64_t zones_seen = bc->dev ? udf_dev_zone_blocks(bc->dev) : 0;
 
     pthread_mutex_lock(&bc->mu);
     for (;;) {
@@ -1179,8 +1208,17 @@ static void *writer_main(void *arg)
         /* Unmounting on a failing medium: a few more attempts (each one's
          * snapshot may set a damaged area aside and move the data), then
          * give up. */
-        if (err && bc->stop && ++stop_failures >= 3)
-            break;
+        if (err && bc->stop) {
+            /* progress (a new damaged area set aside) restarts the count; a
+             * long scratch takes many attempts, an endless loop is capped */
+            uint64_t z = bc->dev ? udf_dev_zone_blocks(bc->dev) : 0;
+            if (z != zones_seen) {
+                zones_seen = z;
+                stop_failures = 0;
+            }
+            if (++stop_failures >= 3 || ++stop_attempts >= 200)
+                break;
+        }
     }
     bc->writer_exited = true;
     pthread_cond_broadcast(&bc->done_cv);

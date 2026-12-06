@@ -155,6 +155,21 @@ Options: `-o ro`, `-o force`, `-o uid=N,gid=N` (owner shown for files with
 no owner), `-o commit=SEC`, `-o cache=MB`, `-o spill=DIR`, `-o log=FILE`,
 `-f` (foreground), `-d` (debug). See `man udf26fs` and `man mkudf26`.
 
+### Optical drives that refuse large reads
+
+Some drives (or the bridge in front of them) refuse a READ of 128 blocks
+(256 KiB) or more with "Invalid field in CDB", while Linux allows up to
+1280 KiB per command on `/dev/srN`. udf26fs notices and halves its commands
+by itself; a kernel driver (the in-tree `udf`, or the `udf26` module) cannot,
+and its read-ahead fails with "critical target error" lines in `dmesg`, or a
+read fails outright. Limit the device to 128 KiB per command:
+
+```bash
+echo 128 | sudo tee /sys/block/sr0/queue/max_sectors_kb
+# permanently: /etc/udev/rules.d/60-optical-max-sectors.rules
+# ACTION=="add|change", KERNEL=="sr[0-9]*", ATTR{queue/max_sectors_kb}="128"
+```
+
 ## Tests
 
 Everything is built on the host; anything that mounts a file system runs in

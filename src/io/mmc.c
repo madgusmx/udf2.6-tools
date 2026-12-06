@@ -172,7 +172,14 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
             for (unsigned i = 12; i + 8 <= 4u + f[3] && i + 8 <= sizeof(f); i += 8)
                 if (f[i + 4] >> 2 == 0x13)
                     in->quick_grow = true;
+                else if (f[i + 4] >> 2 == 0x10 && be32(f + i) > in->full_blocks)
+                    in->full_blocks = be32(f + i);
         }
+        /* a fully formatted DVD-RW reads over its whole size; a quick
+         * formatted one only up to what was written */
+        if (in->profile == MMC_PROF_DVD_RW_RO && in->disc_status == 2 && in->full_blocks &&
+            in->capacity >= in->full_blocks)
+            in->fully_formatted = true;
     }
 
     /* what can be written in place, and in which unit */

@@ -144,6 +144,8 @@ int udf_vol_alloc_aligned(udf_vol_t *vol, udf_space_t sp, uint32_t count, uint32
     udf_bitmap_t *bm = space_bm(vol, sp);
     if (!vol->rw)
         return -EROFS;
+    if (vol->seq_blocked)
+        return -ENOSPC;                 /* written in order and damaged: nothing more fits */
     if (!bm->avail || count == 0 || count > bm->nbits)
         return -EINVAL;
     if (align == 0)
@@ -167,6 +169,29 @@ int udf_vol_alloc_aligned(udf_vol_t *vol, udf_space_t sp, uint32_t count, uint32
     return -ENOSPC;
 }
 
+/*
+ * Near a damaged run (see zchain in udf_vol.h): the first block of space sp
+ * past the window around it when lbn falls inside, else lbn; *stop (when
+ * lbn is before the window) the first block of space sp inside it.
+ */
+static uint32_t past_damage(udf_vol_t *vol, udf_space_t sp, uint32_t lbn, uint32_t *stop)
+{
+    *stop = UINT32_MAX;
+    if (!vol->zchain_end || sp != UDF_SPACE_DATA)
+        return lbn;
+    uint64_t near = (uint64_t)UDF_ZCHAIN_NEAR * udf_dev_skip_unit(&vol->dev);
+    uint64_t ws = vol->zchain_start > near ? vol->zchain_start - near : 0, we = vol->zchain_end + near;
+    uint64_t block;
+    uint32_t contig;
+    if (udf_vol_map(vol, udf_vol_space_pref(vol, sp), lbn, &block, &contig))
+        return lbn;
+    if (block >= ws && block < we)
+        return we - block > UINT32_MAX - lbn ? UINT32_MAX : lbn + (uint32_t)(we - block);
+    if (block < ws && ws - block < UINT32_MAX - lbn)
+        *stop = lbn + (uint32_t)(ws - block);
+    return lbn;
+}
+
 static int alloc_once(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t goal,
                       uint32_t *lbn, uint32_t *got)
 {
@@ -187,6 +212,27 @@ static int alloc_once(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t go
     if (p >= bm->nbits)
         return -ENOSPC;
 
+    /* keep away from a damaged run while there is free room elsewhere */
+    uint32_t stop = UINT32_MAX;
+    if (vol->zchain_end) {
+        uint32_t first = p;
+        for (int tries = 0; tries < 4; tries++) {
+            uint32_t q = past_damage(vol, sp, p, &stop);
+            if (q == p)
+                break;
+            p = q < bm->nbits ? find_free(bm->avail, q, bm->nbits) : bm->nbits;
+            if (p >= bm->nbits)
+                p = find_free(bm->avail, 0, bm->nbits);
+            if (p >= bm->nbits || p == first) {
+                p = first;              /* nowhere else: near the damage then */
+                stop = UINT32_MAX;
+                break;
+            }
+        }
+        if (stop <= p)
+            stop = UINT32_MAX;
+    }
+
     if (sp == UDF_SPACE_META) {
         /* never across two extents of the metadata (or mirror) file */
         uint32_t c = udf_vol_contig(vol, (uint16_t)vol->meta_pref, p);
@@ -194,7 +240,7 @@ static int alloc_once(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t go
             want = c;
     }
     uint32_t n = 0;
-    while (n < want && p + n < bm->nbits && bit_get(bm->avail, p + n))
+    while (n < want && p + n < bm->nbits && p + n < stop && bit_get(bm->avail, p + n))
         n++;
     take(vol, bm, p, n);
     bm->head = p + n;
@@ -300,6 +346,8 @@ static int append_alloc(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t 
 int udf_vol_alloc(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t goal,
                   uint32_t *lbn, uint32_t *got)
 {
+    if (vol->seq_blocked)
+        return vol->rw ? -ENOSPC : -EROFS;
     if (vol->append)
         return vol->rw ? append_alloc(vol, sp, want, lbn, got) : -EROFS;
     int err = alloc_once(vol, sp, want, goal, lbn, got);
@@ -604,6 +652,9 @@ void udf_vol_committed_cb(void *arg, uint64_t epoch)
 {
     udf_vol_t *vol = arg;
     pthread_mutex_lock(&vol->fs_lock);
+    /* written and verified: the next failure starts over at one unit (the
+     * run is kept: new data still keeps away from it) */
+    vol->zchain_level = vol->zchain_count = 0;
     size_t k = 0;
     for (size_t i = 0; i < vol->npending; i++) {
         struct udf_pending_free *p = &vol->pending[i];

@@ -1058,8 +1058,94 @@ static void relocate_case(const fmt_t *f, bool at_start, bool lose)
     note("%s %s: moved and recorded", f->name, lose ? "unreadable block" : at_start ? "file boundary" : "inside a file");
 }
 
+/* A scratch: writes fail in every skip unit over a long run. The areas set
+ * aside grow (1, 2, 4, 8 units, three of each) so the run is passed in few
+ * attempts, every failing block ends up set aside, the file reads back. */
+static void scratch_case(const fmt_t *f)
+{
+    char img[512];
+    make_image(img, sizeof(img), "scratch", f, 128ull << 20);
+    g_retry_ms = 30;
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs) {
+        g_retry_ms = 0;
+        return;
+    }
+    size_t nb = 40u << 20;
+    uint8_t *b = malloc(nb), *r = malloc(nb);
+    pattern(b, nb, 33);
+    CHECK_OK(write_file(fs, "/big", b, nb));
+    uint64_t ino, block = 0;
+    uint32_t contig;
+    CHECK_OK(resolve(fs, "/big", &ino, NULL));
+    pthread_mutex_lock(&fs->vol->fs_lock);
+    udf_inode_t *in = fs_iget_ino(fs, ino);
+    if (in && in->ext.n)
+        udf_vol_map(fs->vol, in->ext.v[0].loc.pref, in->ext.v[0].loc.lbn, &block, &contig);
+    pthread_mutex_unlock(&fs->vol->fs_lock);
+    done_ino(fs, ino);
+    CHECK(block != 0, "no extent for /big");
+    uint32_t unit = udf_dev_skip_unit(&fs->vol->dev), runs = 16;
+    uint64_t first = udf_dev_unit_start(&fs->vol->dev, block + (4u << 20) / f->bs) + 7;
+    /* one failing block in each of 16 consecutive units */
+    CHECK_OK(udf_dev_add_fault(&fs->vol->dev, first, 1, unit, runs, UDF_FAULT_WRITE));
+
+    int rr = -1, attempts = 0;
+    for (int i = 0; i < 80 && rr; i++, attempts++)
+        if ((rr = udf_fs_sync(fs)))
+            usleep(40000);
+    CHECK(rr == 0, "the commit never went through the scratch (%d)", rr);
+    CHECK(attempts <= 11, "%d attempts to pass 16 damaged units (growing areas should need about 9)", attempts);
+    uint64_t set = udf_dev_zone_blocks(&fs->vol->dev);
+    for (uint32_t k = 0; k < runs; k++)
+        CHECK(udf_dev_in_zone(&fs->vol->dev, first + (uint64_t)k * unit, 1), "failing block of unit %u not set aside", k);
+    CHECK(set <= (uint64_t)(runs + 8) * unit, "%llu blocks set aside for %u damaged units", (unsigned long long)set, runs);
+    CHECK(read_file(fs, "/big", r, nb) == (ssize_t)nb && !memcmp(r, b, nb), "/big differs after the scratch");
+
+    /* the same damage extends below the run (a sticker): a failure a few
+     * units before it belongs to the run, which grows down, gap included */
+    uint64_t zs = fs->vol->zchain_start, ze = fs->vol->zchain_end;
+    uint64_t low = zs >= 3ull * unit ? zs - 3ull * unit + 5 : 0;
+    int back = -1;
+    if (low > block) {
+        /* data is never rewritten in place, so the failure is reported as
+         * the writer would (a block of /big below the run, its data moved) */
+        udf_vol_write_failed_cb(fs->vol, low, 1, -EIO);
+        CHECK_OK(write_file(fs, "/nudge", "x", 1));
+        rr = -1;
+        for (back = 0; back < 20 && rr; back++)
+            if ((rr = udf_fs_sync(fs)))
+                usleep(40000);
+        CHECK(rr == 0, "the commit never went through the damage below the run (%d)", rr);
+        CHECK(udf_dev_in_zone(&fs->vol->dev, low, 1), "failing block below the run not set aside");
+        CHECK(fs->vol->zchain_start <= udf_dev_unit_start(&fs->vol->dev, low) && fs->vol->zchain_end == ze,
+              "the run did not grow down to the failure: %llu-%llu, was %llu-%llu",
+              (unsigned long long)fs->vol->zchain_start, (unsigned long long)fs->vol->zchain_end,
+              (unsigned long long)zs, (unsigned long long)ze);
+        for (uint64_t x = udf_dev_unit_start(&fs->vol->dev, low); x < zs; x += unit)
+            CHECK(udf_dev_in_zone(&fs->vol->dev, x, 1), "gap unit at %llu between the failure and the run not set aside",
+                  (unsigned long long)x);
+        CHECK(read_file(fs, "/big", r, nb) == (ssize_t)nb && !memcmp(r, b, nb), "/big differs after the damage below");
+        set = udf_dev_zone_blocks(&fs->vol->dev);
+    }
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    g_retry_ms = 0;
+    check_closed(img, fr);
+    fs = mount_fs(img);
+    if (fs) {
+        CHECK(read_file(fs, "/big", r, nb) == (ssize_t)nb && !memcmp(r, b, nb), "/big differs after remount");
+        CHECK_OK(udf_fs_unmount(fs));
+    }
+    free(b), free(r);
+    note("%s scratch: %d attempts, %llu units set aside for %u damaged; below the run: %d attempts", f->name,
+         attempts, (unsigned long long)(set / unit), runs, back);
+}
+
 static void test_relocate(void)
 {
+    scratch_case(&FORMATS[2]);
+    scratch_case(&FORMATS[0]);
     relocate_case(&FORMATS[0], false, false);   /* 2.01: file entries share the area, keep clear of them */
     relocate_case(&FORMATS[2], false, false);
     relocate_case(&FORMATS[2], true, false);    /* the unit also holds the end of /a, on the medium */

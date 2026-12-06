@@ -21,9 +21,17 @@ LOG="$ROOT/tests/results/${NAME}-$(date +%Y%m%d-%H%M%S).log"
     { echo "build first: make all" >&2; exit 2; }
 
 ssh "$VM" 'mkdir -p /opt/udf-test/bin /opt/udf-test/vm'
+# copied under a temporary name and renamed: replacing a binary in place
+# fails while the old one is busy (and that failure must not go unnoticed)
 for b in "$ROOT/build/bin/udf26fs" "$ROOT"/build/bin/tools/*; do
-    [ -x "$b" ] && scp -q "$b" "$VM:/opt/udf-test/bin/"
+    [ -x "$b" ] || continue
+    n=$(basename "$b")
+    scp -q "$b" "$VM:/opt/udf-test/bin/.$n.new" && ssh "$VM" "mv -f /opt/udf-test/bin/.$n.new /opt/udf-test/bin/$n" ||
+        { echo "cannot install $n in the VM" >&2; exit 2; }
 done
+want=$(cd "$ROOT/build/bin" && md5sum udf26fs tools/* | sed 's|tools/||' | sort)
+have=$(ssh "$VM" 'cd /opt/udf-test/bin && md5sum udf26fs mkudf26 udf-drive udf-inspect' | sort)
+[ "$want" = "$have" ] || { echo "binaries in the VM differ from build/bin after copying" >&2; exit 2; }
 scp -q "$ROOT"/tests/vm/*.sh "$ROOT"/tests/vm/*.py "$VM:/opt/udf-test/vm/"
 # kernel module sources (built in the VM against its own kernel)
 ssh "$VM" 'rm -rf /opt/udf-test/kernel && mkdir -p /opt/udf-test/kernel/core'
