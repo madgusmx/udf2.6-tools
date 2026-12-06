@@ -74,6 +74,12 @@ struct udf_bcache {
      * back and forth. */
     struct { uint64_t s, e; } inflight[MAX_INFLIGHT];
     unsigned         ninflight;
+    /* Read turns (cfg.read_turns): the stream holding the drive */
+    bool             turn_held;
+    uint64_t         turn_end;      /* where the holder's last read ended */
+    uint64_t         turn_start_ms, turn_last_ms;
+    unsigned         turn_waiting;  /* readers waiting for the drive */
+    uint64_t         turns, turn_waits;
     pthread_t        thread;
     bool             thread_started;
 
@@ -525,6 +531,62 @@ int udf_bc_write_partial(udf_bcache_t *bc, uint64_t lba, uint32_t off, uint32_t 
     return err;
 }
 
+/*
+ * Read turns: may a medium read of `count` blocks at lba go now? Called
+ * with bc->mu held. Returns true when it may (taking the drive for its
+ * stream if free); false after waiting a while: the caller looks again
+ * (the blocks may be cached by then).
+ */
+static bool turn_take(udf_bcache_t *bc, uint64_t lba, uint32_t count, bool *seq)
+{
+    *seq = false;
+    if (!bc->cfg.read_turns)
+        return true;
+    if (count <= bc->cfg.read_small)
+        return true;                            /* metadata: never waits */
+    uint64_t now = now_ms();
+    if (bc->turn_held && (now - bc->turn_last_ms >= bc->cfg.read_idle_ms ||
+                          now - bc->turn_start_ms >= bc->cfg.read_slice_ms)) {
+        bc->turn_held = false;                  /* the turn is over: idle, or its time is up */
+        pthread_cond_broadcast(&bc->read_cv);
+    }
+    uint64_t near = bc->cfg.read_near / bc->bs;
+    bool mine = bc->turn_held && lba + near >= bc->turn_end && lba <= bc->turn_end + near;
+    if (!bc->turn_held || mine) {
+        if (!bc->turn_held) {
+            bc->turn_held = true;
+            bc->turn_start_ms = now;
+            bc->turns++;
+        }
+        *seq = mine || bc->turn_waiting;        /* a stream: read ahead in large pieces */
+        bc->turn_end = lba + count;
+        bc->turn_last_ms = now;
+        return true;
+    }
+    /* another stream holds the drive: wait until its turn may be over */
+    uint64_t until = bc->turn_last_ms + bc->cfg.read_idle_ms;
+    if (until > bc->turn_start_ms + bc->cfg.read_slice_ms)
+        until = bc->turn_start_ms + bc->cfg.read_slice_ms;
+    bc->turn_waiting++;
+    bc->turn_waits++;
+    cond_wait_until(&bc->read_cv, &bc->mu, until > now ? until : now + 1);
+    bc->turn_waiting--;
+    return false;
+}
+
+void udf_bc_stream_end(udf_bcache_t *bc, uint64_t end)
+{
+    if (!bc->cfg.read_turns)
+        return;
+    pthread_mutex_lock(&bc->mu);
+    uint64_t near = bc->cfg.read_near / bc->bs;
+    if (bc->turn_held && end + near >= bc->turn_end && end <= bc->turn_end + near) {
+        bc->turn_held = false;
+        pthread_cond_broadcast(&bc->read_cv);
+    }
+    pthread_mutex_unlock(&bc->mu);
+}
+
 static bool in_flight(const udf_bcache_t *bc, uint64_t lba)
 {
     for (unsigned k = 0; k < bc->ninflight; k++)
@@ -553,6 +615,14 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
         return -EINVAL;
 
     pthread_mutex_lock(&bc->mu);
+    if (bc->turn_held) {
+        /* the stream holding the drive, reading what it read ahead: still
+         * busy, its turn goes on (it ends when its time is up, or once the
+         * stream really stops asking) */
+        uint64_t near = bc->cfg.read_near / bc->bs, ahead = bc->cfg.read_turn_ahead / bc->bs;
+        if (lba + ahead + near >= bc->turn_end && lba <= bc->turn_end + near)
+            bc->turn_last_ms = now_ms();
+    }
     while (i < count) {
         bc_entry_t *e = h_find(bc, lba + i);
         if (e) {
@@ -575,12 +645,17 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
         uint32_t j = i + 1;
         while (j < count && j - i < MAX_MISS_RUN && !h_find(bc, lba + j) && !in_flight(bc, lba + j))
             j++;
+        bool seq;
+        if (!turn_take(bc, lba + i, count - i, &seq))
+            continue;                           /* waited for the drive: look again */
+        size_t turn_ahead = bc->cfg.read_turn_ahead / bc->bs;
+        unsigned window = seq && turn_ahead > bc->cfg.readahead ? (unsigned)turn_ahead : bc->cfg.readahead;
         /* Read ahead: extend the medium read past the request over blocks
          * not cached (they are kept as clean copies below). */
         uint32_t ra = 0;
         uint8_t *rabuf = NULL;
-        if (j == count && bc->cfg.readahead > j - i && bc->cfg.clean_limit > 0) {
-            uint64_t stop = lba + i + bc->cfg.readahead;
+        if (j == count && window > j - i && bc->cfg.clean_limit > 0) {
+            uint64_t stop = lba + i + window;
             if (stop > bc->dev->total_blocks)
                 stop = bc->dev->total_blocks;
             /* never into a damaged zone: the drive is not sent there for
@@ -1321,6 +1396,12 @@ void udf_bc_default_config(udf_bc_config_t *cfg)
     cfg->retry_min_ms = 5000;
     cfg->retry_max_ms = 60000;
     cfg->verify = -1;
+    cfg->read_turns = -1;
+    cfg->read_slice_ms = 10000;
+    cfg->read_idle_ms = 1000;
+    cfg->read_turn_ahead = 4 * MiB;
+    cfg->read_near = 2 * MiB;
+    cfg->read_small = 8;
 }
 
 int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out)
@@ -1350,6 +1431,8 @@ int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out
 
     if (bc->cfg.readahead == 0 && dev->kind == UDF_DEV_OPTICAL)
         bc->cfg.readahead = 128;
+    if (bc->cfg.read_turns < 0)
+        bc->cfg.read_turns = dev->kind == UDF_DEV_OPTICAL;
     uint32_t wu = dev->write_unit ? dev->write_unit : 1;
     bc->runbuf_blocks = bc->cfg.max_run / bc->bs + 2 * (size_t)wu;
     bc->hsize = 1 << 16;
