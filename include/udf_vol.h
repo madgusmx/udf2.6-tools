@@ -169,7 +169,20 @@ typedef struct udf_vol {
     udf_lbaddr_t   nas_loc;         /* the stream's entry (pref 0xFFFF: none yet) */
     bool           zones_dirty;     /* zones changed since they were last recorded */
     pthread_mutex_t fail_mu;        /* failed writes reported by the cache's writer */
-    struct udf_failed_run { uint64_t lba; uint32_t count; } *fails;
+    struct udf_failed_run { uint64_t lba; uint32_t count; int err; } *fails;
+    /* a run of damaged areas (a scratch, a sticker): a failure within
+     * UDF_ZCHAIN_NEAR skip units of the run, on either side, belongs to it:
+     * the run grows toward it, the gap included, by 1, 2, 4, then 8 units
+     * (three of each size); a commit that succeeds starts over at 1. New
+     * data is not placed within UDF_ZCHAIN_NEAR units of the run while
+     * there is room elsewhere. */
+#define UDF_ZCHAIN_NEAR 8
+    uint64_t       zchain_start, zchain_end;    /* the run [start, end), medium blocks (end 0: none) */
+    unsigned       zchain_level, zchain_count;
+    /* written in order (quick-formatted DVD-RW, write-once): damage at the
+     * next writable block cannot be stepped over; nothing past it can be
+     * recorded (0: not blocked) */
+    uint64_t       seq_blocked;
     size_t         nfails, capfails;
     /* filesystem layer: move everything in [start, start+len) out, then
      * record it as damaged (udf_vol_add_damaged); -ENOTSUP if it cannot */

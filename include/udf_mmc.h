@@ -76,6 +76,9 @@ typedef struct udf_mmc_info {
     uint32_t cd_packet;         /* write-once CD: written in fixed packets of this many blocks */
     uint32_t cd_leadout;        /* CD-R/RW: last possible lead-out start (the physical end), 0 unknown */
     bool     quick_grow;        /* DVD-RW RO: format 13h (quick grow) offered: a closed disc can reopen */
+    uint32_t full_blocks;       /* blocks of a full format (10h) the drive offers, 0 unknown */
+    bool     fully_formatted;   /* DVD-RW RO: readable over the whole full-format size (a full
+                                   format was done): never quick grown, closed or reformatted */
     const char *why_not;        /* reason when !writable */
 } udf_mmc_info_t;
 

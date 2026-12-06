@@ -7,6 +7,11 @@
  *   udf-drive --reopen /dev/sr0
  *   udf-drive --blank /dev/sr0       (CD-RW: erase, seconds)
  *   udf-drive --format /dev/sr0      (CD-RW: format in fixed packets, ~20 min)
+ *   udf-drive --format-full /dev/sr0 (DVD-RW: full format to restricted overwrite;
+ *                                     the laser writes the whole disc once, ~15-30 min.
+ *                                     Afterwards every block can be rewritten in any
+ *                                     order, so damaged areas that appear later can be
+ *                                     stepped over; mkudf26 then never formats again)
  *
  * A DVD-RW quick-formatted to restricted overwrite is written in order, and
  * while it is open the drive reports no readable capacity: only udf26fs
@@ -88,6 +93,11 @@ static int close_or_reopen(const char *path, bool do_close)
         close(fd);
         return 0;
     }
+    if (m.fully_formatted) {
+        printf("%s: fully formatted: written in any order, nothing to %s\n", path, do_close ? "close" : "reopen");
+        close(fd);
+        return 0;
+    }
     if (!do_close && !m.quick_grow) {
         fprintf(stderr, "udf-drive: %s: the drive offers no quick grow (format 13h) for this disc\n", path);
         close(fd);
@@ -111,8 +121,9 @@ static int close_or_reopen(const char *path, bool do_close)
     return 0;
 }
 
-/* CD-RW: blank (minimal) or format in fixed packets of 32 blocks */
-static int blank_or_format(const char *path, bool format)
+/* CD-RW: blank (minimal) or format in fixed packets of 32 blocks;
+ * DVD-RW (full): format 10h in packets of 16 blocks, the whole disc */
+static int blank_or_format(const char *path, bool format, bool full)
 {
     int fd = open(path, O_RDWR | O_NONBLOCK);
     if (fd < 0) {
@@ -121,8 +132,9 @@ static int blank_or_format(const char *path, bool format)
     }
     udf_mmc_info_t m;
     int err = udf_mmc_probe(fd, &m);
-    if (err || m.profile != MMC_PROF_CD_RW) {
-        fprintf(stderr, "udf-drive: %s: not a CD-RW\n", path);
+    bool dvdrw = !err && (m.profile == MMC_PROF_DVD_RW_RO || m.profile == MMC_PROF_DVD_RW_SEQ);
+    if (err || (m.profile != MMC_PROF_CD_RW && !(full && dvdrw))) {
+        fprintf(stderr, "udf-drive: %s: not a %s\n", path, full ? "CD-RW or DVD-RW" : "CD-RW");
         close(fd);
         return 1;
     }
@@ -132,9 +144,11 @@ static int blank_or_format(const char *path, bool format)
     }
     uint8_t sk[3] = { 0 };
     double t0 = mono();
-    printf("%s: %s...\n", path, format ? "formatting in fixed packets of 32 blocks (a full format)" : "blanking");
+    printf("%s: %s...\n", path, !format ? "blanking" : dvdrw
+           ? "full format to restricted overwrite (the whole disc is written once; 15-30 min)"
+           : "formatting in fixed packets of 32 blocks (a full format)");
     fflush(stdout);
-    err = format ? udf_mmc_format_packets(fd, 32, sk) : udf_mmc_blank(fd, sk);
+    err = format ? udf_mmc_format_packets(fd, dvdrw ? 16 : 32, sk) : udf_mmc_blank(fd, sk);
     close(fd);
     if (err) {
         fprintf(stderr, "udf-drive: %s: failed: %s (drive sense %02X/%02X/%02X)\n", path, strerror(-err), sk[0],
@@ -170,8 +184,9 @@ int main(int argc, char **argv)
         argv += 2;
         argc -= 2;
     }
-    if (argc == 3 && (!strcmp(argv[1], "--blank") || !strcmp(argv[1], "--format"))) {
-        int r = blank_or_format(argv[2], !strcmp(argv[1], "--format"));
+    if (argc == 3 && (!strcmp(argv[1], "--blank") || !strcmp(argv[1], "--format") ||
+                      !strcmp(argv[1], "--format-full"))) {
+        int r = blank_or_format(argv[2], strcmp(argv[1], "--blank") != 0, !strcmp(argv[1], "--format-full"));
         if (r)
             return r;
         argv[1] = argv[2];
@@ -183,7 +198,7 @@ int main(int argc, char **argv)
         argv[1] = argv[2];
         printf("\n");
     } else if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: udf-drive [--improve N] [--speed N] [--close|--reopen|--blank|--format] DEVICE\n");
+        fprintf(stderr, "usage: udf-drive [--improve N] [--speed N] [--close|--reopen|--blank|--format|--format-full] DEVICE\n");
         return 2;
     }
     int fd = open(argv[1], O_RDONLY | O_NONBLOCK);
@@ -217,7 +232,8 @@ int main(int argc, char **argv)
            m.capacity, m.formatted_blocks, ft[m.formatted_type]);
     printf("write unit       %u blocks, aligned from LBA %u\n", m.write_unit, m.align_base);
     if (m.profile == MMC_PROF_DVD_RW_RO)
-        printf("quick grow       %s\n", m.quick_grow ? "offered (a closed disc can reopen)" : "not offered");
+        printf("quick grow       %s\n", m.fully_formatted ? "not needed (fully formatted: written in any order)"
+                                         : m.quick_grow ? "offered (a closed disc can reopen)" : "not offered");
     printf("writable         %s%s%s\n", m.writable ? "yes" : "no", m.why_not ? ": " : "",
            m.why_not ? m.why_not : "");
     return 0;

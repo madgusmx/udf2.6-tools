@@ -357,7 +357,6 @@ int udf_vol_write_zones(udf_vol_t *vol)
 void udf_vol_write_failed_cb(void *arg, uint64_t lba, uint32_t count, int err)
 {
     udf_vol_t *vol = arg;
-    (void)err;
     pthread_mutex_lock(&vol->fail_mu);
     if (vol->nfails == vol->capfails) {
         size_t cap = vol->capfails ? vol->capfails * 2 : 16;
@@ -371,6 +370,7 @@ void udf_vol_write_failed_cb(void *arg, uint64_t lba, uint32_t count, int err)
     }
     vol->fails[vol->nfails].lba = lba;
     vol->fails[vol->nfails].count = count;
+    vol->fails[vol->nfails].err = err;
     vol->nfails++;
     pthread_mutex_unlock(&vol->fail_mu);
 }
@@ -573,25 +573,113 @@ void udf_vol_handle_failures(udf_vol_t *vol)
         n = keep;
     }
     for (size_t i = 0; i < n; i++) {
+        if (f[i].err != -EIO) {
+            /* refused by the drive, or the drive not ready (no disc, tray
+             * open, busy): not damage, nothing set aside; the commit retries */
+            fprintf(stderr, "udf: blocks %llu-%llu: %s (not a medium error): retrying\n",
+                    (unsigned long long)f[i].lba, (unsigned long long)(f[i].lba + f[i].count - 1),
+                    f[i].err == -EINVAL ? "the drive refused the write" : "the drive was not ready");
+            continue;
+        }
+        if (vol->dev.seq_grow || vol->dev.write_once || vol->append) {
+            /* written in order: the drive takes the next writable block only,
+             * so a damaged area there cannot be stepped over */
+            uint64_t at = f[i].lba < atomic_load(&vol->dev.seq_end) ? f[i].lba : atomic_load(&vol->dev.seq_end);
+            if (!vol->seq_blocked || at < vol->seq_blocked) {
+                vol->seq_blocked = at ? at : 1;
+                fprintf(stderr, "udf: the disc is damaged at block %llu and is written in order: nothing past it"
+                        " can be recorded. What is not on the disc yet stays in memory only; copy it elsewhere"
+                        " before unmounting. New writes fail with \"no space\".\n", (unsigned long long)at);
+            }
+            continue;
+        }
         for (uint64_t u = udf_dev_unit_start(&vol->dev, f[i].lba); u < f[i].lba + f[i].count; u += unit) {
             if (udf_dev_in_zone(&vol->dev, u, (uint32_t)unit))
                 continue;               /* done already */
+            /* a failure near the run (either side) belongs to it: the run
+             * grows toward it, the gap included; elsewhere a new run starts */
+            uint64_t near = UDF_ZCHAIN_NEAR * unit;
+            int dir = 0;
+            if (vol->zchain_end && u >= vol->zchain_end && u < vol->zchain_end + near)
+                dir = 1;
+            else if (vol->zchain_end && u + unit <= vol->zchain_start && u + unit + near > vol->zchain_start)
+                dir = -1;
+            if (dir) {
+                if (++vol->zchain_count > 3 && vol->zchain_level < 3) {
+                    vol->zchain_level++;
+                    vol->zchain_count = 1;
+                }
+            } else {
+                vol->zchain_level = 0;
+                vol->zchain_count = 1;
+                vol->zchain_start = vol->zchain_end = u;
+                dir = 1;
+            }
+            uint64_t span = unit << vol->zchain_level, set = 0;
+            /* forward: [end, max(u + unit, end + span)); backward: [min(u, start - span), start),
+             * walked from the run outward; a unit that must stay ends it */
+            uint64_t a, b;
+            if (dir > 0) {
+                a = vol->zchain_end;
+                b = u + unit > a + span ? u + unit : a + span;
+                if (b > vol->dev.total_blocks)
+                    b = vol->dev.total_blocks;
+            } else {
+                b = vol->zchain_start;
+                a = b - span < u ? b - span : u;
+                if (b < span)
+                    a = 0;
+            }
             const char *why = NULL;
-            int err;
-            if (!vol->rw || vol->append)
-                why = "write-once medium (not yet handled)";
-            else if (!vol->fs_relocate)
-                why = "no file system layer to move its contents";
-            else if (!(why = udf_vol_unit_fixed(vol, u, unit)) &&
-                     (err = vol->fs_relocate(vol, vol->fs_snapshot_arg, u, (uint32_t)unit)) < 0)
-                why = err == -ENOTSUP ? "it holds structures that cannot be moved yet" : strerror(-err);
+            uint64_t lo = dir > 0 ? a : b, hi = lo;     /* what was set aside: [lo, hi) */
+            for (uint64_t k = 0; k < (b - a) / unit && !why; k++) {
+                uint64_t s = dir > 0 ? a + k * unit : b - (k + 1) * unit;
+                int err;
+                if (!udf_dev_in_zone(&vol->dev, s, (uint32_t)unit)) {
+                    if (!vol->rw)
+                        why = "read-only";
+                    else if (!vol->fs_relocate)
+                        why = "no file system layer to move its contents";
+                    else if ((why = udf_vol_unit_fixed(vol, s, unit)) == NULL &&
+                             (err = vol->fs_relocate(vol, vol->fs_snapshot_arg, s, (uint32_t)unit)) < 0)
+                        why = err == -ENOTSUP ? "it holds structures that cannot be moved yet" : strerror(-err);
+                    if (why) {
+                        /* a unit that must stay: the failed one is kept (retried);
+                         * in the gap before it, skipped; past it, the run ends there */
+                        if (s == u)
+                            break;
+                        bool past = dir > 0 ? s > u : s < u;
+                        why = NULL;
+                        if (past)
+                            break;
+                        continue;
+                    }
+                }
+                set += unit;
+                if (dir > 0)
+                    hi = s + unit;
+                else
+                    lo = s;
+            }
+            if (dir > 0) {
+                if (hi > vol->zchain_end)
+                    vol->zchain_end = hi;
+            } else if (lo < vol->zchain_start)
+                vol->zchain_start = lo;
+            if (!set && !why)
+                why = "a unit next to it must stay";
             if (why)
                 fprintf(stderr, "udf: blocks %llu-%llu failed to write; the area is kept (%s): retrying\n",
                         (unsigned long long)u, (unsigned long long)(u + unit - 1), why);
             else
-                fprintf(stderr, "udf: blocks %llu-%llu failed to write: area set aside (%llu KB), contents moved\n",
-                        (unsigned long long)u, (unsigned long long)(u + unit - 1),
-                        (unsigned long long)(unit * vol->bs >> 10));
+                fprintf(stderr, "udf: blocks %llu-%llu failed to write: area %llu-%llu set aside (%llu KB%s), contents"
+                        " moved; damaged run now %llu-%llu (%llu KB)\n",
+                        (unsigned long long)f[i].lba, (unsigned long long)(f[i].lba + f[i].count - 1),
+                        (unsigned long long)lo, (unsigned long long)(hi - 1),
+                        (unsigned long long)(set * vol->bs >> 10),
+                        vol->zchain_level ? ", grown: a long damaged run" : "",
+                        (unsigned long long)vol->zchain_start, (unsigned long long)(vol->zchain_end - 1),
+                        (unsigned long long)((vol->zchain_end - vol->zchain_start) * vol->bs >> 10));
         }
     }
     free(f);

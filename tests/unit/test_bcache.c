@@ -267,6 +267,27 @@ static void test_basic_roundtrip(void)
     CHECK_OK(fx_close(&f));
 }
 
+/* Read-ahead stops at a damaged zone and never fails the blocks asked for:
+ * the last block before a zone reads, the zone is not touched. */
+static void test_readahead_zone(void)
+{
+    fixture_t f; fx_config(&f);
+    f.cfg.readahead = 128;
+    fx_open(&f, "ra-zone", 4096, 1);
+    CHECK_OK(udf_dev_add_zone(&f.dev, 2048, 512));
+    fx_start(&f);
+    uint8_t b[BS];
+    uint64_t ref0 = atomic_load(&f.dev.zone_refusals);
+    CHECK_OK(udf_bc_read(f.bc, 2047, 1, b));
+    CHECK(block_is(b, 2047, 0), "block before the zone read wrong");
+    uint8_t b4[4 * BS];
+    CHECK_OK(udf_bc_read(f.bc, 1990, 4, b4));
+    CHECK(atomic_load(&f.dev.zone_refusals) == ref0, "read-ahead went into the zone (%lu refusals)",
+          (unsigned long)(atomic_load(&f.dev.zone_refusals) - ref0));
+    CHECK(udf_bc_read(f.bc, 2048, 1, b) == -EIO, "a block inside the zone read");
+    CHECK_OK(fx_close(&f));
+}
+
 /* Partial writes read the old contents once; UDF_BC_F_NEW never reads. */
 static void test_partial_writes(void)
 {
@@ -991,6 +1012,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "dev_write_once",    test_dev_write_once },
     { "dev_faults",        test_dev_faults },
     { "dev_zones",         test_dev_zones },
+    { "readahead_zone",    test_readahead_zone },
     { "verify",            test_verify },
     { "basic_roundtrip",   test_basic_roundtrip },
     { "partial_writes",    test_partial_writes },
