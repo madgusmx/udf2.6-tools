@@ -1,0 +1,161 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * udf26_core.h - Portable core of the udf26 file system: UDF 2.01/2.50/2.60
+ * on-disk structures, parsed from blocks in memory.
+ *
+ * Conservative C (C89: declarations at the top of blocks, no // comments,
+ * no kernel API) so that the same core builds for every kernel generation,
+ * down to 2.2/2.4 with gcc 2.95. The glue layer provides udf26_port.h:
+ * the types u8, u16, u32, u64, s64 and memcpy, memset, memcmp.
+ *
+ * Offsets in bytes within each descriptor (ECMA-167 3rd edition, OSTA UDF 2.60).
+ */
+#ifndef UDF26_CORE_H
+#define UDF26_CORE_H
+
+#include "udf26_port.h"
+
+/* little-endian fields at a byte offset (any alignment) */
+#define U26_G16(p, o) ((u16)(((const u8 *)(p))[(o)] | ((const u8 *)(p))[(o) + 1] << 8))
+#define U26_G32(p, o) ((u32)U26_G16(p, o) | (u32)U26_G16(p, (o) + 2) << 16)
+#define U26_G64(p, o) ((u64)U26_G32(p, o) | (u64)U26_G32(p, (o) + 4) << 32)
+
+#define U26_ANCHOR          256
+#define U26_MAX_PMAPS       8
+
+/* tag identifiers */
+enum {
+	U26_PVD = 1, U26_AVDP = 2, U26_VDP = 3, U26_IUVD = 4, U26_PD = 5, U26_LVD = 6,
+	U26_USD = 7, U26_TD = 8, U26_LVID = 9,
+	U26_FSD = 256, U26_FID = 257, U26_AED = 258, U26_FE = 261, U26_EFE = 266
+};
+
+/* file types (ICB tag) */
+enum {
+	U26_FT_DIR = 4, U26_FT_FILE = 5, U26_FT_BLOCKDEV = 6, U26_FT_CHARDEV = 7, U26_FT_FIFO = 9,
+	U26_FT_SOCKET = 10, U26_FT_SYMLINK = 12, U26_FT_STREAMDIR = 13
+};
+
+/* allocation descriptor and extent types */
+enum { U26_AD_SHORT = 0, U26_AD_LONG = 1, U26_AD_EXT = 2, U26_AD_IN_ICB = 3 };
+enum { U26_EXT_RECORDED = 0, U26_EXT_ALLOCATED = 1, U26_EXT_UNALLOCATED = 2, U26_EXT_NEXT = 3 };
+
+/* ICB tag flags (beyond the AD type) */
+#define U26_ICBF_SETUID     0x0040
+#define U26_ICBF_SETGID     0x0080
+#define U26_ICBF_STICKY     0x0100
+
+/* FID characteristics */
+#define U26_FIDC_HIDDEN     0x01
+#define U26_FIDC_DIRECTORY  0x02
+#define U26_FIDC_DELETED    0x04
+#define U26_FIDC_PARENT     0x08
+
+enum u26_pm_kind { U26_PM_PHYS, U26_PM_META, U26_PM_VIRT, U26_PM_SPAR };
+
+struct u26_ext {
+	u32 lbn;                    /* in partition `pref` */
+	u32 len;                    /* blocks */
+	u16 pref;
+	u8  type;                   /* U26_EXT_* */
+};
+
+struct u26_pmap {
+	enum u26_pm_kind kind;
+	u16 partnum;
+	u32 start, length;          /* the partition, in blocks */
+	int phys;                   /* metadata: index of the physical map it lives in */
+	u32 meta_file, mirror_file; /* metadata: the files' entries (physical partition) */
+	struct u26_ext *meta;       /* metadata: the metadata file's extents (filled by the glue) */
+	u32 nmeta;
+};
+
+/* What the volume descriptor sequence tells (filled by u26_vds_add). */
+struct u26_vds {
+	u8  lvd[2048];              /* logical volume descriptor (its first block) */
+	int have_lvd;
+	struct { u16 num; u32 start, length; } pd[U26_MAX_PMAPS];
+	int npd;
+	u32 pvd_num;
+	u8  volid[32];              /* PVD volume identifier (dstring) */
+};
+
+/* The volume, as far as the core is concerned. */
+struct u26_vol {
+	unsigned bs, bits;          /* block size, log2 */
+	struct u26_pmap pmaps[U26_MAX_PMAPS];
+	int npmaps;
+	u32 fsd_lbn;
+	u16 fsd_pref;
+	u32 lvid_loc, lvid_len;     /* integrity sequence (blocks) */
+};
+
+/* A file entry, decoded. */
+struct u26_fe {
+	u8  ftype, adtype;
+	u16 icbflags;               /* without the AD type */
+	u32 uid, gid, perms;        /* uid/gid 0xFFFFFFFF: not recorded */
+	u16 links;
+	u64 size, blocks;
+	const u8 *atime, *mtime, *ctime;    /* raw timestamps (12 bytes) */
+	u32 ad_off, ad_len;         /* allocation descriptors, or embedded data */
+};
+
+/* A directory entry, decoded. */
+struct u26_fid {
+	u8  chars;
+	const u8 *name;             /* CS0 */
+	u8  name_len;
+	u32 lbn;                    /* its file entry */
+	u16 pref;
+};
+
+/* descriptors */
+int  u26_tag_ok(const u8 *b, unsigned bs, int ident, u32 loc);
+int  u26_avdp(const u8 *b, u32 *main_loc, u32 *main_len, u32 *res_loc, u32 *res_len);
+/* One block of the volume descriptor sequence: 1 = end of sequence, 0 = go on, < 0 bad. */
+int  u26_vds_add(struct u26_vds *v, const u8 *b, unsigned bs, u32 loc);
+int  u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs);
+/* Free and total blocks from an integrity descriptor block. */
+int  u26_lvid_space(const struct u26_vol *vol, const u8 *b, unsigned bs, u64 *free_blocks, u64 *total);
+int  u26_fsd_root(const u8 *b, unsigned bs, u32 loc, u32 *root_lbn, u16 *root_pref);
+
+/* mapping a partition block to a medium block */
+int  u26_map(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *block);
+
+/* file entries */
+int  u26_parse_fe(const u8 *b, unsigned bs, u32 loc, struct u26_fe *fe);
+/*
+ * Allocation descriptors b[off, off+len) of type adtype (short ones belong
+ * to partition pref): calls add(ctx, ext) for each; returns 0, or 1 with
+ * *next set when the list continues in an allocation extent descriptor.
+ */
+int  u26_parse_ads(const u8 *b, u32 off, u32 len, int adtype, u16 pref, unsigned bs,
+		   int (*add)(void *ctx, const struct u26_ext *e), void *ctx, struct u26_ext *next);
+/* An allocation extent descriptor at loc: where its descriptors are. */
+int  u26_aed(const u8 *b, unsigned bs, u32 loc, u32 *off, u32 *len);
+/* Metadata file entry: its extents (short ADs, recorded) into out[max]. */
+int  u26_meta_extents(const u8 *b, unsigned bs, u32 loc, struct u26_ext *out, u32 max, u32 *n);
+
+/* directories and names */
+/* The FID at d[o]: its length (0: none there). */
+u32  u26_fid(const u8 *d, u32 o, u32 n, struct u26_fid *f);
+int  u26_cs0_to_utf8(const u8 *in, int len, char *out, int outlen);
+int  u26_dstring(const u8 *src, int slen, char *out, int outlen);
+/* Symbolic link contents (path components) to a path; its length or < 0. */
+int  u26_symlink(const u8 *d, u32 n, char *out, int cap);
+
+/* time */
+void u26_time(const u8 *t, s64 *sec, long *nsec);
+
+/* mode bits (S_I* values are the same on every Unix) */
+unsigned u26_mode_bits(u32 perms, u16 icbflags);
+
+/* error codes returned by the core (negated by the glue's errno values) */
+#define U26_EIO        5
+#define U26_ENOMEM     12
+#define U26_EINVAL     22
+#define U26_ENAMETOOLONG 36
+#define U26_EOPNOTSUPP 95
+
+#endif /* UDF26_CORE_H */
