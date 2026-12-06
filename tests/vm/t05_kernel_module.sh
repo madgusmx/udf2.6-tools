@@ -33,7 +33,7 @@ else
 fi
 
 listing() {   # path type size [link target] of everything under $1, sorted
-    (cd "$1" && find . -mindepth 1 -printf '%p %y %s %l\n' | sort)
+    (cd "$1" && find . -mindepth 1 -printf '%p %y %s %m %U:%G %T@ %l\n' | sort)
 }
 hashes() {
     (cd "$1" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
@@ -57,6 +57,10 @@ for v in 2.01 2.50 2.60 2.50-512 2.60-4096; do
     printf 'unicode\n' > "f/añoñ-ü-日本-🙂.txt"
     ln -s sub/deeper/bash/README f/link-rel
     ln -s /etc/hostname f/link-abs
+    fusermount3 -u f
+    for i in $(seq 120); do pgrep -x udf26fs >/dev/null || break; sleep 0.5; done
+    # the reference: what udf26fs reads back from the image (times as recorded)
+    "$BIN/udf26fs" -o ro "$img" f || { bad "$v: udf26fs read-only mount"; continue; }
     listing f > fuse.list; hashes f > fuse.sha
     fusermount3 -u f
     for i in $(seq 120); do pgrep -x udf26fs >/dev/null || break; sleep 0.5; done
@@ -68,7 +72,7 @@ for v in 2.01 2.50 2.60 2.50-512 2.60-4096; do
     ok "$v: mount -t udf26"
     listing k > kmod.list; hashes k > kmod.sha
     if diff -q fuse.list kmod.list >/dev/null; then
-        ok "$v: listing (names, types, sizes, link targets) identical ($(wc -l < kmod.list) entries)"
+        ok "$v: listing (names, types, sizes, modes, owners, times, link targets) identical ($(wc -l < kmod.list) entries)"
     else
         bad "$v: listing differs"; diff fuse.list kmod.list | head -10 | sed 's/^/        /'
     fi

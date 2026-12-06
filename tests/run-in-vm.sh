@@ -26,8 +26,9 @@ for b in "$ROOT/build/bin/udf26fs" "$ROOT"/build/bin/tools/*; do
 done
 scp -q "$ROOT"/tests/vm/*.sh "$VM:/opt/udf-test/vm/"
 # kernel module sources (built in the VM against its own kernel)
-ssh "$VM" 'rm -rf /opt/udf-test/kernel && mkdir -p /opt/udf-test/kernel'
+ssh "$VM" 'rm -rf /opt/udf-test/kernel && mkdir -p /opt/udf-test/kernel/core'
 scp -q "$ROOT"/kernel/*.c "$ROOT"/kernel/*.h "$ROOT"/kernel/Kbuild "$ROOT"/kernel/Makefile "$VM:/opt/udf-test/kernel/"
+scp -q "$ROOT"/kernel/core/*.c "$ROOT"/kernel/core/*.h "$VM:/opt/udf-test/kernel/core/"
 
 echo "== $NAME on $VM ($(git -C "$ROOT" rev-parse --short HEAD)) ==" | tee "$LOG"
 set +e

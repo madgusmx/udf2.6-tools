@@ -1,0 +1,543 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * udf26_core.c - Portable core of the udf26 file system (see udf26_core.h).
+ * C89, no kernel API.
+ */
+#include "udf26_core.h"
+
+/* descriptor tag */
+#define TAG_IDENT       0
+#define TAG_CHECKSUM    4
+#define TAG_CRC         8
+#define TAG_CRC_LEN     10
+#define TAG_LOCATION    12
+#define TAG_SIZE        16
+
+/* volume structures */
+#define AVDP_MAIN_VDS   16
+#define AVDP_RES_VDS    24
+#define PVD_VDS_NUM     16
+#define PVD_VOLUME_ID   24
+#define PD_NUMBER       22
+#define PD_START        188
+#define PD_LENGTH       192
+#define LVD_BLOCK_SIZE  212
+#define LVD_FSD         248
+#define LVD_NUM_PMAPS   268
+#define LVD_INTEGRITY   432
+#define LVD_PMAPS       440
+#define PM1_PARTNUM     4
+#define PM2_IDENT       5
+#define PM2_PARTNUM     38
+#define PMM_META_FILE   40
+#define PMM_MIRROR_FILE 44
+#define LVID_NUM_PARTS  72
+#define LVID_TABLES     80
+#define FSD_ROOT_ICB    400
+
+/* file entries */
+#define ICB_FILE_TYPE   27
+#define ICB_FLAGS       34
+#define FE_UID          36
+#define FE_GID          40
+#define FE_PERMS        44
+#define FE_LINKS        48
+#define FE_INFO_LEN     56
+#define FE_BLOCKS       64
+#define FE_ATIME        72
+#define FE_MTIME        84
+#define FE_ATTRTIME     96
+#define FE_EA_LEN       168
+#define FE_AD_LEN       172
+#define FE_SIZE         176
+#define EFE_BLOCKS      72
+#define EFE_ATIME       80
+#define EFE_MTIME       92
+#define EFE_ATTRTIME    116
+#define EFE_EA_LEN      208
+#define EFE_AD_LEN      212
+#define EFE_SIZE        216
+#define AED_AD_LEN      20
+#define AED_SIZE        24
+#define EXT_LEN_MASK    0x3FFFFFFFu
+
+/* FID */
+#define FID_CHARS       18
+#define FID_NAME_LEN    19
+#define FID_ICB         20
+#define FID_IU_LEN      36
+#define FID_IU          38
+
+/* ------------------------------------------------------------------------- */
+/* CRC-ITU-T (CCITT, polynomial 0x1021, initial 0), as UDF uses it          */
+/* ------------------------------------------------------------------------- */
+
+static u16 crc_itu(const u8 *p, unsigned n)
+{
+	u16 crc = 0;
+	unsigned i;
+	int b;
+
+	for (i = 0; i < n; i++) {
+		crc ^= (u16)p[i] << 8;
+		for (b = 0; b < 8; b++)
+			crc = (crc & 0x8000) ? (u16)(crc << 1 ^ 0x1021) : (u16)(crc << 1);
+	}
+	return crc;
+}
+
+int u26_tag_ok(const u8 *b, unsigned bs, int ident, u32 loc)
+{
+	u8 sum = 0;
+	unsigned i;
+	u16 crclen;
+
+	for (i = 0; i < TAG_SIZE; i++)
+		if (i != TAG_CHECKSUM)
+			sum = (u8)(sum + b[i]);
+	if (sum != b[TAG_CHECKSUM])
+		return 0;
+	if (ident >= 0 && U26_G16(b, TAG_IDENT) != ident)
+		return 0;
+	if (U26_G32(b, TAG_LOCATION) != loc)
+		return 0;
+	crclen = U26_G16(b, TAG_CRC_LEN);
+	if (TAG_SIZE + (unsigned)crclen > bs)
+		return 0;
+	return crc_itu(b + TAG_SIZE, crclen) == U26_G16(b, TAG_CRC);
+}
+
+int u26_avdp(const u8 *b, u32 *main_loc, u32 *main_len, u32 *res_loc, u32 *res_len)
+{
+	*main_len = U26_G32(b, AVDP_MAIN_VDS);
+	*main_loc = U26_G32(b, AVDP_MAIN_VDS + 4);
+	*res_len = U26_G32(b, AVDP_RES_VDS);
+	*res_loc = U26_G32(b, AVDP_RES_VDS + 4);
+	return 0;
+}
+
+int u26_vds_add(struct u26_vds *v, const u8 *b, unsigned bs, u32 loc)
+{
+	int id = U26_G16(b, TAG_IDENT);
+
+	if (!u26_tag_ok(b, bs, -1, loc))
+		return v->have_lvd ? 1 : -U26_EIO;
+	switch (id) {
+	case U26_PVD:
+		if (U26_G32(b, PVD_VDS_NUM) >= v->pvd_num) {
+			v->pvd_num = U26_G32(b, PVD_VDS_NUM);
+			memcpy(v->volid, b + PVD_VOLUME_ID, 32);
+		}
+		break;
+	case U26_PD:
+		if (v->npd < U26_MAX_PMAPS) {
+			v->pd[v->npd].num = U26_G16(b, PD_NUMBER);
+			v->pd[v->npd].start = U26_G32(b, PD_START);
+			v->pd[v->npd].length = U26_G32(b, PD_LENGTH);
+			v->npd++;
+		}
+		break;
+	case U26_LVD:
+		memcpy(v->lvd, b, bs < sizeof(v->lvd) ? bs : sizeof(v->lvd));
+		v->have_lvd = 1;
+		break;
+	case U26_TD:
+		return 1;
+	}
+	return 0;
+}
+
+int u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs)
+{
+	const u8 *l = v->lvd;
+	u32 nmaps = U26_G32(l, LVD_NUM_PMAPS), off = LVD_PMAPS, i;
+	unsigned lim = bs < sizeof(v->lvd) ? bs : sizeof(v->lvd);
+	int k, j;
+
+	if (!v->have_lvd || U26_G32(l, LVD_BLOCK_SIZE) != bs)
+		return -U26_EINVAL;
+	if (nmaps > U26_MAX_PMAPS)
+		nmaps = U26_MAX_PMAPS;
+	for (i = 0; i < nmaps; i++) {
+		const u8 *m = l + off;
+		struct u26_pmap *pm = &vol->pmaps[i];
+		u16 partnum;
+
+		if (off + 2 > lim || !m[1] || off + m[1] > lim)
+			return -U26_EIO;
+		memset(pm, 0, sizeof(*pm));
+		if (m[0] == 1) {
+			pm->kind = U26_PM_PHYS;
+			partnum = U26_G16(m, PM1_PARTNUM);
+		} else if (m[0] == 2) {
+			partnum = U26_G16(m, PM2_PARTNUM);
+			if (!memcmp(m + PM2_IDENT, "*UDF Metadata Partition", 23)) {
+				pm->kind = U26_PM_META;
+				pm->meta_file = U26_G32(m, PMM_META_FILE);
+				pm->mirror_file = U26_G32(m, PMM_MIRROR_FILE);
+			} else if (!memcmp(m + PM2_IDENT, "*UDF Virtual Partition", 22)) {
+				pm->kind = U26_PM_VIRT;
+			} else if (!memcmp(m + PM2_IDENT, "*UDF Sparable Partition", 23)) {
+				pm->kind = U26_PM_SPAR;
+			} else {
+				return -U26_EOPNOTSUPP;
+			}
+		} else {
+			return -U26_EIO;
+		}
+		pm->partnum = partnum;
+		for (k = 0; k < v->npd && v->pd[k].num != partnum; k++)
+			;
+		if (k == v->npd)
+			return -U26_EIO;
+		pm->start = v->pd[k].start;
+		pm->length = v->pd[k].length;
+		off += m[1];
+	}
+	vol->npmaps = (int)nmaps;
+	for (i = 0; i < nmaps; i++) {
+		struct u26_pmap *pm = &vol->pmaps[i];
+		if (pm->kind != U26_PM_META)
+			continue;
+		for (j = 0; j < vol->npmaps; j++)
+			if (vol->pmaps[j].kind == U26_PM_PHYS && vol->pmaps[j].partnum == pm->partnum)
+				break;
+		if (j == vol->npmaps)
+			return -U26_EIO;
+		pm->phys = j;
+	}
+	vol->fsd_lbn = U26_G32(l, LVD_FSD + 4);
+	vol->fsd_pref = U26_G16(l, LVD_FSD + 8);
+	vol->lvid_len = U26_G32(l, LVD_INTEGRITY) >> vol->bits;
+	vol->lvid_loc = U26_G32(l, LVD_INTEGRITY + 4);
+	return 0;
+}
+
+int u26_lvid_space(const struct u26_vol *vol, const u8 *b, unsigned bs, u64 *free_blocks, u64 *total)
+{
+	u32 np = U26_G32(b, LVID_NUM_PARTS), p;
+
+	if (LVID_TABLES + 8 * (u64)np > bs)
+		return -U26_EIO;
+	*free_blocks = *total = 0;
+	for (p = 0; p < np; p++) {
+		u32 f = U26_G32(b, LVID_TABLES + 4 * p), s = U26_G32(b, LVID_TABLES + 4 * (np + p));
+		if ((int)p < vol->npmaps && vol->pmaps[p].kind == U26_PM_META)
+			continue;           /* metadata blocks belong to the physical partition */
+		if (f != 0xFFFFFFFFu)
+			*free_blocks += f;
+		if (s != 0xFFFFFFFFu)
+			*total += s;
+	}
+	return 0;
+}
+
+int u26_fsd_root(const u8 *b, unsigned bs, u32 loc, u32 *root_lbn, u16 *root_pref)
+{
+	if (!u26_tag_ok(b, bs, U26_FSD, loc))
+		return -U26_EIO;
+	*root_lbn = U26_G32(b, FSD_ROOT_ICB + 4);
+	*root_pref = U26_G16(b, FSD_ROOT_ICB + 8);
+	return 0;
+}
+
+int u26_map(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *block)
+{
+	const struct u26_pmap *pm;
+	u32 pos = 0, i;
+
+	if (pref >= vol->npmaps)
+		return -U26_EIO;
+	pm = &vol->pmaps[pref];
+	switch (pm->kind) {
+	case U26_PM_PHYS:
+	case U26_PM_SPAR:           /* spared packets not followed yet */
+		if (lbn >= pm->length)
+			return -U26_EIO;
+		*block = (u64)pm->start + lbn;
+		return 0;
+	case U26_PM_META:
+		for (i = 0; i < pm->nmeta; i++) {
+			if (lbn < pos + pm->meta[i].len) {
+				*block = (u64)vol->pmaps[pm->phys].start + pm->meta[i].lbn + (lbn - pos);
+				return 0;
+			}
+			pos += pm->meta[i].len;
+		}
+		return -U26_EIO;
+	default:
+		return -U26_EOPNOTSUPP;
+	}
+}
+
+int u26_parse_fe(const u8 *b, unsigned bs, u32 loc, struct u26_fe *fe)
+{
+	int id = U26_G16(b, TAG_IDENT), efe;
+	u32 ea, ad, off;
+
+	if ((id != U26_FE && id != U26_EFE) || !u26_tag_ok(b, bs, id, loc))
+		return -U26_EIO;
+	efe = id == U26_EFE;
+	ea = U26_G32(b, efe ? EFE_EA_LEN : FE_EA_LEN);
+	ad = U26_G32(b, efe ? EFE_AD_LEN : FE_AD_LEN);
+	off = (efe ? EFE_SIZE : FE_SIZE) + ea;
+	if (ea > bs || ad > bs || off + ad > bs)
+		return -U26_EIO;
+	fe->ftype = b[ICB_FILE_TYPE];
+	fe->adtype = (u8)(U26_G16(b, ICB_FLAGS) & 7);
+	fe->icbflags = (u16)(U26_G16(b, ICB_FLAGS) & ~7u);
+	fe->uid = U26_G32(b, FE_UID);
+	fe->gid = U26_G32(b, FE_GID);
+	fe->perms = U26_G32(b, FE_PERMS);
+	fe->links = U26_G16(b, FE_LINKS);
+	fe->size = U26_G64(b, FE_INFO_LEN);
+	fe->blocks = U26_G64(b, efe ? EFE_BLOCKS : FE_BLOCKS);
+	fe->atime = b + (efe ? EFE_ATIME : FE_ATIME);
+	fe->mtime = b + (efe ? EFE_MTIME : FE_MTIME);
+	fe->ctime = b + (efe ? EFE_ATTRTIME : FE_ATTRTIME);
+	fe->ad_off = off;
+	fe->ad_len = ad;
+	if (fe->adtype == U26_AD_IN_ICB && fe->size > ad)
+		return -U26_EIO;
+	return 0;
+}
+
+int u26_parse_ads(const u8 *b, u32 off, u32 len, int adtype, u16 pref, unsigned bs,
+		  int (*add)(void *ctx, const struct u26_ext *e), void *ctx, struct u26_ext *next)
+{
+	unsigned sz;
+	u32 o;
+	int err;
+
+	if (adtype != U26_AD_SHORT && adtype != U26_AD_LONG)
+		return -U26_EOPNOTSUPP;
+	sz = adtype == U26_AD_SHORT ? 8 : 16;
+	for (o = 0; o + sz <= len; o += sz) {
+		struct u26_ext e;
+		u32 l = U26_G32(b, off + o);
+
+		e.lbn = U26_G32(b, off + o + 4);
+		e.pref = adtype == U26_AD_SHORT ? pref : U26_G16(b, off + o + 8);
+		e.type = (u8)(l >> 30);
+		l &= EXT_LEN_MASK;
+		if (!l)
+			return 0;           /* end of the list */
+		e.len = (l + bs - 1) / bs;
+		if (e.type == U26_EXT_NEXT) {
+			*next = e;
+			return 1;
+		}
+		if ((err = add(ctx, &e)) < 0)
+			return err;
+	}
+	return 0;
+}
+
+int u26_aed(const u8 *b, unsigned bs, u32 loc, u32 *off, u32 *len)
+{
+	if (!u26_tag_ok(b, bs, U26_AED, loc) || AED_SIZE + U26_G32(b, AED_AD_LEN) > bs)
+		return -U26_EIO;
+	*off = AED_SIZE;
+	*len = U26_G32(b, AED_AD_LEN);
+	return 0;
+}
+
+int u26_meta_extents(const u8 *b, unsigned bs, u32 loc, struct u26_ext *out, u32 max, u32 *n)
+{
+	struct u26_fe fe;
+	u32 o;
+	int err = u26_parse_fe(b, bs, loc, &fe);
+
+	if (err)
+		return err;
+	if (fe.adtype != U26_AD_SHORT)
+		return -U26_EIO;
+	*n = 0;
+	for (o = 0; o + 8 <= fe.ad_len && *n < max; o += 8) {
+		u32 l = U26_G32(b, fe.ad_off + o);
+		if (!(l & EXT_LEN_MASK) || (l >> 30) != U26_EXT_RECORDED)
+			break;
+		out[*n].lbn = U26_G32(b, fe.ad_off + o + 4);
+		out[*n].len = ((l & EXT_LEN_MASK) + bs - 1) / bs;
+		out[*n].pref = 0;
+		out[*n].type = U26_EXT_RECORDED;
+		(*n)++;
+	}
+	return 0;
+}
+
+u32 u26_fid(const u8 *d, u32 o, u32 n, struct u26_fid *f)
+{
+	u32 l;
+	u16 iu;
+
+	if (o + FID_IU > n || U26_G16(d + o, TAG_IDENT) != U26_FID)
+		return 0;
+	iu = U26_G16(d + o, FID_IU_LEN);
+	l = (FID_IU + iu + d[o + FID_NAME_LEN] + 3) & ~3u;
+	if (o + l > n)
+		return 0;
+	f->chars = d[o + FID_CHARS];
+	f->name = d + o + FID_IU + iu;
+	f->name_len = d[o + FID_NAME_LEN];
+	f->lbn = U26_G32(d + o, FID_ICB + 4);
+	f->pref = U26_G16(d + o, FID_ICB + 8);
+	return l;
+}
+
+/* one character to UTF-8; its length, or 0 if it does not fit */
+static int utf8_put(u32 c, char *out, int room)
+{
+	if (c < 0x80) {
+		if (room < 1)
+			return 0;
+		out[0] = (char)c;
+		return 1;
+	}
+	if (c < 0x800) {
+		if (room < 2)
+			return 0;
+		out[0] = (char)(0xC0 | c >> 6);
+		out[1] = (char)(0x80 | (c & 0x3F));
+		return 2;
+	}
+	if (c < 0x10000) {
+		if (room < 3)
+			return 0;
+		out[0] = (char)(0xE0 | c >> 12);
+		out[1] = (char)(0x80 | (c >> 6 & 0x3F));
+		out[2] = (char)(0x80 | (c & 0x3F));
+		return 3;
+	}
+	if (room < 4)
+		return 0;
+	out[0] = (char)(0xF0 | c >> 18);
+	out[1] = (char)(0x80 | (c >> 12 & 0x3F));
+	out[2] = (char)(0x80 | (c >> 6 & 0x3F));
+	out[3] = (char)(0x80 | (c & 0x3F));
+	return 4;
+}
+
+int u26_cs0_to_utf8(const u8 *in, int len, char *out, int outlen)
+{
+	int o = 0, i, step, n;
+	u32 c, lo;
+
+	if (len < 1)
+		return 0;
+	if (in[0] == 8)
+		step = 1;
+	else if (in[0] == 16)
+		step = 2;
+	else
+		return -U26_EINVAL;
+	for (i = 1; i + step <= len; i += step) {
+		c = step == 1 ? in[i] : ((u32)in[i] << 8 | in[i + 1]);
+		if (step == 2 && c >= 0xD800 && c < 0xDC00 && i + 4 <= len) {
+			lo = (u32)in[i + 2] << 8 | in[i + 3];
+			if (lo >= 0xDC00 && lo < 0xE000) {
+				c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00);
+				i += 2;
+			}
+		}
+		if (c == '/' || c == 0)
+			c = '_';            /* not allowed in a Unix name */
+		n = utf8_put(c, out + o, outlen - o);
+		if (!n)
+			return -U26_ENAMETOOLONG;
+		o += n;
+	}
+	return o;
+}
+
+int u26_dstring(const u8 *src, int slen, char *out, int outlen)
+{
+	int n = src[slen - 1], r = 0;
+
+	if (n > 1 && n <= slen - 1)
+		r = u26_cs0_to_utf8(src, n, out, outlen - 1);
+	if (r < 0)
+		r = 0;
+	out[r] = 0;
+	return r;
+}
+
+int u26_symlink(const u8 *d, u32 n, char *out, int cap)
+{
+	u32 i = 0;
+	int o = 0, r;
+
+	while (i + 4 <= n) {
+		u8 type = d[i], len = d[i + 1];
+		if (i + 4 + len > n)
+			return -U26_EIO;
+		if (type == 1 || type == 2) {       /* the root */
+			o = 0;
+			out[o++] = '/';
+		} else if (type >= 3 && type <= 5) {    /* parent, itself, a name */
+			if (o && out[o - 1] != '/')
+				out[o++] = '/';
+			if (o + 3 >= cap)
+				return -U26_ENAMETOOLONG;
+			if (type == 3) {
+				out[o++] = '.';
+				out[o++] = '.';
+			} else if (type == 4) {
+				out[o++] = '.';
+			} else {
+				r = u26_cs0_to_utf8(d + i + 4, len, out + o, cap - o - 1);
+				if (r < 0)
+					return r;
+				o += r;
+			}
+		}
+		i += 4 + len;
+	}
+	out[o] = 0;
+	return o;
+}
+
+/* days since 1970-01-01 of a civil date (proleptic Gregorian) */
+static long days_from_civil(long y, unsigned m, unsigned d)
+{
+	long era;
+	unsigned yoe, doy, doe;
+
+	y -= m <= 2;
+	era = (y >= 0 ? y : y - 399) / 400;
+	yoe = (unsigned)(y - era * 400);
+	doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + (long)doe - 719468;
+}
+
+void u26_time(const u8 *t, s64 *sec, long *nsec)
+{
+	u16 tz = U26_G16(t, 0), year = U26_G16(t, 2);
+	int off = tz & 0x0FFF;
+
+	if (off & 0x0800)
+		off -= 0x1000;              /* signed, minutes */
+	if ((tz >> 12) != 1 || off == -2047)
+		off = 0;                    /* not local time, or unspecified */
+	if (year < 1 || t[4] < 1 || t[4] > 12 || t[5] < 1 || t[5] > 31) {
+		*sec = 0;
+		*nsec = 0;
+		return;
+	}
+	*sec = (s64)days_from_civil(year, t[4], t[5]) * 86400 + t[6] * 3600L + t[7] * 60L + t[8] -
+	       off * 60L;
+	*nsec = ((long)t[9] * 10000 + t[10] * 100 + t[11]) * 1000;
+}
+
+unsigned u26_mode_bits(u32 perms, u16 icbflags)
+{
+	unsigned m = (perms & 07) | ((perms >> 2) & 070) | ((perms >> 4) & 0700);
+	if (icbflags & U26_ICBF_SETUID)
+		m |= 04000;
+	if (icbflags & U26_ICBF_SETGID)
+		m |= 02000;
+	if (icbflags & U26_ICBF_STICKY)
+		m |= 01000;
+	return m;
+}
