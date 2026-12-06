@@ -130,12 +130,13 @@ commit that frees them is on the medium. Details:
 ## Building
 
 ```bash
-sudo apt-get install build-essential pkg-config libfuse3-dev fuse3 udftools
+sudo apt-get install build-essential pkg-config libfuse3-dev fuse3
 ./build.sh                 # make + checks: no stale object, no warning (--clean to rebuild all)
 sudo make install          # /usr/local (PREFIX=... to change)
 ```
 
-libfuse 3.12 or later is required.
+libfuse 3.12 or later is required. Nothing else: the tools and the driver
+share no code with udftools or any other UDF implementation.
 
 ## Usage
 
@@ -175,6 +176,11 @@ echo 128 | sudo tee /sys/block/sr0/queue/max_sectors_kb
 Everything is built on the host; anything that mounts a file system runs in
 disposable virtual machines (Debian and Windows 11), never on the host.
 Every run leaves a timestamped log in `tests/results/`.
+
+The tests also need `udftools` (`sudo apt-get install udftools`): its
+`udfinfo` and `mkudffs` are an independent reference. Every volume
+`mkudf26` creates is checked with `udfinfo`, and what our volume layer reads
+is compared with what `udfinfo` reads, on images made by `mkudffs`.
 
 ```bash
 make test-unit                                  # host: unit tests, plain + ASan/UBSan + TSan
