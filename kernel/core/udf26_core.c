@@ -985,3 +985,98 @@ void u26_bm_seal(struct u26_bitmap *bm, unsigned bs)
 	if (crclen > SBD_BITS - TAG_SIZE)
 		touch(bm, 0);
 }
+
+/* ------------------------------------------------------------------------- */
+/* Integrity (K2): the logical volume integrity descriptor, read and updated */
+/* ------------------------------------------------------------------------- */
+
+#define LVID_TIME       16
+#define LVID_TYPE       28
+#define LVID_UNIQUE     40
+#define LVID_IU_LEN     76
+#define LVIU_FILES      32
+#define LVIU_DIRS       36
+#define LVIU_SIZE       46
+
+static int lvid_iu(const u8 *b, unsigned bs, u32 *np, u32 *iu, u32 *iulen)
+{
+	*np = U26_G32(b, LVID_NUM_PARTS);
+	*iulen = U26_G32(b, LVID_IU_LEN);
+	if (*np > U26_MAX_PMAPS || *iulen > bs)
+		return -U26_EIO;
+	*iu = LVID_TABLES + 8 * *np;
+	if (*iu + *iulen > bs)
+		return -U26_EIO;
+	return 0;
+}
+
+int u26_lvid_read(const u8 *b, unsigned bs, u32 loc, struct u26_lvid *l)
+{
+	u32 np, iu, iulen, p;
+
+	if (!u26_tag_ok(b, bs, U26_LVID, loc) || lvid_iu(b, bs, &np, &iu, &iulen))
+		return -U26_EIO;
+	l->closed = U26_G32(b, LVID_TYPE) == 1;
+	l->unique = U26_G64(b, LVID_UNIQUE);
+	l->np = np;
+	for (p = 0; p < np; p++)
+		l->free[p] = U26_G32(b, LVID_TABLES + 4 * p);
+	l->nfiles = iulen >= LVIU_SIZE ? U26_G32(b, iu + LVIU_FILES) : 0;
+	l->ndirs = iulen >= LVIU_SIZE ? U26_G32(b, iu + LVIU_DIRS) : 0;
+	return 0;
+}
+
+int u26_lvid_write(u8 *b, unsigned bs, u32 loc, const struct u26_lvid *l, s64 sec, long nsec)
+{
+	u32 np, iu, iulen, p;
+
+	if (lvid_iu(b, bs, &np, &iu, &iulen) || l->np != np)
+		return -U26_EIO;
+	u26_put_time(b + LVID_TIME, sec, nsec);
+	p32(b, LVID_TYPE, l->closed ? 1 : 0);
+	p64(b, LVID_UNIQUE, l->unique);
+	for (p = 0; p < np; p++)
+		p32(b, LVID_TABLES + 4 * p, l->free[p]);
+	if (iulen >= LVIU_SIZE) {
+		u8 save[16];
+		unsigned i;
+		for (i = 0; i < 16; i++)
+			save[i] = b[iu + 16 + i];   /* the regid's suffix: the revisions it states */
+		put_regid(b + iu, "*udf26");    /* UDF 2.2.6.4: the last implementation to write */
+		for (i = 0; i < 16; i++)
+			b[iu + 16 + i] = save[i];
+		b[iu + 24] = 4;
+		b[iu + 25] = 5;
+		p32(b, iu + LVIU_FILES, l->nfiles);
+		p32(b, iu + LVIU_DIRS, l->ndirs);
+	}
+	u26_tag_set(b, U26_LVID, U26_G16(b, 2), loc, iu + iulen);
+	return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Directories (K2): entries removed, free slots found                       */
+/* ------------------------------------------------------------------------- */
+
+void u26_fid_delete(u8 *d, u32 loc)
+{
+	u32 l = (FID_IU + U26_G16(d, FID_IU_LEN) + d[FID_NAME_LEN] + 3) & ~3u;
+	d[FID_CHARS] |= U26_FIDC_DELETED;
+	u26_tag_set(d, U26_FID, U26_G16(d, 2), loc, l);
+}
+
+int u26_dir_slot(const u8 *d, u32 n, u32 need, u32 *off)
+{
+	u32 o = 0, l;
+	struct u26_fid f;
+
+	while ((l = u26_fid(d, o, n, &f)) != 0) {
+		if ((f.chars & U26_FIDC_DELETED) && !(f.chars & U26_FIDC_PARENT) && l == need) {
+			*off = o;
+			return 1;
+		}
+		o += l;
+	}
+	*off = o;                           /* the end of the entries */
+	return 0;
+}
