@@ -275,6 +275,77 @@ int main(void)
         CHECK(!u26_dir_slot(d, o, u26_fid_len(8), &slot), "slot of the wrong size found");
     }
 
+    /* files: grow, holes, fill a hole, truncate, encode the ADs; parsed back */
+    {
+        static u8 sbd[24 + 1250];
+        const u32 nbits = 10000;
+        memset(sbd, 0, sizeof(sbd));
+        sbd[16] = (u8)nbits; sbd[17] = (u8)(nbits >> 8);
+        sbd[20] = (u8)1250; sbd[21] = (u8)(1250 >> 8);
+        memset(sbd + 24, 0xFF, 1250);
+        memset(sbd + 24, 0, 2);                     /* 0-15 in use */
+        u26_tag_set(sbd, U26_SBD, 3, 0, 24);
+        struct u26_bitmap bm;
+        struct u26_space sp;
+        memset(&sp, 0, sizeof(sp));
+        CHECK(u26_bm_init(&bm, sbd, sizeof(sbd), 2048, 0) == 0, "file test bitmap");
+        sp.bm[0] = &bm;
+        struct u26_ext ext[16];
+        struct u26_file f = { .ext = ext, .cap = 16, .dpref = 0, .goal = 100 };
+        u32 l, g, free0 = bm.nfree;
+        CHECK(u26_file_alloc(&f, &sp, 2048, 0, 10, &l, &g) == 0 && l == 100 && g == 10, "first blocks %u+%u", l, g);
+        CHECK(u26_file_alloc(&f, &sp, 2048, 10, 5, &l, &g) == 0 && l == 110 && g == 5 && f.n == 1 && ext[0].len == 15,
+              "contiguous blocks not merged (n %u)", f.n);
+        /* a write far past the end: a hole of 20 blocks, then 2 blocks */
+        CHECK(u26_file_alloc(&f, &sp, 2048, 35, 2, &l, &g) == 0 && l == 115 && f.n == 3 &&
+              ext[1].type == U26_EXT_UNALLOCATED && ext[1].len == 20, "hole wrong (n %u)", f.n);
+        struct u26_ext m;
+        CHECK(u26_file_map(&f, 20, &m) && m.type == U26_EXT_UNALLOCATED && m.len == 15, "hole not mapped");
+        CHECK(u26_file_map(&f, 36, &m) && m.lbn == 116 && m.len == 1, "block 36 not mapped");
+        /* fill block 25 of the hole: hole 15-24, block, hole 26-34 */
+        CHECK(u26_file_alloc(&f, &sp, 2048, 25, 1, &l, &g) == 0 && g == 1 && f.n == 5 &&
+              ext[1].len == 10 && ext[2].type == U26_EXT_RECORDED && ext[2].lbn == l && ext[3].len == 9,
+              "hole split wrong (n %u)", f.n);
+        CHECK(u26_file_map(&f, 36, &m) && m.lbn == 116, "block 36 moved after the split");
+        CHECK(u26_file_recorded(&f) == 15 + 1 + 2, "recorded %llu", (unsigned long long)u26_file_recorded(&f));
+        CHECK(bm.nfree == free0 - 18, "bitmap: %u used", free0 - bm.nfree);
+        /* encode, parse back */
+        f.size = 36ull * 2048 + 100;
+        u8 ads[256];
+        u32 alen;
+        int at;
+        CHECK(u26_file_ads(&f, 0, 2048, ads, sizeof(ads), &alen, &at) == 0 && at == U26_AD_SHORT && alen == 5 * 8,
+              "ADs: len %u type %d", alen, at);
+        struct { struct u26_ext e[4]; int n; } ex = { .n = 0 };
+        struct u26_ext next;
+        u26_parse_ads(ads, 0, 4 * 8, at, 0, 2048, kc_add, &ex, &next);
+        CHECK(ex.n == 4 && ex.e[1].type == U26_EXT_UNALLOCATED && ex.e[1].len == 10, "ADs parsed back wrong");
+        CHECK((ads[32] | ads[33] << 8 | (ads[34] & 0x3F) << 16) == 2048 + 100, "last AD: %u bytes",
+              ads[32] | ads[33] << 8 | (ads[34] & 0x3F) << 16);
+        CHECK(u26_file_ads(&f, 1, 2048, ads, sizeof(ads), &alen, &at) == 0 && at == U26_AD_LONG && alen == 5 * 16,
+              "entry in another partition: long ADs expected");
+        CHECK(u26_file_ads(&f, 0, 2048, ads, 16, &alen, &at) == -U26_ENOSPC, "ADs overflowed the room");
+        /* truncate into the filled block's hole: blocks past 20 freed, trailing hole dropped */
+        u26_file_truncate(&f, &sp, 2048, 20ull * 2048 - 1);
+        CHECK(f.n == 2 && ext[1].type == U26_EXT_UNALLOCATED && ext[1].len == 5 && u26_file_recorded(&f) == 15,
+              "truncate: n %u", f.n);
+        u26_file_truncate(&f, &sp, 2048, 10ull * 2048);
+        CHECK(f.n == 1 && ext[0].len == 10 && bm.nfree == free0 - 10, "truncate 2: n %u, %u used", f.n, free0 - bm.nfree);
+        u26_file_truncate(&f, &sp, 2048, 0);
+        CHECK(f.n == 0 && bm.nfree == free0, "truncate to 0: %u used", free0 - bm.nfree);
+        CHECK(u26_file_truncate(&f, &sp, 2048, 5000) == 0 && f.n == 1 && ext[0].type == U26_EXT_UNALLOCATED &&
+              ext[0].len == 3 && bm.nfree == free0, "grown by truncate: n %u", f.n);
+        CHECK(u26_file_alloc(&f, &sp, 2048, 1, 1, &l, &g) == 0 && f.n == 3 && u26_file_recorded(&f) == 1,
+              "write into a grown file's hole: n %u", f.n);
+        u26_file_truncate(&f, &sp, 2048, 0);
+        /* no room for more extents */
+        struct u26_ext e2[2];
+        struct u26_file f2 = { .ext = e2, .cap = 2, .dpref = 0, .goal = 5000 };
+        CHECK(u26_file_alloc(&f2, &sp, 2048, 0, 1, &l, &g) == 0, "small file");
+        CHECK(u26_file_alloc(&f2, &sp, 2048, 3, 1, &l, &g) == -U26_ENOSPC && bm.nfree == free0 - 1,
+              "extent table overflow not refused cleanly");
+    }
+
     printf("test_kcore: %s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
 }

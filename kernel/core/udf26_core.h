@@ -241,6 +241,39 @@ void u26_fid_delete(u8 *d, u32 loc);
  * reuse (1, *off set), else 0 with *off at the end of the entries. */
 int  u26_dir_slot(const u8 *d, u32 n, u32 need, u32 *off);
 
+/* Space per partition map (index = pref): bitmaps the glue loaded; NULL
+ * where the partition is not writable. */
+struct u26_space {
+	struct u26_bitmap *bm[U26_MAX_PMAPS];
+};
+int  u26_space_alloc(struct u26_space *sp, u16 pref, u32 goal, u32 want, u32 *lbn, u32 *got);
+void u26_space_free(struct u26_space *sp, u16 pref, u32 lbn, u32 count);
+
+/* A file's extents (lengths in blocks, as parsed), in ext[0, n) of an array
+ * of cap the glue owns; data goes to partition dpref; goal: where a file
+ * without blocks starts looking (its entry). */
+struct u26_file {
+	struct u26_ext *ext;
+	u32 n, cap;
+	u64 size;
+	u16 dpref;
+	u32 goal;
+};
+/* The extent holding file block fblock, from it on: 1, or 0 past the end. */
+int  u26_file_map(const struct u26_file *f, u32 fblock, struct u26_ext *out);
+/* Blocks for file block fblock on: inside the file an existing block or a
+ * hole filled with one block; past the end a hole up to fblock, then up to
+ * want new blocks near the previous ones. *lbn, *got: what fblock maps to. */
+int  u26_file_alloc(struct u26_file *f, struct u26_space *sp, unsigned bs, u32 fblock, u32 want, u32 *lbn,
+		    u32 *got);
+/* Set the size: blocks past it freed, or a hole up to it when it grows. */
+int  u26_file_truncate(struct u26_file *f, struct u26_space *sp, unsigned bs, u64 size);
+/* Recorded blocks (the entry's "logical blocks recorded"). */
+u64  u26_file_recorded(const struct u26_file *f);
+/* The extents as allocation descriptors into out[0, room): short when all
+ * are in the entry's partition, else long. -U26_ENOSPC if they do not fit. */
+int  u26_file_ads(const struct u26_file *f, u16 fe_pref, unsigned bs, u8 *out, u32 room, u32 *len, int *adtype);
+
 /* error codes returned by the core (negated by the glue's errno values) */
 #define U26_EIO        5
 #define U26_ENOMEM     12

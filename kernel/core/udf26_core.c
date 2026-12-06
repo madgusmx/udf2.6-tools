@@ -1080,3 +1080,234 @@ int u26_dir_slot(const u8 *d, u32 n, u32 need, u32 *off)
 	*off = o;                           /* the end of the entries */
 	return 0;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Files (K2): extents mapped, grown (with holes), truncated, encoded        */
+/* ------------------------------------------------------------------------- */
+
+int u26_space_alloc(struct u26_space *sp, u16 pref, u32 goal, u32 want, u32 *lbn, u32 *got)
+{
+	if (pref >= U26_MAX_PMAPS || !sp->bm[pref])
+		return -U26_EOPNOTSUPP;
+	return u26_bm_alloc(sp->bm[pref], goal, want, lbn, got);
+}
+
+void u26_space_free(struct u26_space *sp, u16 pref, u32 lbn, u32 count)
+{
+	if (pref < U26_MAX_PMAPS && sp->bm[pref])
+		u26_bm_free(sp->bm[pref], lbn, count);
+}
+
+static u32 ext_max_blocks(unsigned bs)
+{
+	return (EXT_LEN_MASK + 1 - bs) / bs;   /* an extent holds less than 1 GB */
+}
+
+int u26_file_map(const struct u26_file *f, u32 fblock, struct u26_ext *out)
+{
+	u32 i, pos = 0;
+
+	for (i = 0; i < f->n; i++) {
+		const struct u26_ext *e = &f->ext[i];
+		if (fblock < pos + e->len) {
+			out->type = e->type;
+			out->pref = e->pref;
+			out->lbn = e->type == U26_EXT_UNALLOCATED ? 0 : e->lbn + (fblock - pos);
+			out->len = e->len - (fblock - pos);
+			return 1;
+		}
+		pos += e->len;
+	}
+	return 0;
+}
+
+static u32 file_blocks(const struct u26_file *f)
+{
+	u32 i, n = 0;
+
+	for (i = 0; i < f->n; i++)
+		n += f->ext[i].len;
+	return n;
+}
+
+/* append blocks: merged with the last extent when they continue it */
+static int ext_push(struct u26_file *f, u8 type, u16 pref, u32 lbn, u32 len, unsigned bs)
+{
+	struct u26_ext *l = f->n ? &f->ext[f->n - 1] : 0;
+	u32 room;
+
+	while (len) {
+		if (l && l->type == type && l->pref == pref && l->len < ext_max_blocks(bs) &&
+		    (type == U26_EXT_UNALLOCATED || l->lbn + l->len == lbn)) {
+			room = ext_max_blocks(bs) - l->len;
+			if (room > len)
+				room = len;
+			l->len += room;
+			len -= room;
+			lbn += room;
+			continue;
+		}
+		if (f->n == f->cap)
+			return -U26_ENOSPC;
+		l = &f->ext[f->n++];
+		l->type = type;
+		l->pref = pref;
+		l->lbn = type == U26_EXT_UNALLOCATED ? 0 : lbn;
+		l->len = 0;
+	}
+	return 0;
+}
+
+int u26_file_alloc(struct u26_file *f, struct u26_space *sp, unsigned bs, u32 fblock, u32 want, u32 *lbn,
+		   u32 *got)
+{
+	u32 have = file_blocks(f), goal = 0, i, pos = 0;
+	int err;
+
+	if (fblock < have) {
+		/* inside: only a hole can be filled (one block, splitting it) */
+		struct u26_ext m;
+		struct u26_ext tail;
+		u32 off;
+		if (!u26_file_map(f, fblock, &m))
+			return -U26_EINVAL;
+		if (m.type != U26_EXT_UNALLOCATED) {
+			*lbn = m.lbn;
+			*got = m.len < want ? m.len : want;
+			return 0;               /* already there */
+		}
+		for (i = 0; i < f->n; i++) {
+			if (fblock < pos + f->ext[i].len)
+				break;
+			pos += f->ext[i].len;
+		}
+		if (f->n + 2 > f->cap)
+			return -U26_ENOSPC;
+		if (i && f->ext[i - 1].type != U26_EXT_UNALLOCATED)
+			goal = f->ext[i - 1].lbn + f->ext[i - 1].len;
+		if ((err = u26_space_alloc(sp, f->dpref, goal, 1, lbn, got)) < 0)
+			return err;
+		/* split the hole: [pos, fblock) hole, the block, (fblock, end) hole */
+		off = fblock - pos;
+		tail = f->ext[i];
+		tail.len = f->ext[i].len - off - 1;
+		{
+			u32 k, ins = (off ? 1 : 0) + 1 + (tail.len ? 1 : 0) - 1;
+			for (k = f->n; k > i + 1; k--)
+				f->ext[k - 1 + ins] = f->ext[k - 1];
+			f->n += ins;
+		}
+		if (off) {
+			f->ext[i].len = off;
+			i++;
+		}
+		f->ext[i].type = U26_EXT_RECORDED;
+		f->ext[i].pref = f->dpref;
+		f->ext[i].lbn = *lbn;
+		f->ext[i].len = 1;
+		if (tail.len)
+			f->ext[i + 1] = tail;
+		*got = 1;
+		return 0;
+	}
+	/* past the end: a hole up to fblock, then new blocks near the last ones */
+	if (fblock > have && (err = ext_push(f, U26_EXT_UNALLOCATED, f->dpref, 0, fblock - have, bs)) < 0)
+		return err;
+	for (i = f->n; i > 0; i--)
+		if (f->ext[i - 1].type != U26_EXT_UNALLOCATED) {
+			goal = f->ext[i - 1].lbn + f->ext[i - 1].len;
+			break;
+		}
+	if (!goal)
+		goal = f->goal;
+	if (f->n + 2 > f->cap)
+		return -U26_ENOSPC;         /* room for the new blocks, whatever merges */
+	if (want > ext_max_blocks(bs))
+		want = ext_max_blocks(bs);
+	if ((err = u26_space_alloc(sp, f->dpref, goal, want, lbn, got)) < 0)
+		return err;
+	if ((err = ext_push(f, U26_EXT_RECORDED, f->dpref, *lbn, *got, bs)) < 0) {
+		u26_space_free(sp, f->dpref, *lbn, *got);
+		return err;
+	}
+	return 0;
+}
+
+int u26_file_truncate(struct u26_file *f, struct u26_space *sp, unsigned bs, u64 size)
+{
+	u32 keep = (u32)((size + bs - 1) / bs), pos = 0, i, have = file_blocks(f);
+	int err;
+
+	if (keep > have) {
+		/* grown: a hole up to the new size (the extents cover the size) */
+		if ((err = ext_push(f, U26_EXT_UNALLOCATED, f->dpref, 0, keep - have, bs)) < 0)
+			return err;
+		f->size = size;
+		return 0;
+	}
+
+	for (i = 0; i < f->n; i++) {
+		struct u26_ext *e = &f->ext[i];
+		if (pos + e->len <= keep) {
+			pos += e->len;
+			continue;
+		}
+		if (pos >= keep) {
+			if (e->type != U26_EXT_UNALLOCATED)
+				u26_space_free(sp, e->pref, e->lbn, e->len);
+			e->len = 0;
+		} else {
+			u32 k = keep - pos;
+			if (e->type != U26_EXT_UNALLOCATED)
+				u26_space_free(sp, e->pref, e->lbn + k, e->len - k);
+			e->len = k;
+		}
+		pos += e->len;
+	}
+	while (f->n && !f->ext[f->n - 1].len)
+		f->n--;
+	f->size = size;
+	return 0;
+}
+
+u64 u26_file_recorded(const struct u26_file *f)
+{
+	u32 i;
+	u64 n = 0;
+
+	for (i = 0; i < f->n; i++)
+		if (f->ext[i].type != U26_EXT_UNALLOCATED)
+			n += f->ext[i].len;
+	return n;
+}
+
+int u26_file_ads(const struct u26_file *f, u16 fe_pref, unsigned bs, u8 *out, u32 room, u32 *len, int *adtype)
+{
+	u32 i, o = 0, sz;
+	u64 pos = 0;
+	int lng = 0;
+
+	for (i = 0; i < f->n; i++)
+		if (f->ext[i].type != U26_EXT_UNALLOCATED && f->ext[i].pref != fe_pref)
+			lng = 1;
+	sz = lng ? 16 : 8;
+	if ((u64)f->n * sz > room)
+		return -U26_ENOSPC;
+	for (i = 0; i < f->n; i++) {
+		const struct u26_ext *e = &f->ext[i];
+		u64 bytes = (u64)e->len * bs;
+		if (pos >= f->size)
+			break;
+		if (pos + bytes > f->size)
+			bytes = f->size - pos;  /* the last extent ends with the file */
+		if (lng)
+			u26_put_long_ad(out + o, (u32)bytes, e->type, e->lbn, e->pref);
+		else
+			u26_put_short_ad(out + o, (u32)bytes, e->type, e->lbn);
+		o += sz;
+		pos += (u64)e->len * bs;
+	}
+	*len = o;
+	*adtype = lng ? U26_AD_LONG : U26_AD_SHORT;
+	return 0;
+}
