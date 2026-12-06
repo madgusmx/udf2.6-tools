@@ -11,7 +11,10 @@
  *                                     the laser writes the whole disc once, ~15-30 min.
  *                                     Afterwards every block can be rewritten in any
  *                                     order, so damaged areas that appear later can be
- *                                     stepped over; mkudf26 then never formats again)
+ *                                     stepped over; mkudf26 then never formats again.
+ *                                     An old disc may fail at the end and still come out
+ *                                     fully formatted: it says so, and mkudf26 then tests
+ *                                     the surface and sets damaged stretches aside)
  *
  * A DVD-RW quick-formatted to restricted overwrite is written in order, and
  * while it is open the drive reports no readable capacity: only udf26fs
@@ -149,6 +152,19 @@ static int blank_or_format(const char *path, bool format, bool full)
            : "formatting in fixed packets of 32 blocks (a full format)");
     fflush(stdout);
     err = format ? udf_mmc_format_packets(fd, dvdrw ? 16 : 32, sk) : udf_mmc_blank(fd, sk);
+    if (err && format && dvdrw && full) {
+        /* an old disc can fail at the very end (closing the format) and
+         * still come out fully formatted: then it is usable */
+        udf_mmc_info_t m2;
+        sleep(5);
+        if (!udf_mmc_probe(fd, &m2) && m2.fully_formatted) {
+            close(fd);
+            printf("%s: the drive reported an error at the end of the format (sense %02X/%02X/%02X), but the disc\n"
+                   "  came out fully formatted (%.0f s). It may be damaged: mkudf26 tests its surface and sets\n"
+                   "  damaged stretches aside.\n", path, sk[0], sk[1], sk[2], mono() - t0);
+            return 0;
+        }
+    }
     close(fd);
     if (err) {
         fprintf(stderr, "udf-drive: %s: failed: %s (drive sense %02X/%02X/%02X)\n", path, strerror(-err), sk[0],

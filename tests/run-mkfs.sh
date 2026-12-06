@@ -93,6 +93,35 @@ for rev in 2.01 2.50 2.60; do      # sparable (CD-RW/DVD-RW): spare packets, spa
 done
 check "r2.60-sparable-dup" 300000 -r 2.60 -b 2048 --sparable -d -l "Sparable espejo"
 
+surface() {  # surface NAME UDF_FAULTS expected-zones expected-blocks [mkudf26 options]: --check on a damaged image
+    name="$1"; local faults="$2" zones="$3" want="$4" img="$WORK/$1.img" out info; shift 4
+    bad=0; total=$((total + 1))
+    rm -f "$img"; truncate -s 300M "$img"
+    if ! out=$(UDF_FAULTS="$faults" "$MK" --check "$@" "$img" 2>&1); then
+        fail "mkudf26 failed: $(tail -2 <<<"$out")"
+    else
+        [ "$zones" -eq 0 ] || grep -q "^WARNING: this disc is damaged" <<<"$out" || fail "no warning: $out"
+        info=$(udfinfo "$img" 2>&1) || fail "udfinfo rejected it: $(tail -1 <<<"$info")"
+        grep -q "^Created .*: $want blocks of" <<<"$out" || fail "volume: $(grep '^Created' <<<"$out"), expected $want blocks"
+        grep -qx "integrity=closed" <<<"$info" || fail "udfinfo: $(grep integrity <<<"$info")"
+        out=$("$INSPECT" "$img" 2>&1)
+        if [ "$zones" -eq 0 ]; then
+            ! grep -q "damaged zone" <<<"$out" || fail "zones recorded on a sound image: $out"
+        else
+            grep -q "^udf: $zones damaged zone(s) recorded" <<<"$out" || fail "volume layer: $(grep -i zone <<<"$out" || echo no zones)"
+        fi
+    fi
+    if [ "$bad" -eq 0 ]; then echo "  PASS  $name"; else fails=$((fails + 1)); fi
+    rm -f "$img"
+}
+
+echo "-- mkudf26 --check (surface test on damaged images)"
+surface check-sound   ""                             0 153600
+surface check-middle  "w:70000+10240"                1 153600
+surface check-two     "w:40000+2000,w:100000+600"    2 153600 -r 2.01
+surface check-end     "w:150000+3600"                0 149504
+surface check-both    "w:60000+3000,w:152000+1600"   1 151552 -r 2.50
+
 refuse bad-rev      "unsupported UDF revision" -r 1.50 "$WORK/x.img" 1000
 refuse bad-bs       "block size must be"       -b 3000 "$WORK/x.img" 1000
 refuse too-small    "too small"                -r 2.60 "$WORK/x.img" 300

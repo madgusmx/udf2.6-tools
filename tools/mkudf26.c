@@ -23,8 +23,11 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
+#include "udf_bcache.h"
 #include "udf_dev.h"
 #include "udf_mkfs.h"
+#include "udf_surface.h"
+#include "udf_vol.h"
 
 #ifndef UDF_VERSION
 #define UDF_VERSION "0.3.0-dev"
@@ -52,6 +55,10 @@ static void usage(FILE *f)
         "      --spare-blocks N   size of the spare area (default 1024 blocks, 32 packets)\n"
         "  -u, --uid UID          owner of the root directory (default: unspecified)\n"
         "  -g, --gid GID          group of the root directory (default: unspecified)\n"
+        "      --check            test-write the surface first and set damaged stretches aside\n"
+        "                         (default on rewritable optical discs written in any order;\n"
+        "                         a damaged end shortens the volume)\n"
+        "      --no-check         do not test the surface\n"
         "  -n, --dry-run          show the layout, write nothing\n"
         "  -f, --force            format even if the device is mounted (dangerous)\n"
         "  -q, --quiet            print nothing but errors\n"
@@ -112,6 +119,106 @@ static const char *mounted_on(const char *path)
     return res;
 }
 
+/* Test-write the surface (it is formatted afterwards: nothing is lost that
+ * was not lost anyway). A damaged stretch at the very end shortens the
+ * volume (o->blocks); the others are returned to be set aside. *full: the
+ * medium's size when damage was found, else 0. */
+static int surface(const char *path, udf_mkfs_opts_t *o, bool forced, bool quiet, udf_surface_range_t *r,
+                   size_t max, size_t *n, uint64_t *full)
+{
+    udf_dev_t d;
+    uint32_t bs = o->block_size ? o->block_size : 2048;
+    if (udf_dev_open(&d, path, false, bs) < 0)
+        return 0;                               /* udf_mkfs says why */
+    bool any_order = d.have_mmc && !d.seq_grow && !d.write_once && d.mmc.erasable;
+    if (!forced && !any_order) {
+        udf_dev_close(&d);
+        return 0;
+    }
+    uint64_t blocks = o->blocks && o->blocks < d.total_blocks ? o->blocks : d.total_blocks;
+    uint64_t unit = udf_dev_skip_unit(&d);
+    if (!quiet)
+        fprintf(stderr, "mkudf26: checking the surface (a test write every %llu MB; Ctrl-C stops it)\n",
+                (unsigned long long)(4 * unit * bs >> 20));
+    int err = udf_surface_check(&d, blocks, r, max, n, !quiet);
+    udf_dev_close(&d);
+    if (err) {
+        fprintf(stderr, "mkudf26: surface check failed: %s; format without it with --no-check\n",
+                err == -E2BIG ? "too many damaged stretches" : strerror(-err));
+        return -1;
+    }
+    if (!*n)
+        return 0;
+    *full = blocks;
+    if (r[0].start < 2 * unit) {
+        fprintf(stderr, "mkudf26: the disc is damaged at its start (blocks %llu-%llu), where the volume begins:"
+                " it cannot be used\n", (unsigned long long)r[0].start,
+                (unsigned long long)(r[0].start + r[0].len - 1));
+        return -1;
+    }
+    udf_surface_range_t *last = &r[*n - 1];
+    if (last->start + last->len + 2 * unit > blocks) {
+        /* the end anchors live there: the volume ends before the damage */
+        o->blocks = last->start;
+        (*n)--;
+        if (!quiet)
+            fprintf(stderr, "mkudf26: the end of the disc is damaged: the volume ends at block %llu\n",
+                    (unsigned long long)o->blocks);
+    }
+    return 0;
+}
+
+static const char *size_str(char *b, uint64_t bytes)
+{
+    if (bytes >= 1000000000ull)
+        snprintf(b, 32, "%.2f GB", (double)bytes / 1e9);
+    else
+        snprintf(b, 32, "%llu MB", (unsigned long long)(bytes >> 20));
+    return b;
+}
+
+static bool overlaps(uint64_t a, uint64_t alen, uint64_t b, uint64_t blen)
+{
+    return blen && a < b + blen && b < a + alen;
+}
+
+/* Record the damaged stretches in the new volume ("*UDF Non-Allocatable
+ * Space": every UDF implementation leaves that space alone). */
+static int set_aside(const char *path, const udf_mkfs_layout_t *L, const udf_surface_range_t *r, size_t n)
+{
+    uint64_t ps = L->part_start;
+    for (size_t i = 0; i < n; i++) {
+        /* the volume's own structures must not fall there */
+        if (overlaps(r[i].start, r[i].len, ps, L->sbd_blocks) || overlaps(r[i].start, r[i].len, L->mvds, 16) ||
+            overlaps(r[i].start, r[i].len, L->rvds, 16) || overlaps(r[i].start, r[i].len, L->lvid, 1) ||
+            overlaps(r[i].start, r[i].len, ps + L->meta_start, L->meta_len) ||
+            overlaps(r[i].start, r[i].len, ps + L->mirror_start, L->mirror_start ? L->meta_len : 0) ||
+            overlaps(r[i].start, r[i].len, ps + L->fsd_lbn, 2)) {
+            fprintf(stderr, "mkudf26: the damage at blocks %llu-%llu falls on the volume's own structures;"
+                    " give a smaller size (BLOCKS) to end the volume before it\n", (unsigned long long)r[i].start,
+                    (unsigned long long)(r[i].start + r[i].len - 1));
+            return -1;
+        }
+    }
+    udf_vol_options_t vo = { 0 };
+    udf_vol_t *v;
+    int err = udf_vol_open(path, &vo, &v);
+    if (err) {
+        fprintf(stderr, "mkudf26: cannot open the new volume to set the damage aside: %s\n", strerror(-err));
+        return -1;
+    }
+    for (size_t i = 0; i < n && !err; i++)
+        err = udf_vol_add_damaged(v, r[i].start, r[i].len);
+    if (!err)
+        err = udf_bc_sync(v->bc);
+    int e2 = udf_vol_close(v);
+    if (err || e2) {
+        fprintf(stderr, "mkudf26: cannot record the damaged stretches: %s\n", strerror(-(err ? err : e2)));
+        return -1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     static const struct option lo[] = {
@@ -122,11 +229,13 @@ int main(int argc, char **argv)
         { "write-once", no_argument, 0, 'w' }, { "speed", required_argument, 0, 's' },
         { "improve", optional_argument, 0, 'I' },
         { "sparable", no_argument, 0, 'S' }, { "spare-blocks", required_argument, 0, 'P' },
+        { "check", no_argument, 0, 'C' }, { "no-check", no_argument, 0, 'N' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
     udf_mkfs_opts_t o = { .udf_rev = 0x0260, .uid = UINT32_MAX, .gid = UINT32_MAX };
     bool force = false, quiet = false;
+    int check = -1;                             /* -1: on optical discs written in any order */
     uint64_t v;
     int c;
     while ((c = getopt_long(argc, argv, "r:b:l:dm:u:g:nws:SfqVh", lo, NULL)) != -1) {
@@ -187,6 +296,8 @@ int main(int argc, char **argv)
             }
             udf_dev_write_speed_improve = optarg ? (unsigned)v : 1;
             break;
+        case 'C': check = 1; break;
+        case 'N': check = 0; break;
         case 'f': force = true; break;
         case 'q': quiet = true; break;
         case 'V': printf("mkudf26 %s\n", UDF_VERSION); return 0;
@@ -217,9 +328,17 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    udf_surface_range_t dmg[64];
+    size_t ndmg = 0;
+    uint64_t full = 0;
+    if (check && !o.dry_run && !o.create && !o.write_once && surface(path, &o, check > 0, quiet, dmg, 64, &ndmg, &full))
+        return 1;
+
     udf_mkfs_layout_t L;
     int err = udf_mkfs(path, &o, &L);
     if (err)
+        return 1;
+    if (ndmg && set_aside(path, &L, dmg, ndmg))
         return 1;
     if (!quiet) {
         bool meta = o.udf_rev >= 0x0250;
@@ -253,6 +372,17 @@ int main(int argc, char **argv)
                (double)L.phys_free * L.bs / 1048576.0, meta ? "" : "");
         if (meta)
             printf("  free metadata       %u blocks\n", L.meta_free);
+    }
+    if (full && !quiet) {
+        uint64_t z = 0;
+        char sa[32], sb[32];
+        for (size_t i = 0; i < ndmg; i++)
+            z += dmg[i].len;
+        char sz[32];
+        printf("WARNING: this disc is damaged: %s%s%s; %s of %s remain usable.\n",
+               z ? size_str(sz, z * L.bs) : "", z ? " set aside" : "",
+               L.blocks < full ? (z ? ", and the volume ends before its damaged end" : "the volume ends before its damaged end") : "",
+               size_str(sa, (L.blocks - z) * L.bs), size_str(sb, full * L.bs));
     }
     return 0;
 }
