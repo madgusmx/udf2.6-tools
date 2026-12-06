@@ -815,6 +815,36 @@ static int cmp_fill_req(const void *x, const void *y)
 #define FILL_BATCH_BYTES (32u << 20)
 
 /*
+ * A fill read failed with a medium error: the blocks around a write that
+ * complete its write unit cannot be read. One attempt per block; what stays
+ * unreadable is written as zeros and reported as damage, so that the unit is
+ * set aside at the next commit and any file data there is moved (its loss
+ * logged). Aborting instead stopped every commit at the same block, and the
+ * final one failed: what was not yet on the disc was lost.
+ */
+static int fill_unreadable(udf_bcache_t *bc, uint64_t lba, uint32_t n)
+{
+    uint64_t from = UINT64_MAX;
+    for (uint32_t k = 0; k <= n; k++) {
+        bool bad = false;
+        if (k < n && udf_dev_rescue_read(bc->dev, lba + k, bc->runbuf + (size_t)k * bc->bs) < 0) {
+            memset(bc->runbuf + (size_t)k * bc->bs, 0, bc->bs);
+            bad = true;
+        }
+        if (bad && from == UINT64_MAX)
+            from = lba + k;
+        if (!bad && from != UINT64_MAX) {
+            fprintf(stderr, "udf: blocks %llu-%llu unreadable while completing a write unit: zeros written there,"
+                    " the area is set aside\n", (unsigned long long)from, (unsigned long long)(lba + k - 1));
+            if (bc->cfg.on_error)
+                bc->cfg.on_error(bc->cfg.on_error_arg, from, (uint32_t)(lba + k - from), -EIO);
+            from = UINT64_MAX;
+        }
+    }
+    return 0;
+}
+
+/*
  * Prepare the fill blocks of groups [g0, g1) into fbuf: copies from frozen
  * entries and clean cache entries, then the rest read from the medium in
  * ascending order, adjacent blocks in one read.
@@ -870,6 +900,10 @@ static int prepare_fill(udf_bcache_t *bc, bc_group_t *G, size_t g0, size_t g1, c
                 q++;
             uint64_t n = req[q - 1].lba - req[r].lba + 1;
             err = udf_dev_read(bc->dev, req[r].lba, (uint32_t)n, bc->runbuf);
+            uint8_t s[3];
+            udf_dev_thread_sense(s);
+            if (err && (udf_dev_failure_kind(s) == UDF_FAIL_MEDIUM || (err == -EIO && !s[0])))
+                err = fill_unreadable(bc, req[r].lba, (uint32_t)n);
             for (size_t t = r; t < q && !err; t++)
                 memcpy(req[t].dst, bc->runbuf + (req[t].lba - req[r].lba) * bc->bs, bc->bs);
             r = q;

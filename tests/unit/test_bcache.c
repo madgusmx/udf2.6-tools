@@ -342,6 +342,41 @@ static void test_parallel_reads(void)
     CHECK_OK(fx_close(&f));
 }
 
+/* The blocks that complete a write unit cannot be read (a weak spot of an
+ * old disc): the commit still goes through, zeros are written there and the
+ * area is reported as damage (it used to stop every commit at that block). */
+static uint64_t g_fill_err_lba;
+static uint32_t g_fill_err_n;
+static void on_fill_error(void *arg, uint64_t lba, uint32_t count, int err)
+{
+    (void)arg;
+    if (err == -EIO) {
+        g_fill_err_lba = lba;
+        g_fill_err_n = count;
+    }
+}
+
+static void test_fill_unreadable(void)
+{
+    fixture_t f; fx_config(&f); f.cfg.on_error = on_fill_error;
+    fx_open(&f, "fill-bad", 4096, 16);
+    CHECK_OK(udf_dev_add_fault(&f.dev, 1606, 10, 0, 1, UDF_FAULT_READ));   /* the end of packet 1600-1615 */
+    fx_start(&f);
+    uint8_t b[BS];
+    for (uint64_t l = 1600; l < 1606; l++) {
+        fill_block(b, l, 1);
+        CHECK_OK(udf_bc_write(f.bc, l, 1, b, UDF_BC_DATA));
+    }
+    CHECK_OK(udf_bc_sync(f.bc));
+    CHECK(g_fill_err_lba == 1606 && g_fill_err_n == 10, "damage reported at %llu+%u, want 1606+10",
+          (unsigned long long)g_fill_err_lba, g_fill_err_n);
+    for (uint64_t l = 1600; l < 1606; l++) {
+        raw_read(f.path, l, b);
+        CHECK(block_is(b, l, 1), "block %llu written wrong", (unsigned long long)l);
+    }
+    CHECK_OK(fx_close(&f));
+}
+
 /* Partial writes read the old contents once; UDF_BC_F_NEW never reads. */
 static void test_partial_writes(void)
 {
@@ -1068,6 +1103,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "dev_zones",         test_dev_zones },
     { "readahead_zone",    test_readahead_zone },
     { "parallel_reads",    test_parallel_reads },
+    { "fill_unreadable",   test_fill_unreadable },
     { "verify",            test_verify },
     { "basic_roundtrip",   test_basic_roundtrip },
     { "partial_writes",    test_partial_writes },
