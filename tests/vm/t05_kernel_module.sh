@@ -97,6 +97,42 @@ for v in 2.01 2.50 2.60 2.50-512 2.60-4096 2.50-w 2.60-w; do
     fi
 done
 
+# Sparable partition (how Windows and mkudffs format CD-RW/DVD-RW), written by
+# the in-tree udf, with a packet relocated as a drive would: both drivers must
+# follow the sparing table.
+if command -v mkudffs >/dev/null; then
+    v=sparable
+    img=$WORK/k1-sparable.img
+    rm -f "$img"
+    if mkudffs --media-type=cdrw --udfrev=0x0201 --label=sparable "$img" 300000 >/dev/null 2>&1 &&
+       mount -t udf -o loop "$img" f; then
+        cp -r /usr/share/doc/bash f/
+        python3 -c "import sys
+for i in range(200): sys.stdout.write(('SPARED-%06d' % i).ljust(2048, '.'))" > f/spared.bin
+        sha_before=$(sha256sum < f/spared.bin)
+        umount f
+        if python3 /opt/udf-test/vm/spare_inject.py "$img" SPARED-000040 >inject.out 2>&1; then
+            mount -t udf -o loop,ro "$img" f && listing f > fuse.list && hashes f > fuse.sha && umount f
+            if mount -t udf26 -o loop,ro "$img" k 2>mount.err; then
+                listing k > kmod.list; hashes k > kmod.sha
+                [ "$(sha256sum < k/spared.bin)" = "$sha_before" ] &&
+                    ok "$v: the relocated packet is read from the spare area" ||
+                    bad "$v: spared.bin differs ($(cat inject.out))"
+                diff -q fuse.list kmod.list >/dev/null && diff -q fuse.sha kmod.sha >/dev/null &&
+                    ok "$v: listing and contents identical to the in-tree udf ($(wc -l < kmod.sha) files)" ||
+                    bad "$v: differs from the in-tree udf"
+                umount k
+            else
+                bad "$v: mount -t udf26: $(cat mount.err)"
+            fi
+        else
+            bad "$v: spare_inject.py: $(cat inject.out)"
+        fi
+    else
+        bad "$v: mkudffs or in-tree udf mount"
+    fi
+fi
+
 rmmod udf26 && ok "module unloads" || bad "rmmod"
 echo "== t05 kernel module: $pass passed, $fail failed =="
 [ "$fail" -eq 0 ]

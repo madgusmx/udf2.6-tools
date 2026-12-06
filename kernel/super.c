@@ -156,6 +156,45 @@ static int load_vat(struct super_block *sb, struct u26_pmap *pm)
 	return -EIO;
 }
 
+/* Sparable partition: the first readable copy of its sparing table. */
+static int load_sparing(struct super_block *sb, struct u26_pmap *pm)
+{
+	unsigned bs = sb->s_blocksize;
+	u32 nb = (pm->table_size + bs - 1) / bs, max;
+
+	if (!pm->table_size || pm->table_size > (1 << 20) || !pm->ntables)
+		return -EIO;
+	max = pm->table_size / 8;
+	pm->spare = kvmalloc_array(2 * max, sizeof(u32), GFP_KERNEL);
+	if (!pm->spare)
+		return -ENOMEM;
+	for (int t = 0; t < pm->ntables; t++) {
+		u8 *buf = kvmalloc((size_t)nb * bs, GFP_KERNEL);
+		int err = buf ? 0 : -ENOMEM;
+		for (u32 i = 0; !err && i < nb; i++) {
+			struct buffer_head *bh = sb_bread(sb, pm->table_loc[t] + i);
+			if (!bh) {
+				err = -EIO;
+				break;
+			}
+			memcpy(buf + (size_t)i * bs, bh->b_data, bs);
+			brelse(bh);
+		}
+		if (!err)
+			err = u26_sparing_table(buf, nb * bs, bs, pm->table_loc[t], pm->spare, max, &pm->nspare);
+		kvfree(buf);
+		if (!err) {
+			if (pm->nspare)
+				pr_info("udf26: %u packet(s) relocated by the drive's writer (sparing table)\n", pm->nspare);
+			return 0;
+		}
+		if (err == -ENOMEM)
+			return err;
+		pr_warn("udf26: sparing table copy %d unreadable\n", t + 1);
+	}
+	return -EIO;
+}
+
 static int read_vds(struct super_block *sb, u32 loc, u32 bytes, struct u26_vds *v)
 {
 	u32 n = bytes >> sb->s_blocksize_bits;
@@ -262,6 +301,7 @@ static void free_sbi(struct udf26_sb_info *sbi)
 	for (int i = 0; i < sbi->vol.npmaps; i++) {
 		kfree(sbi->vol.pmaps[i].meta);
 		kvfree(sbi->vol.pmaps[i].vat);
+		kvfree(sbi->vol.pmaps[i].spare);
 	}
 	kfree(sbi);
 }
@@ -329,6 +369,11 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 		struct u26_pmap *pm = &vol->pmaps[i];
 		if (pm->kind == U26_PM_VIRT) {
 			if ((err = load_vat(sb, pm)))
+				goto fail;
+			continue;
+		}
+		if (pm->kind == U26_PM_SPAR) {
+			if ((err = load_sparing(sb, pm)))
 				goto fail;
 			continue;
 		}
