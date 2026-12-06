@@ -228,6 +228,53 @@ int main(void)
         CHECK(bm.dirty_lo == 0 && u26_tag_ok(sbd, 2048, U26_SBD, 0), "long-CRC bitmap: first block not rewritten");
     }
 
+    /* integrity descriptor: open, then closed with new counts; parsed back */
+    {
+        u8 lv[2048];
+        memset(lv, 0, sizeof(lv));
+        lv[72] = 2;                                  /* two partition maps */
+        lv[76] = 46;                                 /* implementation use */
+        u8 *iu = lv + 80 + 16;
+        iu[1 + 0] = '*'; iu[16] = 0x60; iu[17] = 0x02;   /* suffix: UDF 2.60 */
+        iu[40] = 0x60; iu[41] = 0x02;
+        u26_tag_set(lv, U26_LVID, 3, 33, 80 + 16 + 46);
+        struct u26_lvid l;
+        CHECK(u26_lvid_read(lv, 2048, 33, &l) == 0 && l.np == 2 && !l.closed, "LVID not read");
+        l.closed = 1; l.unique = 1234; l.free[0] = 999; l.free[1] = 0xFFFFFFFFu; l.nfiles = 7; l.ndirs = 3;
+        CHECK(u26_lvid_write(lv, 2048, 33, &l, 1798761599, 0) == 0, "LVID not written");
+        struct u26_lvid r;
+        CHECK(u26_lvid_read(lv, 2048, 33, &r) == 0 && r.closed && r.unique == 1234 && r.free[0] == 999 &&
+              r.nfiles == 7 && r.ndirs == 3, "LVID read back wrong");
+        CHECK(iu[16] == 0x60 && iu[17] == 0x02 && iu[40] == 0x60 && iu[1] == '*' && iu[2] == 'u',
+              "LVID: revisions or implementation ID wrong");
+        struct u26_vol v1;
+        memset(&v1, 0, sizeof(v1));
+        v1.npmaps = 2;
+        u64 fr, tot;
+        CHECK(u26_lvid_space(&v1, lv, 2048, &fr, &tot) == 0 && fr == 999, "LVID free space %llu", (unsigned long long)fr);
+    }
+
+    /* directory: three entries, the middle one deleted, its slot found for a name of the same length */
+    {
+        u8 d[2048], cs[64];
+        u32 o = 0, slot;
+        const char *nm[] = { "alpha", "bravo", "charlie" };
+        u32 offs[3];
+        memset(d, 0, sizeof(d));
+        for (int k = 0; k < 3; k++) {
+            int l = u26_utf8_to_cs0(nm[k], (int)strlen(nm[k]), cs, sizeof(cs));
+            offs[k] = o;
+            o += u26_put_fid(d + o, 3, 50, 0, cs, (u8)l, 100 + (u32)k, 1, 0);
+        }
+        CHECK(!u26_dir_slot(d, o, u26_fid_len(6), &slot) && slot == o, "no slot expected (end %u, got %u)", o, slot);
+        u26_fid_delete(d + offs[1], 50);
+        struct u26_fid f;
+        CHECK(u26_tag_ok(d + offs[1], 2048, U26_FID, 50) && u26_fid(d, offs[1], o, &f) &&
+              (f.chars & U26_FIDC_DELETED), "deleted FID wrong");
+        CHECK(u26_dir_slot(d, o, u26_fid_len(6), &slot) == 1 && slot == offs[1], "slot of the deleted entry not found");
+        CHECK(!u26_dir_slot(d, o, u26_fid_len(8), &slot), "slot of the wrong size found");
+    }
+
     printf("test_kcore: %s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
 }

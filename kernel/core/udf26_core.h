@@ -223,6 +223,24 @@ void u26_bm_free(struct u26_bitmap *bm, u32 lbn, u32 count);
 /* Rebuild the descriptor's tag before it is written back. */
 void u26_bm_seal(struct u26_bitmap *bm, unsigned bs);
 
+/* The integrity descriptor's changing parts. */
+struct u26_lvid {
+	int closed;
+	u64 unique;                 /* next unique ID */
+	u32 free[U26_MAX_PMAPS];    /* per partition map; 0xFFFFFFFF: not kept */
+	u32 np;
+	u32 nfiles, ndirs;
+};
+int  u26_lvid_read(const u8 *b, unsigned bs, u32 loc, struct u26_lvid *l);
+/* Update block b in place (sizes, revisions and the rest are kept). */
+int  u26_lvid_write(u8 *b, unsigned bs, u32 loc, const struct u26_lvid *l, s64 sec, long nsec);
+
+/* Mark the FID at d (its block loc) deleted. */
+void u26_fid_delete(u8 *d, u32 loc);
+/* In directory data d[0, n): a deleted entry exactly need bytes long to
+ * reuse (1, *off set), else 0 with *off at the end of the entries. */
+int  u26_dir_slot(const u8 *d, u32 n, u32 need, u32 *off);
+
 /* error codes returned by the core (negated by the glue's errno values) */
 #define U26_EIO        5
 #define U26_ENOMEM     12
