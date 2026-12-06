@@ -138,7 +138,7 @@ int main(void)
         u8 d[2048], cs[256];
         struct u26_fid f;
         int l = u26_utf8_to_cs0("Año", 4, cs, sizeof(cs));
-        u32 fl = u26_put_fid(d, 3, 99, U26_FIDC_DIRECTORY, cs, (u8)l, 1234, 1, 77);
+        u32 fl = u26_put_fid(d, 3, 99, U26_FIDC_DIRECTORY, cs, (u8)l, 1234, 1, 77, 2048);
         CHECK(fl == u26_fid_len((u32)l) && fl % 4 == 0, "FID length %u", fl);
         CHECK(u26_tag_ok(d, 2048, U26_FID, 99), "FID tag rejected");
         CHECK(u26_fid(d, 0, fl, &f) == fl && f.lbn == 1234 && f.pref == 1 && f.chars == U26_FIDC_DIRECTORY &&
@@ -165,7 +165,7 @@ int main(void)
         u32 off = u26_put_fe(fe, 2048, &nf);
         u26_put_short_ad(fe + off, 2 * 2048, U26_EXT_RECORDED, 500);
         u26_put_short_ad(fe + off + 8, 2048 + 10, U26_EXT_RECORDED, 900);
-        u26_fe_finish(fe, efe, 3, 321, 16);
+        u26_fe_finish(fe, efe, 3, 321, 0, 16);
         CHECK(u26_parse_fe(fe, 2048, 321, &got) == 0, "%s: rejected", efe ? "EFE" : "FE");
         CHECK(got.ftype == U26_FT_FILE && got.adtype == U26_AD_SHORT && got.uid == 1000 && got.gid == 100 &&
               got.perms == 0x14A5 && got.links == 1 && got.size == nf.size && got.blocks == 4 && got.ad_len == 16,
@@ -264,7 +264,7 @@ int main(void)
         for (int k = 0; k < 3; k++) {
             int l = u26_utf8_to_cs0(nm[k], (int)strlen(nm[k]), cs, sizeof(cs));
             offs[k] = o;
-            o += u26_put_fid(d + o, 3, 50, 0, cs, (u8)l, 100 + (u32)k, 1, 0);
+            o += u26_put_fid(d + o, 3, 50, 0, cs, (u8)l, 100 + (u32)k, 1, 0, 2048);
         }
         CHECK(!u26_dir_slot(d, o, u26_fid_len(6), &slot) && slot == o, "no slot expected (end %u, got %u)", o, slot);
         u26_fid_delete(d + offs[1], 50);

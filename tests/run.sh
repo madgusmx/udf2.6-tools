@@ -36,6 +36,8 @@ CATALOG=$(cat <<EOF
 unit.bcache|unit fast engine cache|host|block cache: epochs, commit order, spill, throttle, errors|tests/run-unit.sh --only test_bcache $UV
 unit.space|unit fast engine space metadata-growth udf201 udf250|host|space bitmaps, integrity descriptor, metadata partition growth|tests/run-unit.sh --only test_space $UV
 unit.fs|unit fs driver udf201 udf250 udf260|host|file system layer: files, directories, links, holes, random ops vs model|tests/run-unit.sh --only test_fs $UV
+unit.kcore|unit fast kernel udf201 udf250 udf260|host|kernel module core: descriptor encoders, bitmaps, extents vs the K1 decoders|tests/run-unit.sh --only test_kcore $UV
+unit.kwrite|unit kernel driver udf201 udf250 udf260|host|kernel module core writes mkudf26 images; userspace driver and udfinfo check them|tests/run-unit.sh --only test_kwrite $UV
 unit.crosscheck|unit fast volume interop|host|volume layer vs udfinfo on reference images (incl. Windows)|tests/run-unit.sh --only crosscheck
 unit.mkfs|unit fast mkfs formatter udf201 udf250 udf260|host|mkudf26: 25 formats + 6 refusals vs udfinfo and our volume layer|tests/run-unit.sh --only mkfs
 vm.t02|vm kernel mkfs formatter udf201 udf250 udf260|vm|Linux kernel mounts every mkudf26 revision/block size; 2.01 written by the kernel|tests/run-in-vm.sh tests/vm/t02_mkudf26_kernel.sh
