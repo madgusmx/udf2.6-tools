@@ -21,6 +21,9 @@
 #define PD_NUMBER       22
 #define PD_START        188
 #define PD_LENGTH       192
+#define PD_UNALLOC_BM   64
+#define PD_ACCESS       184
+#define PMM_BITMAP_FILE 48
 #define LVD_BLOCK_SIZE  212
 #define LVD_FSD         248
 #define LVD_NUM_PMAPS   268
@@ -138,6 +141,9 @@ int u26_vds_add(struct u26_vds *v, const u8 *b, unsigned bs, u32 loc)
 			v->pd[v->npd].num = U26_G16(b, PD_NUMBER);
 			v->pd[v->npd].start = U26_G32(b, PD_START);
 			v->pd[v->npd].length = U26_G32(b, PD_LENGTH);
+			v->pd[v->npd].access = U26_G32(b, PD_ACCESS);
+			v->pd[v->npd].bm_bytes = U26_G32(b, PD_UNALLOC_BM) & EXT_LEN_MASK;
+			v->pd[v->npd].bm_lbn = U26_G32(b, PD_UNALLOC_BM + 4);
 			v->npd++;
 		}
 		break;
@@ -179,6 +185,7 @@ int u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs)
 				pm->kind = U26_PM_META;
 				pm->meta_file = U26_G32(m, PMM_META_FILE);
 				pm->mirror_file = U26_G32(m, PMM_MIRROR_FILE);
+				pm->bitmap_file = U26_G32(m, PMM_BITMAP_FILE);
 			} else if (!memcmp(m + PM2_IDENT, "*UDF Virtual Partition", 22)) {
 				pm->kind = U26_PM_VIRT;
 			} else if (!memcmp(m + PM2_IDENT, "*UDF Sparable Partition", 23)) {
@@ -204,6 +211,9 @@ int u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs)
 			return -U26_EIO;
 		pm->start = v->pd[k].start;
 		pm->length = v->pd[k].length;
+		pm->access = v->pd[k].access;
+		pm->bm_bytes = v->pd[k].bm_bytes;
+		pm->bm_lbn = v->pd[k].bm_lbn;
 		off += m[1];
 	}
 	vol->npmaps = (int)nmaps;
@@ -774,7 +784,7 @@ u32 u26_fid_len(u32 name_len)
 }
 
 u32 u26_put_fid(u8 *d, u16 version, u32 loc, u8 chars, const u8 *name, u8 name_len, u32 lbn, u16 pref,
-		u32 unique)
+		u32 unique, unsigned bs)
 {
 	u32 l = u26_fid_len(name_len), i;
 
@@ -783,7 +793,7 @@ u32 u26_put_fid(u8 *d, u16 version, u32 loc, u8 chars, const u8 *name, u8 name_l
 	p16(d, 16, 1);                      /* file version number */
 	d[FID_CHARS] = chars;
 	d[FID_NAME_LEN] = name_len;
-	p32(d, FID_ICB, 0);                 /* ICB extent length: set by the caller (the block size) */
+	p32(d, FID_ICB, bs);                /* the ICB: one block (0 would mean none) */
 	p32(d, FID_ICB + 4, lbn);
 	p16(d, FID_ICB + 8, pref);
 	p32(d, FID_ICB + 12, unique);       /* UDF 2.3.4.3: the unique ID's low 32 bits */
@@ -863,12 +873,12 @@ u32 u26_put_fe(u8 *b, unsigned bs, const struct u26_fe_new *f)
 	return efe ? EFE_SIZE : FE_SIZE;
 }
 
-void u26_fe_finish(u8 *b, int efe, u16 version, u32 loc, u32 ad_len)
+void u26_fe_finish(u8 *b, int efe, u16 version, u32 loc, u32 ea_len, u32 ad_len)
 {
 	u32 hdr = efe ? EFE_SIZE : FE_SIZE;
 
 	p32(b, efe ? EFE_AD_LEN : FE_AD_LEN, ad_len);
-	u26_tag_set(b, efe ? U26_EFE : U26_FE, version, loc, hdr + ad_len);
+	u26_tag_set(b, efe ? U26_EFE : U26_FE, version, loc, hdr + ea_len + ad_len);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1310,4 +1320,480 @@ int u26_file_ads(const struct u26_file *f, u16 fe_pref, unsigned bs, u8 *out, u3
 	*len = o;
 	*adtype = lng ? U26_AD_LONG : U26_AD_SHORT;
 	return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Nodes and directories (K2): file entries loaded and stored, directory     */
+/* contents changed, through the glue's block I/O                            */
+/* ------------------------------------------------------------------------- */
+
+static int node_block(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *blk)
+{
+	return u26_map(vol, pref, lbn, blk);
+}
+
+static int node_add(void *ctx, const struct u26_ext *e)
+{
+	struct u26_node *n = ctx;
+
+	if (n->f.n == n->f.cap)
+		return -U26_ENOSPC;
+	n->f.ext[n->f.n++] = *e;
+	return 0;
+}
+
+int u26_node_load(const struct u26_vol *vol, const struct u26_io *io, u16 pref, u32 lbn, struct u26_node *n, u8 *b)
+{
+	struct u26_fe fe;
+	struct u26_ext next;
+	u64 blk;
+	int err;
+
+	if ((err = node_block(vol, pref, lbn, &blk)) < 0 || (err = io->read(io->ctx, blk, b)) < 0)
+		return err < 0 ? err : -U26_EIO;
+	if ((err = u26_parse_fe(b, vol->bs, lbn, &fe)) < 0)
+		return err;
+	n->lbn = lbn;
+	n->pref = pref;
+	n->efe = U26_G16(b, TAG_IDENT) == U26_EFE;
+	n->tagver = U26_G16(b, 2);
+	n->ftype = fe.ftype;
+	n->icbflags = fe.icbflags;
+	n->uid = fe.uid;
+	n->gid = fe.gid;
+	n->perms = fe.perms;
+	n->links = fe.links;
+	n->unique = U26_G64(b, n->efe ? 200 : 160);
+	u26_time(fe.atime, &n->atime, &n->atime_ns);
+	u26_time(fe.mtime, &n->mtime, &n->mtime_ns);
+	u26_time(fe.ctime, &n->ctime, &n->ctime_ns);
+	n->ea_len = fe.ad_off - (n->efe ? EFE_SIZE : FE_SIZE);
+	n->f.n = 0;
+	n->f.size = fe.size;
+	n->f.goal = lbn;
+	n->inicb = fe.adtype == U26_AD_IN_ICB;
+	n->readonly = 0;
+	if (n->inicb) {
+		u32 i;
+		for (i = 0; i < fe.size; i++)
+			n->idata[i] = b[fe.ad_off + i];
+		return 0;
+	}
+	err = u26_parse_ads(b, fe.ad_off, fe.ad_len, fe.adtype, pref, vol->bs, node_add, n, &next);
+	if (err == 1)
+		n->readonly = 1;            /* allocation extent descriptors: not rewritten yet */
+	else if (err == -U26_ENOSPC)
+		n->readonly = 1;
+	else if (err < 0)
+		return err;
+	return 0;
+}
+
+int u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *n, u8 *b, int fresh)
+{
+	unsigned bs = vol->bs;
+	u32 hdr = n->efe ? EFE_SIZE : FE_SIZE, room, len, i;
+	u64 blk;
+	int err, adtype;
+
+	if (n->readonly)
+		return -U26_EOPNOTSUPP;
+	if ((err = node_block(vol, n->pref, n->lbn, &blk)) < 0)
+		return err;
+	if (fresh) {
+		struct u26_fe_new nf;
+		memset(&nf, 0, sizeof(nf));
+		nf.efe = n->efe;
+		nf.ftype = n->ftype;
+		nf.unique = n->unique;
+		nf.parent_lbn = n->parent_lbn;
+		nf.parent_pref = n->parent_pref;
+		u26_put_fe(b, bs, &nf);
+		n->ea_len = 0;
+	} else if ((err = io->read(io->ctx, blk, b)) < 0) {
+		return err;
+	}
+	room = bs - hdr - n->ea_len;
+	for (i = hdr + n->ea_len; i < bs; i++)
+		b[i] = 0;
+	if (n->inicb) {
+		if (n->f.size > room)
+			return -U26_ENOSPC;
+		for (i = 0; i < n->f.size; i++)
+			b[hdr + n->ea_len + i] = n->idata[i];
+		len = (u32)n->f.size;
+		adtype = U26_AD_IN_ICB;
+	} else if ((err = u26_file_ads(&n->f, n->pref, bs, b + hdr + n->ea_len, room, &len, &adtype)) < 0) {
+		return err;
+	}
+	p16(b, ICB_FLAGS, (u16)(n->icbflags | adtype));
+	b[ICB_FILE_TYPE] = n->ftype;
+	p32(b, FE_UID, n->uid);
+	p32(b, FE_GID, n->gid);
+	p32(b, FE_PERMS, n->perms);
+	p16(b, FE_LINKS, n->links);
+	p64(b, FE_INFO_LEN, n->f.size);
+	if (n->efe) {
+		p64(b, 64, n->f.size);      /* object size (no named streams written) */
+		p64(b, EFE_BLOCKS, n->inicb ? 0 : u26_file_recorded(&n->f));
+		u26_put_time(b + EFE_ATIME, n->atime, n->atime_ns);
+		u26_put_time(b + EFE_MTIME, n->mtime, n->mtime_ns);
+		u26_put_time(b + EFE_ATTRTIME, n->ctime, n->ctime_ns);
+		if (fresh)
+			u26_put_time(b + 104, n->mtime, n->mtime_ns);
+	} else {
+		p64(b, FE_BLOCKS, n->inicb ? 0 : u26_file_recorded(&n->f));
+		u26_put_time(b + FE_ATIME, n->atime, n->atime_ns);
+		u26_put_time(b + FE_MTIME, n->mtime, n->mtime_ns);
+		u26_put_time(b + FE_ATTRTIME, n->ctime, n->ctime_ns);
+	}
+	p32(b, n->efe ? EFE_EA_LEN : FE_EA_LEN, n->ea_len);
+	u26_fe_finish(b, n->efe, n->tagver, n->lbn, n->ea_len, len);
+	return io->write(io->ctx, blk, b);
+}
+
+int u26_dir_load(const struct u26_vol *vol, const struct u26_io *io, const struct u26_node *dir, u8 *d, u32 cap)
+{
+	u32 fb, nb = (u32)((dir->f.size + vol->bs - 1) / vol->bs), i;
+	int err;
+
+	if (dir->f.size > cap)
+		return -U26_ENOSPC;
+	if (dir->inicb) {
+		for (i = 0; i < dir->f.size; i++)
+			d[i] = dir->idata[i];
+		return 0;
+	}
+	for (fb = 0; fb < nb; fb++) {
+		struct u26_ext m;
+		u64 blk;
+		if (!u26_file_map(&dir->f, fb, &m) || m.type == U26_EXT_UNALLOCATED)
+			return -U26_EIO;
+		if ((err = node_block(vol, m.pref, m.lbn, &blk)) < 0)
+			return err;
+		if ((u64)(fb + 1) * vol->bs > cap)
+			return -U26_ENOSPC;     /* the caller sizes d in whole blocks */
+		if ((err = io->read(io->ctx, blk, d + (u64)fb * vol->bs)) < 0)
+			return err;
+	}
+	return 0;
+}
+
+/* re-tag the FIDs that start in blocks [b0, b1] of the directory and write
+ * those blocks */
+static int dir_flush(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *dir, u8 *d, u32 cap,
+		     u32 b0, u32 b1)
+{
+	unsigned bs = vol->bs;
+	u32 o = 0, l, fb;
+	struct u26_fid f;
+	int err;
+
+	while ((l = u26_fid(d, o, (u32)dir->f.size, &f)) != 0) {
+		fb = o / bs;
+		if (fb >= b0 && fb <= b1) {
+			struct u26_ext m;
+			if (!u26_file_map(&dir->f, fb, &m))
+				return -U26_EIO;
+			u26_tag_set(d + o, U26_FID, U26_G16(d + o, 2), m.lbn, l);
+			if ((o + l - 1) / bs > b1)
+				b1 = (o + l - 1) / bs;      /* it runs into the next block */
+		}
+		o += l;
+	}
+	for (fb = b0; fb <= b1 && (u64)fb * bs < dir->f.size; fb++) {
+		struct u26_ext m;
+		u64 blk;
+		if (!u26_file_map(&dir->f, fb, &m) || m.type == U26_EXT_UNALLOCATED)
+			return -U26_EIO;
+		if ((err = node_block(vol, m.pref, m.lbn, &blk)) < 0)
+			return err;
+		if ((u64)(fb + 1) * bs > cap)
+			return -U26_ENOSPC;
+		/* bytes past the directory's end in its last block are zero */
+		if ((u64)(fb + 1) * bs > dir->f.size) {
+			u32 i;
+			for (i = (u32)dir->f.size; i < (fb + 1) * bs; i++)
+				d[i] = 0;
+		}
+		if ((err = io->write(io->ctx, blk, d + (u64)fb * bs)) < 0)
+			return err;
+	}
+	return 0;
+}
+
+int u26_dir_insert(const struct u26_vol *vol, const struct u26_io *io, struct u26_space *sp, struct u26_node *dir,
+		   u8 *d, u32 cap, const u8 *name, u8 name_len, u8 chars, u32 lbn, u16 pref, u32 unique, u8 *b)
+{
+	unsigned bs = vol->bs;
+	u32 need = u26_fid_len(name_len), off, end, room, nb, have, fb, got, l;
+	int reuse, err, moved = 0;
+
+	reuse = u26_dir_slot(d, (u32)dir->f.size, need, &off);
+	end = reuse ? (u32)dir->f.size : off + need;
+	if (end > cap || ((u64)end + bs - 1) / bs * bs > cap)
+		return -U26_ENOSPC;
+	u26_put_fid(d + off, dir->tagver, 0, chars, name, name_len, lbn, pref, unique, bs);
+	if (dir->inicb) {
+		room = bs - (dir->efe ? EFE_SIZE : FE_SIZE) - dir->ea_len;
+		if (end <= room) {
+			u32 i;
+			dir->f.size = end;
+			u26_tag_set(d + off, U26_FID, dir->tagver, dir->lbn, need);
+			for (i = 0; i < end; i++)
+				dir->idata[i] = d[i];
+			return u26_node_store(vol, io, dir, b, 0);
+		}
+		/* outgrown its entry: the contents move to blocks of their own */
+		dir->inicb = 0;
+		dir->f.n = 0;
+		moved = 1;
+	}
+	nb = (end + bs - 1) / bs;
+	have = 0;
+	for (l = 0; l < dir->f.n; l++)
+		have += dir->f.ext[l].len;
+	for (fb = have; fb < nb; fb += got) {
+		u32 at;
+		if ((err = u26_file_alloc(&dir->f, sp, bs, fb, nb - fb, &at, &got)) < 0)
+			return err;
+	}
+	dir->f.size = end;
+	if ((err = dir_flush(vol, io, dir, d, cap, moved ? 0 : off / bs, moved ? nb - 1 : (end - 1) / bs)) < 0)
+		return err;
+	return u26_node_store(vol, io, dir, b, 0);
+}
+
+int u26_dir_remove(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *dir, u8 *d, u32 cap, u32 off,
+		   u8 *b)
+{
+	struct u26_fid f;
+	u32 l = u26_fid(d, off, (u32)dir->f.size, &f);
+
+	if (!l)
+		return -U26_EIO;
+	if (dir->inicb) {
+		u32 i;
+		u26_fid_delete(d + off, dir->lbn);
+		for (i = 0; i < dir->f.size; i++)
+			dir->idata[i] = d[i];
+		return u26_node_store(vol, io, dir, b, 0);
+	}
+	d[off + FID_CHARS] |= U26_FIDC_DELETED;
+	return dir_flush(vol, io, dir, d, cap, off / vol->bs, (off + l - 1) / vol->bs);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Writable mount (K2): bitmaps and integrity loaded, written back           */
+/* ------------------------------------------------------------------------- */
+
+static int read_run(const struct u26_io *io, u64 blk, u32 n, unsigned bs, u8 *out)
+{
+	u32 i;
+	int err;
+
+	for (i = 0; i < n; i++)
+		if ((err = io->read(io->ctx, blk + i, out + (u64)i * bs)) < 0)
+			return err;
+	return 0;
+}
+
+static int node_add_ext(void *ctx, const struct u26_ext *e)
+{
+	struct { struct u26_ext *e; u32 n, cap; } *l = ctx;
+
+	if (l->n == l->cap)
+		return -U26_ENOSPC;
+	l->e[l->n++] = *e;
+	return 0;
+}
+
+static int load_bitmap_file(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_io *io, int p)
+{
+	const struct u26_pmap *pm = &vol->pmaps[p];
+	struct u26_rw_bm *x = &rw->bm[p];
+	unsigned bs = vol->bs;
+	struct u26_fe fe;
+	struct u26_ext next;
+	u64 blk;
+	u32 i, pos;
+	int err;
+
+	x->fe = io->alloc(io->ctx, bs);
+	if (!x->fe)
+		return -U26_ENOMEM;
+	x->fe_blk = vol->pmaps[pm->phys].start + (u64)pm->bitmap_file;
+	x->fe_lbn = pm->bitmap_file;
+	if ((err = io->read(io->ctx, x->fe_blk, x->fe)) < 0)
+		return err;
+	if ((err = u26_parse_fe(x->fe, bs, pm->bitmap_file, &fe)) < 0)
+		return err;
+	if (fe.adtype == U26_AD_IN_ICB) {
+		x->embedded = 1;
+		x->fe_off = fe.ad_off;
+		return u26_bm_init(&x->bm, x->fe + fe.ad_off, fe.ad_len, bs, U26_G32(x->fe, fe.ad_off + TAG_LOCATION));
+	}
+	{
+		struct { struct u26_ext *e; u32 n, cap; } l;
+		l.e = x->ext;
+		l.n = 0;
+		l.cap = U26_RW_BM_EXTS;
+		x->nbytes = (u32)fe.size;
+		err = u26_parse_ads(x->fe, fe.ad_off, fe.ad_len, fe.adtype, (u16)pm->phys, bs, node_add_ext, &l, &next);
+		if (err)
+			return err < 0 ? err : -U26_EOPNOTSUPP;
+		x->next = l.n;
+	}
+	x->buf = io->alloc(io->ctx, (u32)((fe.size + bs - 1) / bs * bs));
+	if (!x->buf)
+		return -U26_ENOMEM;
+	for (i = 0, pos = 0; i < x->next; i++) {
+		blk = vol->pmaps[pm->phys].start + (u64)x->ext[i].lbn;
+		if ((u64)(pos + x->ext[i].len) * bs > (fe.size + bs - 1) / bs * bs)
+			return -U26_EIO;
+		if ((err = read_run(io, blk, x->ext[i].len, bs, x->buf + (u64)pos * bs)) < 0)
+			return err;
+		pos += x->ext[i].len;
+	}
+	return u26_bm_init(&x->bm, x->buf, (u32)fe.size, bs, U26_G32(x->buf, TAG_LOCATION));
+}
+
+int u26_rw_setup(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_io *io)
+{
+	unsigned bs = vol->bs;
+	int p, err;
+	u8 *b;
+
+	memset(rw, 0, sizeof(*rw));
+	for (p = 0; p < vol->npmaps; p++) {
+		const struct u26_pmap *pm = &vol->pmaps[p];
+		struct u26_rw_bm *x = &rw->bm[p];
+		if (pm->kind == U26_PM_VIRT || pm->kind == U26_PM_SPAR)
+			return -U26_EROFS;      /* write-once and sparable media: not yet */
+		if (pm->kind == U26_PM_PHYS) {
+			u32 nb;
+			if (pm->access != 0 && pm->access != 3 && pm->access != 4)
+				return -U26_EROFS;
+			if (!pm->bm_bytes)
+				continue;           /* no bitmap (partition of another map) */
+			nb = (pm->bm_bytes + bs - 1) / bs;
+			if (!(x->buf = io->alloc(io->ctx, nb * bs)))
+				return -U26_ENOMEM;
+			x->ext[0].lbn = pm->bm_lbn;
+			x->ext[0].len = nb;
+			x->next = 1;
+			x->nbytes = pm->bm_bytes;
+			if ((err = read_run(io, pm->start + (u64)pm->bm_lbn, nb, bs, x->buf)) < 0 ||
+			    (err = u26_bm_init(&x->bm, x->buf, pm->bm_bytes, bs, pm->bm_lbn)) < 0)
+				return err;
+			x->phys = p;
+		} else if (pm->kind == U26_PM_META) {
+			if (pm->bitmap_file == 0xFFFFFFFFu)
+				return -U26_EROFS;
+			if (pm->dup)
+				return -U26_EROFS;  /* a separate mirror copy to keep: not yet */
+			x->phys = pm->phys;
+			if ((err = load_bitmap_file(rw, vol, io, p)) < 0)
+				return err;
+		} else {
+			continue;
+		}
+		x->loaded = 1;
+		rw->sp.bm[p] = &x->bm;
+	}
+	/* the integrity descriptor: the last valid one of the sequence */
+	if (!vol->lvid_len)
+		return -U26_EROFS;
+	if (!(b = io->alloc(io->ctx, bs)))
+		return -U26_ENOMEM;
+	rw->lvid = b;
+	rw->lvid_blk = vol->lvid_loc;
+	if ((err = io->read(io->ctx, rw->lvid_blk, b)) < 0)
+		return err;
+	if ((err = u26_lvid_read(b, bs, vol->lvid_loc, &rw->lv)) < 0)
+		return err;
+	if (U26_G32(b, 32) != 0)
+		return -U26_EROFS;          /* the sequence goes on elsewhere: not followed yet */
+	if (!rw->lv.closed)
+		return -U26_EUCLEAN;        /* left open: check it before writing */
+	return 0;
+}
+
+void u26_rw_release(struct u26_rw *rw, const struct u26_io *io)
+{
+	int p;
+
+	for (p = 0; p < U26_MAX_PMAPS; p++) {
+		if (rw->bm[p].buf)
+			io->free(io->ctx, rw->bm[p].buf);
+		if (rw->bm[p].fe)
+			io->free(io->ctx, rw->bm[p].fe);
+	}
+	if (rw->lvid)
+		io->free(io->ctx, rw->lvid);
+	memset(rw, 0, sizeof(*rw));
+}
+
+static int write_bitmap(struct u26_rw_bm *x, const struct u26_vol *vol, const struct u26_io *io)
+{
+	unsigned bs = vol->bs;
+	u32 b0, b1, fb, i, pos;
+	int err;
+
+	if (!x->loaded || !x->bm.dirty_hi)
+		return 0;
+	u26_bm_seal(&x->bm, bs);
+	if (x->embedded) {
+		u32 adlen = U26_G32(x->fe, U26_G16(x->fe, TAG_IDENT) == U26_EFE ? EFE_AD_LEN : FE_AD_LEN);
+		u26_tag_set(x->fe, U26_G16(x->fe, TAG_IDENT), U26_G16(x->fe, 2), x->fe_lbn, x->fe_off + adlen);
+		if ((err = io->write(io->ctx, x->fe_blk, x->fe)) < 0)
+			return err;
+		x->bm.dirty_hi = 0;
+		return 0;
+	}
+	b0 = x->bm.dirty_lo / bs;
+	b1 = (x->bm.dirty_hi - 1) / bs;
+	for (fb = b0; fb <= b1; fb++) {
+		for (i = 0, pos = 0; i < x->next; i++) {
+			if (fb < pos + x->ext[i].len)
+				break;
+			pos += x->ext[i].len;
+		}
+		if (i == x->next)
+			return -U26_EIO;
+		err = io->write(io->ctx, vol->pmaps[x->phys].start + (u64)x->ext[i].lbn + (fb - pos),
+				x->buf + (u64)fb * bs);
+		if (err < 0)
+			return err;
+	}
+	x->bm.dirty_hi = 0;
+	return 0;
+}
+
+int u26_rw_sync(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_io *io, int close, s64 sec, long nsec)
+{
+	int p, err;
+
+	for (p = 0; p < vol->npmaps; p++)
+		if ((err = write_bitmap(&rw->bm[p], vol, io)) < 0)
+			return err;
+	for (p = 0; p < vol->npmaps && (u32)p < rw->lv.np; p++)
+		if (rw->bm[p].loaded)
+			rw->lv.free[p] = rw->bm[p].bm.nfree;
+	rw->lv.closed = close;
+	if ((err = u26_lvid_write(rw->lvid, vol->bs, vol->lvid_loc, &rw->lv, sec, nsec)) < 0)
+		return err;
+	return io->write(io->ctx, rw->lvid_blk, rw->lvid);
+}
+
+u64 u26_rw_unique(struct u26_rw *rw)
+{
+	u64 u = rw->lv.unique;
+
+	if (u < 16)
+		u = 16;                     /* 0-15 are reserved (UDF 3.2.1.1) */
+	rw->lv.unique = u + 1;
+	if ((u32)rw->lv.unique < 16)
+		rw->lv.unique = (rw->lv.unique & ~(u64)0xFFFFFFFFu) + 16;   /* low 32 bits wrap: skip 0-15 */
+	return u;
 }
