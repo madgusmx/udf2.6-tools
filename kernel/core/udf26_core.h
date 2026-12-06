@@ -27,7 +27,7 @@
 enum {
 	U26_PVD = 1, U26_AVDP = 2, U26_VDP = 3, U26_IUVD = 4, U26_PD = 5, U26_LVD = 6,
 	U26_USD = 7, U26_TD = 8, U26_LVID = 9,
-	U26_FSD = 256, U26_FID = 257, U26_AED = 258, U26_FE = 261, U26_EFE = 266
+	U26_SBD = 264, U26_FSD = 256, U26_FID = 257, U26_AED = 258, U26_FE = 261, U26_EFE = 266
 };
 
 /* file types (ICB tag) */
@@ -207,10 +207,27 @@ void u26_put_long_ad(u8 *p, u32 bytes, int type, u32 lbn, u16 pref);
 u32  u26_put_fe(u8 *b, unsigned bs, const struct u26_fe_new *f);
 void u26_fe_finish(u8 *b, int efe, u16 version, u32 loc, u32 ad_len);
 
+/* A space bitmap descriptor, held whole in memory (sbd[0, bytes): its
+ * 24-byte header, then one bit per block, 1 = free). Changes are tracked as
+ * the byte range [dirty_lo, dirty_hi) of sbd: the glue writes back the
+ * blocks it covers (after u26_bm_seal) and clears dirty_hi. */
+struct u26_bitmap {
+	u8  *sbd;
+	u32 bytes, nbits, nfree;
+	u32 dirty_lo, dirty_hi;
+};
+int  u26_bm_init(struct u26_bitmap *bm, u8 *sbd, u32 bytes, unsigned bs, u32 loc);
+/* First free run at or after goal (then from the start), up to want blocks. */
+int  u26_bm_alloc(struct u26_bitmap *bm, u32 goal, u32 want, u32 *lbn, u32 *got);
+void u26_bm_free(struct u26_bitmap *bm, u32 lbn, u32 count);
+/* Rebuild the descriptor's tag before it is written back. */
+void u26_bm_seal(struct u26_bitmap *bm, unsigned bs);
+
 /* error codes returned by the core (negated by the glue's errno values) */
 #define U26_EIO        5
 #define U26_ENOMEM     12
 #define U26_EINVAL     22
+#define U26_ENOSPC     28
 #define U26_ENAMETOOLONG 36
 #define U26_EOPNOTSUPP 95
 

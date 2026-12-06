@@ -870,3 +870,118 @@ void u26_fe_finish(u8 *b, int efe, u16 version, u32 loc, u32 ad_len)
 	p32(b, efe ? EFE_AD_LEN : FE_AD_LEN, ad_len);
 	u26_tag_set(b, efe ? U26_EFE : U26_FE, version, loc, hdr + ad_len);
 }
+
+/* ------------------------------------------------------------------------- */
+/* Space bitmaps (K2): a space bitmap descriptor held whole in memory        */
+/* ------------------------------------------------------------------------- */
+
+#define SBD_NUM_BITS    16
+#define SBD_NUM_BYTES   20
+#define SBD_BITS        24
+
+static int bit_free(const struct u26_bitmap *bm, u32 l)
+{
+	return bm->sbd[SBD_BITS + (l >> 3)] >> (l & 7) & 1;
+}
+
+static void touch(struct u26_bitmap *bm, u32 byte)
+{
+	if (!bm->dirty_hi) {
+		bm->dirty_lo = byte;
+		bm->dirty_hi = byte + 1;
+		return;
+	}
+	if (byte < bm->dirty_lo)
+		bm->dirty_lo = byte;
+	if (byte + 1 > bm->dirty_hi)
+		bm->dirty_hi = byte + 1;
+}
+
+static void set_bits(struct u26_bitmap *bm, u32 l, u32 n, int free)
+{
+	u32 i;
+
+	for (i = l; i < l + n; i++) {
+		u8 *p = &bm->sbd[SBD_BITS + (i >> 3)];
+		u8 m = (u8)(1u << (i & 7));
+		if (!!(*p & m) == !!free)
+			continue;
+		*p = free ? (u8)(*p | m) : (u8)(*p & ~m);
+		touch(bm, SBD_BITS + (i >> 3));
+		if (free)
+			bm->nfree++;
+		else
+			bm->nfree--;
+	}
+}
+
+int u26_bm_init(struct u26_bitmap *bm, u8 *sbd, u32 bytes, unsigned bs, u32 loc)
+{
+	u32 i, nbits, nbytes;
+
+	if (bytes < SBD_BITS || !u26_tag_ok(sbd, bytes < bs ? bytes : bs, U26_SBD, loc))
+		return -U26_EIO;
+	nbits = U26_G32(sbd, SBD_NUM_BITS);
+	nbytes = U26_G32(sbd, SBD_NUM_BYTES);
+	if (nbytes < (nbits + 7) / 8 || SBD_BITS + nbytes > bytes)
+		return -U26_EIO;
+	bm->sbd = sbd;
+	bm->bytes = SBD_BITS + nbytes;
+	bm->nbits = nbits;
+	bm->nfree = 0;
+	bm->dirty_lo = bm->dirty_hi = 0;
+	for (i = 0; i < nbits; i++)
+		bm->nfree += (u32)bit_free(bm, i);
+	return 0;
+}
+
+int u26_bm_alloc(struct u26_bitmap *bm, u32 goal, u32 want, u32 *lbn, u32 *got)
+{
+	u32 start = goal < bm->nbits ? goal : 0, i, n, pass;
+
+	if (!want)
+		return -U26_EINVAL;
+	for (pass = 0; pass < 2; pass++) {
+		u32 from = pass ? 0 : start, to = pass ? start : bm->nbits;
+		for (i = from; i < to; i++) {
+			if (!(i & 7) && i + 8 <= to && bm->sbd[SBD_BITS + (i >> 3)] == 0) {
+				i += 7;             /* a whole byte in use */
+				continue;
+			}
+			if (!bit_free(bm, i))
+				continue;
+			for (n = 1; n < want && i + n < bm->nbits && bit_free(bm, i + n); n++)
+				;
+			set_bits(bm, i, n, 0);
+			*lbn = i;
+			*got = n;
+			return 0;
+		}
+	}
+	return -U26_ENOSPC;
+}
+
+void u26_bm_free(struct u26_bitmap *bm, u32 lbn, u32 count)
+{
+	if (lbn >= bm->nbits)
+		return;
+	if (count > bm->nbits - lbn)
+		count = bm->nbits - lbn;
+	set_bits(bm, lbn, count, 1);
+}
+
+void u26_bm_seal(struct u26_bitmap *bm, unsigned bs)
+{
+	u32 crclen = U26_G16(bm->sbd, TAG_CRC_LEN);
+
+	/* keep what the tag's CRC covers: the header (UDF practice), or also
+	 * the bits when another implementation wrote it so (the first block
+	 * then changes as well) */
+	if (TAG_SIZE + crclen > bm->bytes)
+		crclen = bm->bytes - TAG_SIZE;
+	if (TAG_SIZE + crclen > bs)
+		crclen = bs - TAG_SIZE;
+	u26_tag_set(bm->sbd, U26_SBD, U26_G16(bm->sbd, 2), U26_G32(bm->sbd, TAG_LOCATION), TAG_SIZE + crclen);
+	if (crclen > SBD_BITS - TAG_SIZE)
+		touch(bm, 0);
+}
