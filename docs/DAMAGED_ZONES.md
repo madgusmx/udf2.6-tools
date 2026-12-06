@@ -57,7 +57,11 @@ driver spreads the wear and steps around what fails.
   command (5, 7, 8) or a drive that is not ready (2: no disc, tray open,
   busy; 6: disc changed) is retried and never sets anything aside. Every
   failure is logged with its sense bytes.
-- **A damaged run grows.** A sticker or a scratch spans many units. A
+- **A damaged run grows.** A sticker or a scratch spans many units. A new
+  run takes the failed unit and the one before it: damage seldom starts
+  exactly where the first failed write landed, and writes reach the disc in
+  any order. If the unit before must stay (volume structures), only the
+  failed unit is taken. A
   failure within 8 units of the current damaged run, on either side, belongs
   to it: the run grows toward the failure, the gap included, by 1, 2, 4,
   then 8 units at a time (three of each size); a commit that succeeds starts

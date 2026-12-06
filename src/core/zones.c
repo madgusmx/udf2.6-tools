@@ -600,6 +600,7 @@ void udf_vol_handle_failures(udf_vol_t *vol)
              * grows toward it, the gap included; elsewhere a new run starts */
             uint64_t near = UDF_ZCHAIN_NEAR * unit;
             int dir = 0;
+            bool fresh = false;
             if (vol->zchain_end && u >= vol->zchain_end && u < vol->zchain_end + near)
                 dir = 1;
             else if (vol->zchain_end && u + unit <= vol->zchain_start && u + unit + near > vol->zchain_start)
@@ -614,6 +615,7 @@ void udf_vol_handle_failures(udf_vol_t *vol)
                 vol->zchain_count = 1;
                 vol->zchain_start = vol->zchain_end = u;
                 dir = 1;
+                fresh = true;
             }
             uint64_t span = unit << vol->zchain_level, set = 0;
             /* forward: [end, max(u + unit, end + span)); backward: [min(u, start - span), start),
@@ -666,6 +668,14 @@ void udf_vol_handle_failures(udf_vol_t *vol)
                     vol->zchain_end = hi;
             } else if (lo < vol->zchain_start)
                 vol->zchain_start = lo;
+            if (fresh && set && !why && u >= unit && vol->rw && vol->fs_relocate &&
+                !udf_dev_in_zone(&vol->dev, u - unit, (uint32_t)unit) && !udf_vol_unit_fixed(vol, u - unit, unit) &&
+                vol->fs_relocate(vol, vol->fs_snapshot_arg, u - unit, (uint32_t)unit) >= 0) {
+                /* a new run takes the unit before the failure too: damage seldom
+                 * starts exactly where the first failed write landed */
+                lo = vol->zchain_start = u - unit;
+                set += unit;
+            }
             if (!set && !why)
                 why = "a unit next to it must stay";
             if (why)
