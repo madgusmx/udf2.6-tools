@@ -1100,13 +1100,17 @@ static void scratch_case(const fmt_t *f)
     for (uint32_t k = 0; k < runs; k++)
         CHECK(udf_dev_in_zone(&fs->vol->dev, first + (uint64_t)k * unit, 1), "failing block of unit %u not set aside", k);
     CHECK(set <= (uint64_t)(runs + 8) * unit, "%llu blocks set aside for %u damaged units", (unsigned long long)set, runs);
+    uint64_t u0 = udf_dev_unit_start(&fs->vol->dev, first);
+    CHECK(udf_dev_in_zone(&fs->vol->dev, u0 - unit, (uint32_t)unit) && fs->vol->zchain_start <= u0 - unit,
+          "the unit before the first failure was not taken with the new run");
     CHECK(read_file(fs, "/big", r, nb) == (ssize_t)nb && !memcmp(r, b, nb), "/big differs after the scratch");
 
     /* the same damage extends below the run (a sticker): a failure a few
      * units before it belongs to the run, which grows down, gap included */
     uint64_t zs = fs->vol->zchain_start, ze = fs->vol->zchain_end;
-    uint64_t low = zs >= 3ull * unit ? zs - 3ull * unit + 5 : 0;
+    uint64_t low = zs >= 2ull * unit ? zs - 2ull * unit + 5 : 0;      /* one unit of gap */
     int back = -1;
+    CHECK(low > block, "the failure below the run would land before /big: the test needs more room");
     if (low > block) {
         /* data is never rewritten in place, so the failure is reported as
          * the writer would (a block of /big below the run, its data moved) */
