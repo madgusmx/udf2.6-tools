@@ -158,6 +158,14 @@ static int alloc_range(udf_fs_t *fs, udf_inode_t *in, uint64_t first, uint64_t c
                     break;
                 }
             uint64_t want = end - idx;
+            if (sp == UDF_SPACE_DATA) {
+                /* the relocation reserve stays free (udf_vol_reserve) */
+                uint64_t room = udf_vol_data_avail(fs->vol);
+                if (!room)
+                    return -ENOSPC;
+                if (want > room)
+                    want = room;
+            }
             uint32_t lbn, got;
             int err = udf_vol_alloc(fs->vol, sp, want > 0x40000000u ? 0x40000000u : (uint32_t)want,
                                     goal, &lbn, &got);
@@ -266,6 +274,13 @@ static int alloc_range(udf_fs_t *fs, udf_inode_t *in, uint64_t first, uint64_t c
         }
         /* inside a hole: allocate the part being written, split the hole */
         uint32_t n = (uint32_t)(end - idx < nb - bo ? end - idx : nb - bo);
+        if (sp == UDF_SPACE_DATA) {
+            uint64_t room = udf_vol_data_avail(fs->vol);
+            if (!room)
+                return -ENOSPC;
+            if (n > room)
+                n = (uint32_t)room;
+        }
         uint32_t lbn, got;
         uint32_t goal = UINT32_MAX;
         if (ei > 0 && in->ext.v[ei - 1].type != EXT_UNALLOCATED && bo == 0)

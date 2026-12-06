@@ -874,7 +874,7 @@ int udf_fs_statfs(udf_fs_t *fs, struct statvfs *st)
     udf_vol_t *v = fs->vol;
     st->f_bsize = st->f_frsize = fs->bs;
     st->f_blocks = v->phys_bm.nbits ? v->phys_bm.nbits : v->parts[v->pmaps[v->phys_pref].part].length;
-    st->f_bfree = st->f_bavail = udf_vol_free_blocks(v);
+    st->f_bfree = st->f_bavail = udf_vol_data_avail(v);     /* the relocation reserve is not offered */
     /* new entries need a block each, in the metadata partition (which grows) */
     st->f_files = (fsfilcnt_t)v->num_files + v->num_dirs + st->f_bfree;
     st->f_ffree = st->f_favail = st->f_bfree + (v->meta_bm.bits ? v->meta_bm.nfree : 0);

@@ -261,6 +261,12 @@ void udf_extlist_free(udf_extlist_t *l);
 
 /* Free blocks of the space that new file data is allocated from. */
 uint64_t udf_vol_free_blocks(const udf_vol_t *vol);
+/* Free blocks of the physical partition kept for moving contents out of
+ * damaged areas (media rewritten in place): new file data gets "no space"
+ * before it takes them, so a failed write can always be relocated. */
+uint64_t udf_vol_reserve(const udf_vol_t *vol);
+/* Free blocks new file data may still take in the physical partition. */
+uint64_t udf_vol_data_avail(const udf_vol_t *vol);
 
 /* A damaged zone [start, start+len) (medium blocks, whole skip units): the
  * device refuses I/O there, free blocks in it become allocated and blocks

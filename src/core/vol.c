@@ -1164,6 +1164,22 @@ int udf_vol_close(udf_vol_t *vol)
     return err;
 }
 
+uint64_t udf_vol_reserve(const udf_vol_t *vol)
+{
+    if (!vol->rw || vol->append || vol->virt_pref >= 0 || vol->dev.seq_grow || vol->dev.write_once ||
+        !vol->phys_bm.bits)
+        return 0;
+    /* 16 skip units (96 MB on DVD), at most 2% of the partition */
+    uint64_t r = 16ull * udf_dev_skip_unit(&vol->dev), cap = vol->phys_bm.nbits / 50;
+    return r < cap ? r : cap;
+}
+
+uint64_t udf_vol_data_avail(const udf_vol_t *vol)
+{
+    uint64_t f = udf_vol_free_blocks(vol), r = udf_vol_reserve(vol);
+    return f > r ? f - r : 0;
+}
+
 uint64_t udf_vol_free_blocks(const udf_vol_t *vol)
 {
     if (vol->virt_pref >= 0) {
