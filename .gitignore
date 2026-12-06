@@ -342,3 +342,11 @@ npm-debug.log*
 investigacion/
 tests/notify.local
 tests/local.env
+# kernel module build
+kernel/*.o
+kernel/*.ko
+kernel/*.mod
+kernel/*.mod.c
+kernel/.*.cmd
+kernel/Module.symvers
+kernel/modules.order
