@@ -427,6 +427,8 @@ static int file_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t coun
     size_t len = (size_t)count * dev->block_size;
     off_t off = (off_t)(lba * dev->block_size);
     uint8_t *p = buf;
+    if (!write && dev->read_delay_us)
+        sleep_ns((uint64_t)dev->read_delay_us * 1000);
 
     while (len > 0) {
         ssize_t n = write ? pwrite(dev->fd, p, len, off) : pread(dev->fd, p, len, off);
