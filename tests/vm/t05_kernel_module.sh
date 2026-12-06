@@ -39,12 +39,13 @@ hashes() {
     (cd "$1" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
 }
 
-for v in 2.01 2.50 2.60 2.50-512 2.60-4096; do
+for v in 2.01 2.50 2.60 2.50-512 2.60-4096 2.50-w 2.60-w; do
     rev=${v%%-*}; bsz=${v#*-}; [ "$bsz" = "$v" ] && bsz=2048
+    wo=; [ "$bsz" = w ] && { wo=-w; bsz=2048; }
     img=$WORK/k1-$v.img
     rm -f "$img"
     truncate -s 256M "$img"
-    if ! "$BIN/mkudf26" -q -r "$rev" -b "$bsz" -l "k1 $v" "$img" >/dev/null 2>&1; then
+    if ! "$BIN/mkudf26" -q $wo -r "$rev" -b "$bsz" -l "k1 $v" "$img" >/dev/null 2>&1; then
         bad "$v: mkudf26"; continue
     fi
     "$BIN/udf26fs" "$img" f || { bad "$v: udf26fs mount"; continue; }
@@ -59,6 +60,14 @@ for v in 2.01 2.50 2.60 2.50-512 2.60-4096; do
     ln -s /etc/hostname f/link-abs
     fusermount3 -u f
     for i in $(seq 120); do pgrep -x udf26fs >/dev/null || break; sleep 0.5; done
+    if [ -n "$wo" ]; then
+        # write-once: a second session appends and removes (a newer VAT at the end)
+        "$BIN/udf26fs" "$img" f || { bad "$v: second udf26fs mount"; continue; }
+        printf 'second session\n' > f/second.txt
+        rm -f f/many/entry-7
+        fusermount3 -u f
+        for i in $(seq 120); do pgrep -x udf26fs >/dev/null || break; sleep 0.5; done
+    fi
     # the reference: what udf26fs reads back from the image (times as recorded)
     "$BIN/udf26fs" -o ro "$img" f || { bad "$v: udf26fs read-only mount"; continue; }
     listing f > fuse.list; hashes f > fuse.sha

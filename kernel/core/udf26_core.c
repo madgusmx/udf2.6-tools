@@ -197,7 +197,7 @@ int u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs)
 	vol->npmaps = (int)nmaps;
 	for (i = 0; i < nmaps; i++) {
 		struct u26_pmap *pm = &vol->pmaps[i];
-		if (pm->kind != U26_PM_META)
+		if (pm->kind != U26_PM_META && pm->kind != U26_PM_VIRT)
 			continue;
 		for (j = 0; j < vol->npmaps; j++)
 			if (vol->pmaps[j].kind == U26_PM_PHYS && vol->pmaps[j].partnum == pm->partnum)
@@ -255,6 +255,12 @@ int u26_map(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *block)
 		if (lbn >= pm->length)
 			return -U26_EIO;
 		*block = (u64)pm->start + lbn;
+		return 0;
+	case U26_PM_VIRT:
+		if (lbn >= pm->nvat || pm->vat[lbn] == 0xFFFFFFFFu ||
+		    pm->vat[lbn] >= vol->pmaps[pm->phys].length)
+			return -U26_EIO;
+		*block = (u64)vol->pmaps[pm->phys].start + pm->vat[lbn];
 		return 0;
 	case U26_PM_META:
 		for (i = 0; i < pm->nmeta; i++) {
@@ -363,6 +369,29 @@ int u26_meta_extents(const u8 *b, unsigned bs, u32 loc, struct u26_ext *out, u32
 		out[*n].type = U26_EXT_RECORDED;
 		(*n)++;
 	}
+	return 0;
+}
+
+int u26_is_vat_fe(const u8 *b, unsigned bs, u32 loc)
+{
+	struct u26_fe fe;
+	return !u26_parse_fe(b, bs, loc, &fe) && fe.ftype == U26_FT_VAT20;
+}
+
+#define VAT_HDR_LEN     0       /* u16 */
+#define VAT_MIN_HDR     152     /* fixed part of the UDF 2.x VAT header */
+
+int u26_vat_entries(const u8 *v, u64 size, u32 *first, u32 *n)
+{
+	u16 hdr;
+
+	if (size < VAT_MIN_HDR)
+		return -U26_EIO;
+	hdr = U26_G16(v, VAT_HDR_LEN);
+	if (hdr < VAT_MIN_HDR || hdr > size)
+		return -U26_EIO;
+	*first = hdr;
+	*n = (u32)((size - hdr) / 4);
 	return 0;
 }
 
