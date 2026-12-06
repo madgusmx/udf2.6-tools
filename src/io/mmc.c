@@ -403,6 +403,11 @@ int udf_mmc_write_speeds(int fd, unsigned *kbs, int max)
 
 int udf_mmc_set_write_speed_kbs(int fd, const udf_mmc_info_t *in, uint32_t kbs, uint8_t sense[3])
 {
+    return udf_mmc_set_speeds_kbs(fd, in, 0xFFFFFFFF, kbs, sense);
+}
+
+int udf_mmc_set_speeds_kbs(int fd, const udf_mmc_info_t *in, uint32_t rd, uint32_t kbs, uint8_t sense[3])
+{
     uint32_t end = in->track_start + in->track_size;
     if (end < in->capacity)
         end = in->capacity;
@@ -415,7 +420,6 @@ int udf_mmc_set_write_speed_kbs(int fd, const udf_mmc_info_t *in, uint32_t kbs, 
     d[9] = (uint8_t)(end ? (end - 1) >> 16 : 0xFF);
     d[10] = (uint8_t)(end ? (end - 1) >> 8 : 0xFF);
     d[11] = (uint8_t)(end ? (end - 1) : 0xFF);
-    uint32_t rd = 0xFFFFFFFF;                       /* read: as fast as it goes */
     d[12] = rd >> 24; d[13] = rd >> 16; d[14] = rd >> 8; d[15] = (uint8_t)rd;
     d[19] = 0x03; d[18] = 0xE8;                     /* read time 1000 ms */
     d[20] = kbs >> 24; d[21] = kbs >> 16; d[22] = kbs >> 8; d[23] = (uint8_t)kbs;
@@ -423,7 +427,8 @@ int udf_mmc_set_write_speed_kbs(int fd, const udf_mmc_info_t *in, uint32_t kbs, 
     uint8_t cdb[12] = { 0xB6, 0, 0, 0, 0, 0, 0, 0, 0, 0, sizeof(d), 0 };
     int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 2, d, sizeof(d), MMC_TIMEOUT, sense);
     if (err) {
-        uint8_t cs[12] = { 0xBB, 0, 0xFF, 0xFF, (uint8_t)(kbs >> 8), (uint8_t)kbs, 0, 0, 0, 0, 0, 0 };
+        uint16_t r16 = rd > 0xFFFF ? 0xFFFF : (uint16_t)rd;
+        uint8_t cs[12] = { 0xBB, 0, (uint8_t)(r16 >> 8), (uint8_t)r16, (uint8_t)(kbs >> 8), (uint8_t)kbs, 0, 0, 0, 0, 0, 0 };
         err = udf_mmc_cmd(fd, cs, sizeof(cs), 0, NULL, 0, MMC_TIMEOUT, sense);
     }
     return err;

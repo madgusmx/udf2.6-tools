@@ -120,6 +120,8 @@ int udf_mmc_quick_grow(int fd, uint8_t sense[3]);
  * too fast, unusable; the driver writes at 4x unless told otherwise. */
 int udf_mmc_set_write_speed(int fd, const udf_mmc_info_t *in, unsigned x, uint8_t sense[3]);
 int udf_mmc_set_write_speed_kbs(int fd, const udf_mmc_info_t *in, uint32_t kbs, uint8_t sense[3]);
+/* Read and write speeds together, kB/s (read 0xFFFFFFFF: as fast as it goes). */
+int udf_mmc_set_speeds_kbs(int fd, const udf_mmc_info_t *in, uint32_t read_kbs, uint32_t write_kbs, uint8_t sense[3]);
 
 /* Base speed (1x) of the medium in kB/s: CD 176, DVD 1385, BD 4495. */
 unsigned udf_mmc_base_kbs(uint16_t profile);

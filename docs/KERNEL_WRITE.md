@@ -98,9 +98,18 @@ its bitmap moved out of its entry when it outgrows it). `unit.kwrite` mounts ima
 closes, then the userspace driver reads every file back and udfinfo checks
 the free space and the integrity state.
 
-Still to do in the core:
-- allocation extent descriptors (files with more extents than fit in their
-  entry: about 220 short ones in a 2048-byte block);
+The 6.x glue writes: `tests/vm/t07_kernel_write.sh` (vm.t07.kwrite) copies
+real trees, renames, truncates, links and deletes with the module on 2.01,
+2.50 and 2.60 (512, 2048 and 4096-byte blocks); the module after a remount,
+udf26fs and the in-tree udf read the same, udfinfo finds the volumes closed
+with the free space statfs reported; remount read-only to read-write works;
+write-once volumes fall back to read-only. (The in-tree udf skips symbolic
+links whose contents take more than one block; ECMA-167 allows them, and
+udf26fs and the module read them.)
+
+Still to do:
+- optical stage 3, DVD-RW in restricted overwrite (aligned packets);
+- write-once media and damaged zones in the module;
 - a separate metadata mirror (refused for writing today);
 - following an integrity sequence that continues in another extent.
 
