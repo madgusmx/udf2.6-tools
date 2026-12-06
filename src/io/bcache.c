@@ -36,6 +36,7 @@
 #define MiB (1024ull * 1024ull)
 #define GiB (1024ull * MiB)
 #define MAX_MISS_RUN 256            /* blocks per medium read on a cache miss */
+#define MAX_INFLIGHT 16             /* medium reads in progress that others wait for */
 
 enum { ST_CLEAN = 0, ST_DIRTY, ST_FROZEN };
 
@@ -65,6 +66,14 @@ struct udf_bcache {
     pthread_cond_t   writer_cv;     /* wakes the writer thread */
     pthread_cond_t   done_cv;       /* a commit finished (sync waiters) */
     pthread_cond_t   space_cv;      /* staging space was released (throttled writers) */
+    pthread_cond_t   read_cv;       /* a medium read finished (readers waiting for its blocks) */
+    /* Medium reads in progress, [s, e): a reader that needs one of these
+     * blocks waits for it instead of reading it again. FUSE sends several
+     * reads of a file at once; without this they overlap (each with its own
+     * read-ahead), the drive reads much of the data twice and its laser goes
+     * back and forth. */
+    struct { uint64_t s, e; } inflight[MAX_INFLIGHT];
+    unsigned         ninflight;
     pthread_t        thread;
     bool             thread_started;
 
@@ -516,6 +525,24 @@ int udf_bc_write_partial(udf_bcache_t *bc, uint64_t lba, uint32_t off, uint32_t 
     return err;
 }
 
+static bool in_flight(const udf_bcache_t *bc, uint64_t lba)
+{
+    for (unsigned k = 0; k < bc->ninflight; k++)
+        if (lba >= bc->inflight[k].s && lba < bc->inflight[k].e)
+            return true;
+    return false;
+}
+
+static void flight_done(udf_bcache_t *bc, uint64_t s, uint64_t e)
+{
+    for (unsigned k = 0; k < bc->ninflight; k++)
+        if (bc->inflight[k].s == s && bc->inflight[k].e == e) {
+            bc->inflight[k] = bc->inflight[--bc->ninflight];
+            break;
+        }
+    pthread_cond_broadcast(&bc->read_cv);
+}
+
 int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
 {
     uint8_t *out = buf;
@@ -538,10 +565,15 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
             i++;
             continue;
         }
+        if (bc->ninflight && in_flight(bc, lba + i)) {
+            /* another reader is fetching it: wait, then look again */
+            pthread_cond_wait(&bc->read_cv, &bc->mu);
+            continue;
+        }
 
         /* Read the run of uncached blocks from the medium, unlocked. */
         uint32_t j = i + 1;
-        while (j < count && j - i < MAX_MISS_RUN && !h_find(bc, lba + j))
+        while (j < count && j - i < MAX_MISS_RUN && !h_find(bc, lba + j) && !in_flight(bc, lba + j))
             j++;
         /* Read ahead: extend the medium read past the request over blocks
          * not cached (they are kept as clean copies below). */
@@ -554,13 +586,20 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
             /* never into a damaged zone: the drive is not sent there for
              * blocks nobody asked for */
             uint64_t k = lba + j;
-            while (k < stop && !h_find(bc, k) && !(bc->dev->nzones && udf_dev_in_zone(bc->dev, k, 1)))
+            while (k < stop && !h_find(bc, k) && !in_flight(bc, k) &&
+                   !(bc->dev->nzones && udf_dev_in_zone(bc->dev, k, 1)))
                 k++;
             ra = (uint32_t)(k - (lba + j));
             if (ra && !(rabuf = malloc((size_t)(j - i + ra) * bc->bs)))
                 ra = 0;
         }
         uint64_t gen = bc->evict_gen;
+        uint64_t fs = lba + i, fe = lba + j + ra;
+        bool flying = bc->ninflight < MAX_INFLIGHT;
+        if (flying) {
+            bc->inflight[bc->ninflight].s = fs;
+            bc->inflight[bc->ninflight++].e = fe;
+        }
         pthread_mutex_unlock(&bc->mu);
         if (ra) {
             err = udf_dev_read(bc->dev, lba + i, j - i + ra, rabuf);
@@ -578,6 +617,8 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
         }
         pthread_mutex_lock(&bc->mu);
         if (err) {
+            if (flying)
+                flight_done(bc, fs, fe);
             free(rabuf);
             break;
         }
@@ -602,6 +643,8 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
             }
             lru_trim(bc);
         }
+        if (flying)
+            flight_done(bc, fs, fe);        /* after the copies: waiters find them cached */
         free(rabuf);
         i = j;
     }
@@ -1294,6 +1337,7 @@ int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out
     pthread_cond_init(&bc->writer_cv, &ca);
     pthread_cond_init(&bc->done_cv, &ca);
     pthread_cond_init(&bc->space_cv, &ca);
+    pthread_cond_init(&bc->read_cv, &ca);
     pthread_condattr_destroy(&ca);
 
     if (pthread_create(&bc->thread, NULL, writer_main, bc) != 0)
@@ -1342,6 +1386,7 @@ int udf_bc_destroy(udf_bcache_t *bc)
     pthread_cond_destroy(&bc->writer_cv);
     pthread_cond_destroy(&bc->done_cv);
     pthread_cond_destroy(&bc->space_cv);
+    pthread_cond_destroy(&bc->read_cv);
     free(bc->cur.v);
     free(bc->frozen.v);
     free(bc->spill_free);

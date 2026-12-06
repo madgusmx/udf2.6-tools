@@ -288,6 +288,60 @@ static void test_readahead_zone(void)
     CHECK_OK(fx_close(&f));
 }
 
+/* Several readers of one sequential stream at once (FUSE sends a file's
+ * reads in parallel), on a medium with latency: they wait for each other's
+ * reads instead of reading the same blocks again (an optical drive then
+ * read much of the data twice and its laser went back and forth). */
+#define PR_THREADS 4
+#define PR_PIECE   64
+#define PR_PIECES  48
+typedef struct { fixture_t *f; int t; int bad; } pr_arg_t;
+static void *pr_reader(void *p)
+{
+    pr_arg_t *a = p;
+    uint8_t *b = malloc((size_t)PR_PIECE * BS);
+    for (int k = a->t; k < PR_PIECES; k += PR_THREADS) {
+        uint64_t lba = 1024 + (uint64_t)k * PR_PIECE;
+        if (udf_bc_read(a->f->bc, lba, PR_PIECE, b)) {
+            a->bad++;
+            continue;
+        }
+        for (int i = 0; i < PR_PIECE; i++)
+            if (!block_is(b + (size_t)i * BS, lba + i, 0))
+                a->bad++;
+    }
+    free(b);
+    return NULL;
+}
+
+static void test_parallel_reads(void)
+{
+    fixture_t f; fx_config(&f);
+    f.cfg.readahead = 128;
+    fx_open(&f, "par-read", 8192, 1);
+    f.dev.read_delay_us = 3000;
+    fx_start(&f);
+    uint64_t b0 = atomic_load(&f.dev.blocks_read);
+    pthread_t th[PR_THREADS];
+    pr_arg_t a[PR_THREADS];
+    for (int t = 0; t < PR_THREADS; t++) {
+        a[t] = (pr_arg_t){ &f, t, 0 };
+        pthread_create(&th[t], NULL, pr_reader, &a[t]);
+    }
+    int bad = 0;
+    for (int t = 0; t < PR_THREADS; t++) {
+        pthread_join(th[t], NULL);
+        bad += a[t].bad;
+    }
+    uint64_t got = atomic_load(&f.dev.blocks_read) - b0, want = (uint64_t)PR_PIECES * PR_PIECE;
+    printf("    parallel reads: %llu blocks read from the medium for %llu asked\n", (unsigned long long)got,
+         (unsigned long long)want);
+    CHECK(bad == 0, "%d wrong blocks or failed reads", bad);
+    CHECK(got <= want + want / 8 + 128, "%llu blocks read from the medium for %llu asked (overlapping reads)",
+          (unsigned long long)got, (unsigned long long)want);
+    CHECK_OK(fx_close(&f));
+}
+
 /* Partial writes read the old contents once; UDF_BC_F_NEW never reads. */
 static void test_partial_writes(void)
 {
@@ -1013,6 +1067,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "dev_faults",        test_dev_faults },
     { "dev_zones",         test_dev_zones },
     { "readahead_zone",    test_readahead_zone },
+    { "parallel_reads",    test_parallel_reads },
     { "verify",            test_verify },
     { "basic_roundtrip",   test_basic_roundtrip },
     { "partial_writes",    test_partial_writes },

@@ -81,6 +81,7 @@ typedef struct udf_dev {
     udf_fault_t     faults[UDF_DEV_MAX_FAULTS];
     unsigned        nfaults;
     atomic_uint_fast64_t fault_hits;    /* commands that touched an injected fault */
+    uint32_t        read_delay_us;      /* tests: each read of a file or block device takes this long (a drive's latency) */
     atomic_uint_fast64_t blocks_verified; /* blocks read back after a write and found right */
     atomic_uint_fast64_t verify_errors;   /* blocks read back different from what was written */
     void          (*trace)(void *arg, int op, uint64_t lba, uint32_t count, const void *buf);
