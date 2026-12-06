@@ -117,8 +117,10 @@ for v in 2.01 2.50 2.60 2.50-512 2.60-4096; do
     if mount -t udf -o loop,ro,bs="$bsz" "$img" u 2>udf.err; then
         names u > intree.names; hashes u > intree.sha
         umount u
-        names_live=$(awk '{ print $1, $2, $3, $7 }' live.list | sed 's/ $//')
-        sed 's/ $//' intree.names > intree.n
+        # link-long's contents take two blocks: valid ECMA-167, but the in-tree
+        # udf reads symlinks of one block only (it skips the entry)
+        names_live=$(awk '{ print $1, $2, $3, $7 }' live.list | sed 's/ $//' | grep -v '^./link-long ')
+        sed 's/ $//' intree.names | grep -v '^./link-long ' > intree.n
         [ "$names_live" = "$(cat intree.n)" ] && diff -q live.sha intree.sha >/dev/null &&
             ok "$v: the in-tree udf reads the same" ||
             { bad "$v: the in-tree udf differs"; diff <(echo "$names_live") intree.n | head -4 | sed 's/^/        /'

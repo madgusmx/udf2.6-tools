@@ -9,6 +9,7 @@
 #endif
 
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <scsi/sg.h>
@@ -741,11 +742,92 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
     return err;
 }
 
+/*
+ * A read of an optical disc failed with a medium error: old discs often give
+ * a weak sector back if asked again, slowly. The range is read again block
+ * by block, each up to READ_RESCUE_TRIES times with a pause, with the drive
+ * reading at the medium's base speed meanwhile. Stops at the first block
+ * that never comes back (a dead stretch costs one block's attempts, not
+ * the whole range's).
+ */
+#define READ_RESCUE_TRIES 8
+#define READ_RESCUE_PAUSE_MS 1000
+
+static pthread_mutex_t unreadable_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool known_unreadable(udf_dev_t *dev, uint64_t lba)
+{
+    bool r = false;
+    pthread_mutex_lock(&unreadable_lock);
+    for (unsigned i = 0; i < dev->nunreadable && !r; i++)
+        r = dev->unreadable[i] == lba;
+    pthread_mutex_unlock(&unreadable_lock);
+    return r;
+}
+
+static void note_unreadable(udf_dev_t *dev, uint64_t lba)
+{
+    pthread_mutex_lock(&unreadable_lock);
+    unsigned n = sizeof(dev->unreadable) / sizeof(dev->unreadable[0]);
+    dev->unreadable[dev->nunreadable < n ? dev->nunreadable++ : (unsigned)(lba % n)] = lba;
+    pthread_mutex_unlock(&unreadable_lock);
+}
+
+static int read_rescue(udf_dev_t *dev, uint64_t lba, uint32_t count, uint8_t *buf)
+{
+    unsigned wk = 0, recovered = 0;
+    uint8_t s[3];
+    if (udf_mmc_write_speed(dev->fd, &wk) || !wk)
+        wk = 0xFFFF;
+    bool slowed = udf_mmc_set_speeds_kbs(dev->fd, &dev->mmc, udf_mmc_base_kbs(dev->mmc.profile), wk, s) == 0;
+    int err = 0;
+    uint64_t bad = 0;
+    for (uint32_t i = 0; i < count && !err; i++) {
+        int e = -EIO, t = 0;
+        if (known_unreadable(dev, lba + i)) {
+            err = -EIO;
+            bad = lba + i;
+            break;
+        }
+        for (t = 0; t < READ_RESCUE_TRIES && e; t++) {
+            if (t)
+                sleep_ns(READ_RESCUE_PAUSE_MS * 1000000ull);
+            e = udf_dev_rescue_read(dev, lba + i, buf + (size_t)i * dev->block_size);
+        }
+        if (e) {
+            err = e;
+            bad = lba + i;
+            note_unreadable(dev, bad);
+        } else if (t > 1) {
+            recovered++;
+        }
+    }
+    if (slowed)
+        udf_mmc_set_speeds_kbs(dev->fd, &dev->mmc, 0xFFFFFFFF, wk, s);
+    if (err)
+        fprintf(stderr, "udf: block %llu unreadable after %d slow attempts\n", (unsigned long long)bad,
+                READ_RESCUE_TRIES);
+    else
+        fprintf(stderr, "udf: blocks %llu-%llu read on a second, slower pass (%u weak block(s) recovered)\n",
+                (unsigned long long)lba, (unsigned long long)(lba + count - 1), recovered);
+    return err;
+}
+
 int udf_dev_read(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf)
 {
     int err = xfer(dev, false, lba, count, buf);
     uint8_t s[3];
     udf_dev_thread_sense(s);
+    if (err == -EIO && dev->have_mmc && s[0] && udf_dev_failure_kind(s) == UDF_FAIL_MEDIUM &&
+        !(dev->nzones && udf_dev_in_zone(dev, lba, count))) {
+        fprintf(stderr, "udf: read of blocks %llu-%llu failed (sense %02X/%02X/%02X: medium error); reading them again, slowly\n",
+                (unsigned long long)lba, (unsigned long long)(lba + count - 1), s[0], s[1], s[2]);
+        err = read_rescue(dev, lba, count, buf);
+        if (!err)
+            return 0;
+        udf_dev_thread_sense(s);
+        return err;
+    }
     if (err && dev->nzones && udf_dev_in_zone(dev, lba, count))
         fprintf(stderr, "udf: read of blocks %llu-%llu not sent to the drive: inside a damaged zone\n",
                 (unsigned long long)lba, (unsigned long long)(lba + count - 1));
