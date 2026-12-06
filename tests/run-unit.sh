@@ -100,7 +100,7 @@ fi
 # Formatter: mkudf26 images checked with udfinfo and our volume layer (ASan + UBSan)
 if stage mkfs; then
 echo "-- [mkfs] build mkudf26" | tee -a "$LOG"
-gcc $BASE ${FLAGS[asan]} tools/mkudf26.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/io/mmc.c \
+gcc $BASE ${FLAGS[asan]} tools/mkudf26.c src/core/mkfs.c src/core/ondisk.c src/core/surface.c src/core/vol.c src/core/space.c src/core/zones.c src/io/dev.c src/io/mmc.c src/io/bcache.c \
     -o build/mkudf26 >"$OUT/build-mkudf26.txt" 2>&1
 b=$?
 tee -a "$LOG" <"$OUT/build-mkudf26.txt"

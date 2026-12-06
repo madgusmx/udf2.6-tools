@@ -80,6 +80,16 @@ driver spreads the wear and steps around what fails.
   tools.
 - **Write-once media (VAT):** nothing to rewrite; the failed blocks are
   appended again past the zone and the VAT points to the good copy.
+- **Damage known before formatting.** On rewritable discs written in any
+  order, `mkudf26` tests the surface first (`--check`, on by default
+  there): a test write every 4 skip units, read back. A damaged stretch is
+  measured with as few failed writes as possible (a failed write on a worn
+  disc can take half a minute): forward in doubling strides until a write
+  succeeds, then each edge bisected down to one unit. The stretches, each
+  with the unit before it, are recorded in the new volume as zones; one
+  that reaches the end of the disc shortens the volume. mkudf26 warns how
+  much space remains usable. `udf-drive --format-full` reports a format
+  that failed at its very end but left the disc fully formatted as usable.
 
 ## Reading and rescue
 
