@@ -74,6 +74,8 @@ static udf_fs_ctx_t req_ctx(fuse_req_t req)
 /* operations                                                                */
 /* ------------------------------------------------------------------------- */
 
+static bool g_sync_read;            /* -o sync_read: one read of a file at a time from the kernel */
+
 static void op_init(void *userdata, struct fuse_conn_info *conn)
 {
     (void)userdata;
@@ -81,7 +83,9 @@ static void op_init(void *userdata, struct fuse_conn_info *conn)
         conn->want &= ~FUSE_CAP_SPLICE_READ;
     conn->max_write = MAX_IO;
     conn->max_readahead = MAX_IO;
-    if (conn->capable & FUSE_CAP_ASYNC_READ)
+    if (g_sync_read)
+        conn->want &= ~FUSE_CAP_ASYNC_READ;
+    else if (conn->capable & FUSE_CAP_ASYNC_READ)
         conn->want |= FUSE_CAP_ASYNC_READ;
 }
 
@@ -398,6 +402,9 @@ typedef struct opts {
     int      uid, gid;
     unsigned commit;                /* seconds */
     unsigned cache_mb;
+    int      read_turns;            /* 0 default, 1 on, 2 off */
+    int      sync_read;
+    unsigned read_slice, read_idle, read_ahead_mb, read_near_mb;
     char    *spill;
     char    *log;
 } opts_t;
@@ -416,6 +423,13 @@ static const struct fuse_opt OPT_SPEC[] = {
     OPT("gid=%d", gid),
     OPT("commit=%u", commit),
     OPT("cache=%u", cache_mb),
+    { "read_turns", offsetof(opts_t, read_turns), 1 },
+    { "noread_turns", offsetof(opts_t, read_turns), 2 },
+    OPT("sync_read", sync_read),
+    OPT("read_slice=%u", read_slice),
+    OPT("read_idle=%u", read_idle),
+    OPT("read_ahead=%u", read_ahead_mb),
+    OPT("read_near=%u", read_near_mb),
     OPT("spill=%s", spill),
     OPT("log=%s", log),
     OPT("-h", show_help),
@@ -473,6 +487,13 @@ static void usage(void)
            "  -o commit=SEC    commit changes at most SEC seconds after they are made (default 30)\n"
            "  -o cache=MB      changes kept in RAM before writes wait for a commit (default 512)\n"
            "  -o spill=DIR     let changes beyond the RAM limit overflow into a file in DIR\n"
+           "  -o noread_turns  optical: files read at once share the drive freely (default: in turns)\n"
+           "  -o read_turns    take turns on any medium\n"
+           "  -o sync_read     the kernel asks for one piece of a file at a time (default: several at once)\n"
+           "  -o read_slice=SEC  longest turn of one stream of reads (default 10)\n"
+           "  -o read_idle=MS    a stream that stops before the end of its file loses its turn after this long (default 1000)\n"
+           "  -o read_ahead=MB   read ahead by the stream holding the drive (default 4)\n"
+           "  -o read_near=MB    a read this close to where a stream ended continues it (default 2)\n"
            "  -o log=FILE      append messages to FILE (they are discarded in the background)\n"
            "  -o allow_other   let other users access the mount (see fuse(8))\n"
            "  -f               stay in the foreground\n"
@@ -562,6 +583,17 @@ int main(int argc, char **argv)
         cache.ram_limit = (size_t)o.cache_mb << 20;
     if (o.spill)
         cache.spill_dir = o.spill;
+    if (o.read_turns)
+        cache.read_turns = o.read_turns == 1;
+    g_sync_read = o.sync_read;
+    if (o.read_slice)
+        cache.read_slice_ms = o.read_slice * 1000;
+    if (o.read_idle)
+        cache.read_idle_ms = o.read_idle;
+    if (o.read_ahead_mb)
+        cache.read_turn_ahead = (size_t)o.read_ahead_mb << 20;
+    if (o.read_near_mb)
+        cache.read_near = (size_t)o.read_near_mb << 20;
     udf_fs_options_t fo = { .read_only = o.ro, .force = o.force, .close_disc = o.close_disc, .cache = &cache,
                             .uid = o.uid >= 0 ? (uid_t)o.uid : getuid(),
                             .gid = o.gid >= 0 ? (gid_t)o.gid : getgid() };

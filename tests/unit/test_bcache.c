@@ -342,6 +342,122 @@ static void test_parallel_reads(void)
     CHECK_OK(fx_close(&f));
 }
 
+/* Two files read at once, each by two threads (as FUSE does): with read
+ * turns one stream holds the drive while the other waits, so the "laser"
+ * jumps between them far less often than without (counted in the trace). */
+#define RT_PIECES 48
+typedef struct { fixture_t *f; uint64_t base; int t; int bad; unsigned pause_us; } rt_arg_t;
+static void *rt_reader(void *p)
+{
+    rt_arg_t *a = p;
+    uint8_t *b = malloc((size_t)PR_PIECE * BS);
+    for (int k = a->t; k < RT_PIECES; k += 2) {
+        uint64_t lba = a->base + (uint64_t)k * PR_PIECE;
+        if (udf_bc_read(a->f->bc, lba, PR_PIECE, b)) {
+            a->bad++;
+            continue;
+        }
+        for (int i = 0; i < PR_PIECE; i++)
+            if (!block_is(b + (size_t)i * BS, lba + i, 0))
+                a->bad++;
+        if (a->pause_us)
+            usleep(a->pause_us);                /* the program using the data */
+    }
+    if (a->t == 1)
+        udf_bc_stream_end(a->f->bc, a->base + RT_PIECES * PR_PIECE);    /* the end of the file */
+    free(b);
+    return NULL;
+}
+
+static unsigned rt_run(int turns, unsigned pause_us, int *bad)
+{
+    fixture_t f; fx_config(&f);
+    f.cfg.readahead = 128;
+    f.cfg.read_turns = turns;
+    fx_open(&f, turns ? "turns-on" : "turns-off", 16384, 1);
+    f.dev.read_delay_us = 2000;
+    fx_start(&f);
+    pthread_t th[4];
+    rt_arg_t a[4];
+    for (int t = 0; t < 4; t++) {
+        a[t] = (rt_arg_t){ &f, t < 2 ? 1024 : 9216, t % 2, 0, pause_us };
+        pthread_create(&th[t], NULL, rt_reader, &a[t]);
+    }
+    for (int t = 0; t < 4; t++) {
+        pthread_join(th[t], NULL);
+        *bad += a[t].bad;
+    }
+    unsigned jumps = 0;
+    uint64_t end = UINT64_MAX;
+    pthread_mutex_lock(&f.trace.mu);
+    for (size_t i = 0; i < f.trace.n; i++) {
+        trace_rec_t *r = &f.trace.v[i];
+        if (r->op != UDF_DEV_OP_READ)
+            continue;
+        if (end != UINT64_MAX && (r->lba + 1024 < end || r->lba > end + 1024))
+            jumps++;
+        end = r->lba + r->count;
+    }
+    pthread_mutex_unlock(&f.trace.mu);
+    CHECK_OK(fx_close(&f));
+    return jumps;
+}
+
+static void test_read_turns(void)
+{
+    int bad = 0;
+    unsigned off = rt_run(0, 0, &bad), on = rt_run(1, 0, &bad);
+    printf("    two streams read at once: %u jumps between them without turns, %u with\n", off, on);
+    CHECK(bad == 0, "%d wrong blocks or failed reads", bad);
+    CHECK(on <= 4 && on < off, "%u jumps with read turns (%u without)", on, off);
+    /* programs that pause between reads: the holder's turn goes on while it
+     * reads its read-ahead from the cache */
+    unsigned slow = rt_run(1, 30000, &bad);
+    printf("    readers pausing 30 ms between reads: %u jumps with turns\n", slow);
+    CHECK(bad == 0, "%d wrong blocks or failed reads", bad);
+    CHECK(slow <= 4, "%u jumps with slow readers: the turn was lost while reading ahead from the cache", slow);
+}
+
+/* Small files read at once by two programs: each file read to its end gives
+ * the drive back at once (udf_bc_stream_end), nobody waits read_idle_ms. */
+typedef struct { fixture_t *f; uint64_t base; int bad; } sf_arg_t;
+static void *sf_reader(void *p)
+{
+    sf_arg_t *a = p;
+    uint8_t *b = malloc((size_t)PR_PIECE * BS);
+    for (int k = 0; k < 10; k++) {
+        uint64_t lba = a->base + (uint64_t)k * 512;     /* 10 files of 64 blocks, apart */
+        if (udf_bc_read(a->f->bc, lba, PR_PIECE, b))
+            a->bad++;
+        udf_bc_stream_end(a->f->bc, lba + PR_PIECE);
+    }
+    free(b);
+    return NULL;
+}
+
+static void test_turn_small_files(void)
+{
+    fixture_t f; fx_config(&f);
+    f.cfg.read_turns = 1;
+    fx_open(&f, "turn-small", 16384, 1);
+    f.dev.read_delay_us = 2000;
+    fx_start(&f);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    pthread_t th[2];
+    sf_arg_t a[2] = { { &f, 1024, 0 }, { &f, 9216, 0 } };
+    for (int t = 0; t < 2; t++)
+        pthread_create(&th[t], NULL, sf_reader, &a[t]);
+    for (int t = 0; t < 2; t++)
+        pthread_join(th[t], NULL);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double s = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    printf("    20 small files, two programs, read turns on: %.2f s\n", s);
+    CHECK(a[0].bad + a[1].bad == 0, "failed reads");
+    CHECK(s < 2.0, "%.2f s: small files waited for read_idle instead of giving the drive back", s);
+    CHECK_OK(fx_close(&f));
+}
+
 /* The blocks that complete a write unit cannot be read (a weak spot of an
  * old disc): the commit still goes through, zeros are written there and the
  * area is reported as damage (it used to stop every commit at that block). */
@@ -1104,6 +1220,8 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "readahead_zone",    test_readahead_zone },
     { "parallel_reads",    test_parallel_reads },
     { "fill_unreadable",   test_fill_unreadable },
+    { "read_turns",        test_read_turns },
+    { "turn_small_files",  test_turn_small_files },
     { "verify",            test_verify },
     { "basic_roundtrip",   test_basic_roundtrip },
     { "partial_writes",    test_partial_writes },

@@ -107,6 +107,24 @@ typedef struct udf_bc_config {
      * reads back wrong counts as a failed write. */
     int         verify;
 
+    /*
+     * Read turns (optical drives): one stream of reads (each read starting
+     * near where the stream's last one ended) holds the drive while others
+     * wait, so the laser is not sent back and forth between files read at
+     * once. The stream reads ahead in large pieces into the cache during its
+     * turn, and keeps it while it reads that from the cache. The turn ends
+     * after read_slice_ms; earlier only when the stream got all it wanted
+     * (udf_bc_stream_end: the end of a file) or was abandoned (nothing asked
+     * for read_idle_ms). Small reads (directories, file entries) never wait.
+     * read_turns: 1 on, 0 off, -1 (default) on for optical media.
+     */
+    int         read_turns;
+    unsigned    read_slice_ms;      /* default 10000 */
+    unsigned    read_idle_ms;       /* default 1000 */
+    size_t      read_turn_ahead;    /* bytes read ahead by the stream holding the drive (default 4 MiB) */
+    size_t      read_near;          /* bytes: a read this close to a stream's end continues it (default 2 MiB) */
+    unsigned    read_small;         /* reads of at most this many blocks never wait (default 8) */
+
     /* Called (from the writer thread) for every run that fails to write. */
     void      (*on_error)(void *arg, uint64_t lba, uint32_t count, int err);
     void       *on_error_arg;
@@ -140,6 +158,10 @@ int  udf_bc_destroy(udf_bcache_t *bc);
 
 /* Read count blocks (newest version: dirty, frozen, cached or medium). */
 int  udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf);
+/* Read turns: a stream of reads got all it wanted (a read reached the end of
+ * a file, whose last block is end - 1). If it holds the drive, its turn ends
+ * now: the others need not wait for read_idle_ms. */
+void udf_bc_stream_end(udf_bcache_t *bc, uint64_t end);
 
 /* Replace count whole blocks. Never waits for the medium. */
 int  udf_bc_write(udf_bcache_t *bc, uint64_t lba, uint32_t count, const void *buf,

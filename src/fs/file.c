@@ -361,6 +361,16 @@ static ssize_t do_read(udf_fs_t *fs, udf_inode_t *in, uint8_t *buf, size_t size,
     }
     if (done < size)
         memset(buf + done, 0, size - done);     /* extents shorter than the size: zeros */
+    /* the read reaches the end of the file: its stream of reads is done
+     * (read turns: the drive is free for others at once) */
+    uint64_t file_end = 0;
+    if (off + size >= in->size && nseg && !segs[nseg - 1].zero) {
+        const seg_t *g = &segs[nseg - 1];
+        uint64_t block;
+        uint32_t contig;
+        if (!udf_vol_map(fs->vol, g->pref, g->lbn + (g->inoff + g->len - 1) / bs, &block, &contig))
+            file_end = block + 1;
+    }
 
     if (unlock)
         pthread_mutex_unlock(&fs->vol->fs_lock);
@@ -399,6 +409,8 @@ static ssize_t do_read(udf_fs_t *fs, udf_inode_t *in, uint8_t *buf, size_t size,
         }
     }
     free(tmp);
+    if (!err && file_end && fs->vol->bc)
+        udf_bc_stream_end(fs->vol->bc, file_end);
     if (unlock)
         pthread_mutex_lock(&fs->vol->fs_lock);
     free(segs);

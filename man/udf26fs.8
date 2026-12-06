@@ -78,6 +78,37 @@ Megabytes of changes kept in RAM before writers wait for a commit
 .BI "\-o spill=" DIR
 Let changes beyond the RAM limit overflow into a temporary file in \fIDIR\fR.
 .TP
+.B \-o noread_turns
+On optical discs, files read at the same time take turns at the drive: one
+stream of reads (each read starting near where its last one ended) holds
+the drive and reads ahead into the cache while the others wait, so the
+laser is not sent back and forth between them. The stream keeps its turn
+while it uses what it read ahead. A turn ends after \fBread_slice\fR;
+earlier only when the stream reaches the end of its file (small files give
+the drive back at once) or stops asking for \fBread_idle\fR.
+Small reads (directories, file entries) never wait. This option turns that
+off;
+.B \-o read_turns
+turns it on for any medium.
+.TP
+.B \-o sync_read
+The kernel asks for one piece of a file at a time instead of several at
+once. The read turns already make the drive read each file in order; this
+is for comparison.
+.TP
+.BI "\-o read_slice=" SEC
+Longest turn of one stream (default 10 seconds).
+.TP
+.BI "\-o read_idle=" MS
+A stream that stops before the end of its file loses its turn after this
+long (default 1000 milliseconds).
+.TP
+.BI "\-o read_ahead=" MB
+How far the stream holding the drive reads ahead (default 4).
+.TP
+.BI "\-o read_near=" MB
+A read this close to where a stream ended continues that stream (default 2).
+.TP
 .BI "\-o log=" FILE
 Append messages to \fIFILE\fR. In the background they are otherwise
 discarded.
