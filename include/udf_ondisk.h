@@ -139,6 +139,7 @@ enum udf_tag_id {
 #define ST_AVAILABLE        0xFFFFFFF0u /* original >= this: not a relocation */
 #define ST_FREE             0xFFFFFFFFu /* a spare packet available for use */
 #define ID_UDF_SPARING      "*UDF Sparing Table"
+#define UDF_SPARE_PACKET    32      /* sparable partitions: packet length, blocks (UDF 2.2.9) */
 
 /* Partition Descriptor (3/10.5) and Partition Header Descriptor (4/14.3) */
 #define PD_FLAGS            20      /* u16 */

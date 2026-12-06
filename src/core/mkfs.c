@@ -118,6 +118,12 @@ static int plan(mk_t *m)
         return -EINVAL;
     }
     uint64_t plen;
+    if (m->o->sparable && (L->write_once || L->open_end)) {
+        fprintf(stderr, "mkudf26: --sparable needs a medium rewritten in place (CD-RW in fixed packets,"
+                " a fully formatted DVD-RW, an image); this one is %s\n",
+                L->write_once ? "write-once" : "written in order (quick-formatted DVD-RW)");
+        return -EINVAL;
+    }
     if (L->write_once) {
         /* written in order from block 0: VDSs and integrity before the
          * anchor at 256; the partition follows and takes the rest of the
@@ -170,7 +176,22 @@ static int plan(mk_t *m)
         plen = align_down(N - 1 - L->part_start, A);
     } else {
         L->part_start = (uint32_t)align_up(UDF_ANCHOR_BLOCK + 1, A);
-        if (N < (uint64_t)L->part_start + 4 * A + UDF_MKFS_VDS_LEN + 1) {
+        if (m->o->sparable) {
+            L->sparable = true;
+            L->spare_blocks = m->o->spare_blocks ? (uint32_t)align_up(m->o->spare_blocks, UDF_SPARE_PACKET)
+                                                 : 1024;
+            L->spare_start = L->part_start;
+            L->part_start = (uint32_t)align_up((uint64_t)L->spare_start + L->spare_blocks, A);
+            L->stable_bytes = ST_MAP + 8 * (L->spare_blocks / UDF_SPARE_PACKET);
+            L->stable_blocks = div_up(L->stable_bytes, bs);
+            L->stable_loc[0] = L->lvid + UDF_MKFS_VDS_LEN;
+            if (L->spare_blocks / UDF_SPARE_PACKET > 0xFFFF ||
+                L->stable_loc[0] + L->stable_blocks > UDF_ANCHOR_BLOCK) {
+                fprintf(stderr, "mkudf26: spare area too large for the sparing table\n");
+                return -EINVAL;
+            }
+        }
+        if (N < (uint64_t)L->part_start + 4 * A + UDF_MKFS_VDS_LEN + 1 + L->stable_blocks) {
             fprintf(stderr, "mkudf26: volume too small (%llu blocks)\n", (unsigned long long)N);
             return -EINVAL;
         }
@@ -183,7 +204,10 @@ static int plan(mk_t *m)
             L->anchor3 = (uint32_t)(N - 257);
             L->rvds = L->anchor3 - UDF_MKFS_VDS_LEN;
         }
-        plen = align_down(L->rvds - L->part_start, A);
+        uint32_t pend = L->rvds;
+        if (L->sparable)
+            pend = L->stable_loc[1] = L->rvds - L->stable_blocks;
+        plen = align_down(pend - L->part_start, A);
     }
     if (plen > 0xFFFFFFE0ull) {
         fprintf(stderr, "mkudf26: volume too large for one partition at %u-byte blocks"
@@ -355,6 +379,21 @@ static void make_pd(mk_t *m, uint8_t *b, uint32_t loc)
     tag(b, TID_PD, loc, DESC_SIZE);
 }
 
+/* Sparing table (UDF 2.2.12): every spare packet free, sorted (all 0xFFFFFFFF). */
+static void make_sparing_table(mk_t *m, uint8_t *b, uint32_t loc)
+{
+    const udf_mkfs_layout_t *L = &m->L;
+    uint32_t n = L->spare_blocks / UDF_SPARE_PACKET;
+    regid_udf(m, b + ST_IDENT, ID_UDF_SPARING);
+    put16(b, ST_REALLOC_LEN, (uint16_t)n);
+    put32(b, ST_SEQ, 0);
+    for (uint32_t i = 0; i < n; i++) {
+        put32(b, ST_MAP + 8 * i, ST_FREE);
+        put32(b, ST_MAP + 8 * i + 4, L->spare_start + UDF_SPARE_PACKET * i);
+    }
+    tag(b, 0, loc, L->stable_bytes);
+}
+
 static void make_lvd(mk_t *m, uint8_t *b, uint32_t loc)
 {
     const udf_mkfs_layout_t *L = &m->L;
@@ -369,11 +408,26 @@ static void make_lvd(mk_t *m, uint8_t *b, uint32_t loc)
     put32(b, LVD_INTEGRITY_SEQ + 4, L->lvid);
 
     uint8_t *p = b + LVD_PMAPS;
-    p[PMAP_TYPE] = 1;
-    p[PMAP_LEN] = 6;
-    put16(p, 2, 1);                             /* volume sequence number */
-    put16(p, PM1_PARTNUM, 0);
     uint32_t len = 6, n = 1;
+    if (L->sparable) {
+        /* the partition itself, with its spare packets, in place of the physical map */
+        p[PMAP_TYPE] = 2;
+        p[PMAP_LEN] = 64;
+        regid_udf(m, p + PM2_TYPE_ID, ID_UDF_SPARABLE);
+        put16(p, 36, 1);                        /* volume sequence number */
+        put16(p, PM2_PARTNUM, 0);
+        put16(p, PMS_PACKET_LEN, UDF_SPARE_PACKET);
+        p[PMS_NUM_TABLES] = 2;
+        put32(p, PMS_TABLE_SIZE, L->stable_bytes);
+        put32(p, PMS_TABLE_LOCS, L->stable_loc[0]);
+        put32(p, PMS_TABLE_LOCS + 4, L->stable_loc[1]);
+        len = 64;
+    } else {
+        p[PMAP_TYPE] = 1;
+        p[PMAP_LEN] = 6;
+        put16(p, 2, 1);                         /* volume sequence number */
+        put16(p, PM1_PARTNUM, 0);
+    }
     if (L->write_once) {
         p += 6;
         p[PMAP_TYPE] = 2;
@@ -384,7 +438,7 @@ static void make_lvd(mk_t *m, uint8_t *b, uint32_t loc)
         len += 64;
         n++;
     } else if (m->o->udf_rev >= 0x0250) {
-        p += 6;
+        p += len;
         p[PMAP_TYPE] = 2;
         p[PMAP_LEN] = 64;
         regid_udf(m, p + PM2_TYPE_ID, ID_UDF_METADATA);
@@ -745,6 +799,8 @@ static int write_volume(mk_t *m)
     make_lvid(m, head + (size_t)L->lvid * bs, L->lvid);
     make_td(head + (size_t)(L->lvid + 1) * bs, L->lvid + 1);
     make_avdp(m, head + (size_t)UDF_ANCHOR_BLOCK * bs, UDF_ANCHOR_BLOCK);
+    if (L->sparable)
+        make_sparing_table(m, head + (size_t)L->stable_loc[0] * bs, L->stable_loc[0]);
     if (L->open_end) {
         make_vds(m, head + (size_t)L->rvds * bs, L->rvds);
         make_avdp(m, head + (size_t)L->anchor2 * bs, L->anchor2);
@@ -773,6 +829,8 @@ static int write_volume(mk_t *m)
         return -ENOMEM;
     }
     make_vds(m, tail + (size_t)(L->rvds - tail_start) * bs, L->rvds);
+    if (L->sparable)
+        make_sparing_table(m, tail + (size_t)(L->stable_loc[1] - tail_start) * bs, L->stable_loc[1]);
     make_avdp(m, tail + (size_t)(tail_n - 1) * bs, (uint32_t)(L->blocks - 1));
     if (L->anchor3)
         make_avdp(m, tail + (size_t)(L->anchor3 - tail_start) * bs, L->anchor3);
