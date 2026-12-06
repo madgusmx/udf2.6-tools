@@ -886,6 +886,34 @@ static void test_dev_faults(void)
     udf_dev_close(&d);
 }
 
+/* Verification after writing: a silently corrupted block fails the commit. */
+static void test_verify(void)
+{
+    fixture_t f; fx_config(&f); f.cfg.on_error = on_error; f.cfg.verify = 1; fx_open(&f, "verify", 4096, 1);
+    f.dev.max_retries = 0;
+    fx_start(&f);
+    uint8_t b[BS];
+
+    for (uint64_t l = 100; l < 110; l++)
+        CHECK_OK(write_version(f.bc, l, 1, UDF_BC_DATA));
+    CHECK_OK(udf_bc_sync(f.bc));
+    unsigned long ok = (unsigned long)atomic_load(&f.dev.blocks_verified);
+    CHECK(ok >= 10, "%lu blocks verified, want at least 10", ok);
+
+    CHECK_OK(udf_dev_add_fault(&f.dev, 2003, 1, 0, 1, UDF_FAULT_CORRUPT));
+    for (uint64_t l = 2000; l < 2008; l++)
+        CHECK_OK(write_version(f.bc, l, 2, UDF_BC_DATA));
+    g_error_calls = 0;
+    int r = udf_bc_sync(f.bc);
+    CHECK(r == -EIO, "sync with a corrupting medium returned %d", r);
+    CHECK(g_error_calls >= 1, "on_error not called for a bad read-back");
+    CHECK(atomic_load(&f.dev.verify_errors) >= 1, "no verify error counted");
+    CHECK_OK(udf_bc_read(f.bc, 2003, 1, b));
+    CHECK(block_is(b, 2003, 2), "the right data left the cache after a bad read-back");
+    f.dev.nfaults = 0;                          /* the medium recovers: written at unmount */
+    CHECK_OK(fx_close(&f));
+}
+
 /* Damaged zones: merged, looked up, refused without touching the drive. */
 static void test_dev_zones(void)
 {
@@ -963,6 +991,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "dev_write_once",    test_dev_write_once },
     { "dev_faults",        test_dev_faults },
     { "dev_zones",         test_dev_zones },
+    { "verify",            test_verify },
     { "basic_roundtrip",   test_basic_roundtrip },
     { "partial_writes",    test_partial_writes },
     { "commit_order",      test_commit_order },

@@ -49,6 +49,16 @@ Write \fIN\fR steps (default 1) above the slowest speed the drive offers
 for the disc; the 4x limit of DVD and BD does not apply, a speed given with
 \fB\-o speed\fR does.
 .TP
+.B \-o noverify
+Do not read each commit back to check it. By default, on optical discs,
+every block written is read back from the disc itself (Force Unit Access,
+not the drive's buffer) and compared; a block that reads back wrong counts
+as a failed write: its area is set aside (see DAMAGED ZONES) and the data
+written elsewhere.
+.TP
+.B \-o verify
+Read writes back to check them on any medium, not only optical discs.
+.TP
 .B \-o close
 DVD-RW written in order (quick-formatted, restricted overwrite), BD-R,
 DVD\(+-R: close the session at unmount so that other systems can read the
@@ -145,6 +155,15 @@ udf26fs /dev/sdX1 /mnt/usb
 cp \-a photos /mnt/usb/
 fusermount3 \-u /mnt/usb
 .fi
+.SH "DAMAGED ZONES"
+When a write fails, or reads back wrong, the whole surrounding area is set
+aside: 1 MiB on CD, 6 MiB on DVD, 25 MiB on BD (a scratch crosses many turns
+of the disc). Everything files had there is copied elsewhere, from memory or
+by reading each block once; a block that cannot be read becomes zeros and the
+file and byte range are logged. The area is recorded in the volume's
+Non-Allocatable Space stream, a standard UDF structure that other systems
+respect as well, and the drive is never sent there again. Free space shrinks
+by the area set aside.
 .SH SEE ALSO
 .BR mkudf26 (8),
 .BR fusermount3 (1),

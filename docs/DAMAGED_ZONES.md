@@ -88,6 +88,21 @@ driver spreads the wear and steps around what fails.
 - Installed as `/sbin/fsck.udf26` (and `fsck.udf` with `setup.sh
   --transparent`), found by `fsck` like `mount.udf26` by `mount`.
 
+## Status
+
+| Piece | State |
+|-------|-------|
+| Fault injection (images): read, write, silent corruption, radial scratch | done |
+| Zones in the device layer: I/O refused without a drive command | done |
+| Allocators step around zones; damaged blocks never freed | done |
+| Non-Allocatable Space Stream written at commit, read at mount | done (the Linux kernel writes around it) |
+| Verify after write (SYNCHRONIZE CACHE + READ with FUA), `-o noverify` | done |
+| Failed write or verify: unit discarded, file contents moved (from RAM, or one read per block; zeros and a log line for what cannot be read), commit retried | done for file contents in the physical partition |
+| Moving file entries and allocation extent descriptors (UDF 2.01), the metadata partition (2.50+), the space bitmap | not yet: the unit is kept and the write retried |
+| Write-once media (VAT) | not yet |
+| Lower drive retries (mode page 01h), short timeouts | not yet |
+| `fsck.udf26` (`--scan`, `--list`) | not yet |
+
 ## Tests
 
 - **Fault injection in the device layer** (images): a list of failing block

@@ -110,6 +110,7 @@ struct udf_bcache {
     uint8_t         *scratch;       /* one block, used under mu */
     uint8_t         *scratch2;      /* one block, used under mu */
     uint8_t         *runbuf;        /* writer thread only */
+    uint8_t         *vbuf;          /* read-back buffer for verification (NULL: no verification) */
     size_t           runbuf_blocks;
 
     uint64_t         commits, commit_errors, blocks_committed, throttle_waits;
@@ -826,8 +827,8 @@ static int prepare_fill(udf_bcache_t *bc, bc_group_t *G, size_t g0, size_t g1, c
     return err;
 }
 
-/* Write group g: its entries and its prepared fill blocks. */
-static int write_group(udf_bcache_t *bc, const bc_group_t *gr, const uint8_t *fill)
+/* Lay out group g in runbuf: its entries and its prepared fill blocks. */
+static int assemble_group(udf_bcache_t *bc, const bc_group_t *gr, const uint8_t *fill)
 {
     entvec_t *fz = &bc->frozen;
     size_t k = gr->i;
@@ -839,12 +840,68 @@ static int write_group(udf_bcache_t *bc, const bc_group_t *gr, const uint8_t *fi
         else
             memcpy(dst, fill, bc->bs), fill += bc->bs;
     }
+    return err;
+}
+
+static void group_failed(udf_bcache_t *bc, const bc_group_t *gr, int err)
+{
+    mark_failed(&bc->frozen, gr->i, gr->j);
+    /* the failing block when the device knows it, else the whole run */
+    uint64_t bad = udf_dev_bad_lba();
+    if (bc->cfg.on_error) {
+        if (bad >= gr->a && bad < gr->b)
+            bc->cfg.on_error(bc->cfg.on_error_arg, bad, 1, err);
+        else
+            bc->cfg.on_error(bc->cfg.on_error_arg, gr->a, (uint32_t)(gr->b - gr->a), err);
+    }
+}
+
+/* Write group g: its entries and its prepared fill blocks. */
+static int write_group(udf_bcache_t *bc, const bc_group_t *gr, const uint8_t *fill)
+{
+    int err = assemble_group(bc, gr, fill);
     if (!err)
         err = udf_dev_write(bc->dev, gr->a, (uint32_t)(gr->b - gr->a), bc->runbuf);
-    if (err) {
-        mark_failed(fz, gr->i, gr->j);
-        if (bc->cfg.on_error)
-            bc->cfg.on_error(bc->cfg.on_error_arg, gr->a, (uint32_t)(gr->b - gr->a), err);
+    if (err)
+        group_failed(bc, gr, err);
+    return err;
+}
+
+/*
+ * Read groups [g0, g1) back from the medium (after a sync) and compare. A
+ * fill block of one group may be an entry of a later group of the same batch
+ * (groups of different classes share a write unit): what the disc must hold
+ * there is that entry, written last.
+ */
+static int verify_groups(udf_bcache_t *bc, const bc_group_t *G, size_t g0, size_t g1, const uint8_t *fbuf,
+                         const fz_idx_t *ix, const uint32_t *grp_of)
+{
+    entvec_t *fz = &bc->frozen;
+    int err = 0;
+    for (size_t g = g0; g < g1 && !err; g++) {
+        const uint8_t *fill = fbuf ? fbuf + (G[g].fill_off - G[g0].fill_off) * bc->bs : NULL;
+        size_t k = G[g].i;
+        for (uint64_t l = G[g].a; l < G[g].b && !err; l++) {
+            uint8_t *dst = bc->runbuf + (l - G[g].a) * bc->bs;
+            if (k < G[g].j && fz->v[k]->lba == l) {
+                err = entry_load(bc, fz->v[k++], dst);
+                continue;
+            }
+            size_t f = fz_find(ix, fz->n, l);
+            if (f != SIZE_MAX && grp_of[f] < g1)
+                err = entry_load(bc, fz->v[f], dst);    /* written in this batch, before or after */
+            else
+                memcpy(dst, fill, bc->bs);
+            fill += bc->bs;
+        }
+        uint64_t bad = G[g].a;
+        if (!err)
+            err = udf_dev_verify(bc->dev, G[g].a, (uint32_t)(G[g].b - G[g].a), bc->runbuf, bc->vbuf, &bad);
+        if (err) {
+            fprintf(stderr, "udf: block %llu reads back wrong after writing it (%s)\n", (unsigned long long)bad,
+                    strerror(-err));
+            group_failed(bc, &G[g], err);
+        }
     }
     return err;
 }
@@ -936,6 +993,13 @@ static int commit_frozen(udf_bcache_t *bc, uint64_t *written)
                 unsynced = true;
             }
         }
+        /* verification: the batch on the disc itself, before anything later */
+        if (!err && bc->vbuf) {
+            if ((err = udf_dev_sync(bc->dev)) == 0) {
+                unsynced = false;
+                err = verify_groups(bc, G, g0, g1, fbuf, ix, grp_of);
+            }
+        }
         g0 = g1;
     }
     free(fbuf);
@@ -974,9 +1038,55 @@ static void finish_commit(udf_bcache_t *bc)
     lru_trim(bc);
 }
 
+int udf_bc_rescue_read(udf_bcache_t *bc, uint64_t lba, void *buf)
+{
+    pthread_mutex_lock(&bc->mu);
+    bc_entry_t *e = h_find(bc, lba);
+    int err = e ? entry_load(bc, e, buf) : 1;
+    pthread_mutex_unlock(&bc->mu);
+    if (err == 1)
+        err = udf_dev_rescue_read(bc->dev, lba, buf);
+    return err;
+}
+
+void udf_bc_discard(udf_bcache_t *bc, uint64_t lba, uint32_t count)
+{
+    pthread_mutex_lock(&bc->mu);
+    bool dropped_dirty = false;
+    for (uint64_t l = lba; l < lba + count; l++) {
+        bc_entry_t *e = h_find(bc, l);
+        if (!e)
+            continue;
+        h_remove(bc, e);
+        if (e->state == ST_CLEAN) {
+            lru_unlink(bc, e);
+            bc->clean_bytes -= bc->bs;
+            free(e->data);
+            free(e);
+        } else if (e->state == ST_DIRTY) {
+            dropped_dirty = true;       /* freed below, out of the epoch list */
+        }                               /* frozen: freed by finish_commit */
+    }
+    if (dropped_dirty) {
+        size_t w = 0;
+        for (size_t k = 0; k < bc->cur.n; k++) {
+            bc_entry_t *e = bc->cur.v[k];
+            if (!e->in_hash && e->lba >= lba && e->lba < lba + count) {
+                bc->cur_bytes -= bc->bs;
+                entry_free_dirty(bc, e);
+            } else {
+                bc->cur.v[w++] = e;
+            }
+        }
+        bc->cur.n = w;
+    }
+    pthread_mutex_unlock(&bc->mu);
+}
+
 static void *writer_main(void *arg)
 {
     udf_bcache_t *bc = arg;
+    unsigned stop_failures = 0;
 
     pthread_mutex_lock(&bc->mu);
     for (;;) {
@@ -1066,8 +1176,11 @@ static void *writer_main(void *arg)
         pthread_cond_broadcast(&bc->done_cv);
         pthread_cond_broadcast(&bc->space_cv);
 
-        if (err && bc->stop)
-            break;                      /* unmounting on a failing medium: give up */
+        /* Unmounting on a failing medium: a few more attempts (each one's
+         * snapshot may set a damaged area aside and move the data), then
+         * give up. */
+        if (err && bc->stop && ++stop_failures >= 3)
+            break;
     }
     bc->writer_exited = true;
     pthread_cond_broadcast(&bc->done_cv);
@@ -1092,6 +1205,7 @@ void udf_bc_default_config(udf_bc_config_t *cfg)
     cfg->max_run = 4 * MiB;
     cfg->retry_min_ms = 5000;
     cfg->retry_max_ms = 60000;
+    cfg->verify = -1;
 }
 
 int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out)
@@ -1128,7 +1242,11 @@ int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out
     bc->scratch = malloc(bc->bs);
     bc->scratch2 = malloc(bc->bs);
     bc->runbuf = malloc(bc->runbuf_blocks * bc->bs);
-    if (!bc->htab || !bc->scratch || !bc->scratch2 || !bc->runbuf)
+    if (bc->cfg.verify < 0)
+        bc->cfg.verify = dev->kind == UDF_DEV_OPTICAL && !dev->read_only;
+    if (bc->cfg.verify)
+        bc->vbuf = malloc(bc->runbuf_blocks * bc->bs);
+    if (!bc->htab || !bc->scratch || !bc->scratch2 || !bc->runbuf || (bc->cfg.verify && !bc->vbuf))
         goto fail;
 
     pthread_condattr_t ca;
@@ -1151,6 +1269,7 @@ fail:
     free(bc->scratch);
     free(bc->scratch2);
     free(bc->runbuf);
+    free(bc->vbuf);
     free(bc);
     return -ENOMEM;
 }
@@ -1192,6 +1311,7 @@ int udf_bc_destroy(udf_bcache_t *bc)
     free(bc->scratch);
     free(bc->scratch2);
     free(bc->runbuf);
+    free(bc->vbuf);
     free(bc);
     return err;
 }

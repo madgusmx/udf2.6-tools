@@ -87,12 +87,15 @@ static void make_image(char *path, size_t n, const char *test, const fmt_t *f, u
 }
 
 static udf_bc_config_t g_cache;
+static unsigned g_retry_ms;                 /* != 0: short back-off after a failed commit */
 
 static udf_fs_t *mount_fs(const char *path)
 {
     udf_bc_default_config(&g_cache);
     g_cache.idle_ms = 3600000;              /* commits only when asked */
     g_cache.max_age_ms = 3600000;
+    if (g_retry_ms)
+        g_cache.retry_min_ms = g_cache.retry_max_ms = g_retry_ms;
     udf_fs_options_t o = { .uid = 1000, .gid = 1000, .cache = &g_cache };
     udf_fs_t *fs = NULL;
     int r = udf_fs_mount(path, &o, &fs);
@@ -981,6 +984,88 @@ static void test_random(void)
 
 /* A volume made by mkudffs (2.01) and the Windows-written 2.50 reference:
  * read every file, add some, check with udfinfo. */
+/* A write fails inside a file's blocks: its skip unit is discarded, the
+ * file contents in it (pending in RAM, or already on the medium) move out,
+ * the commit goes through, and the zone is recorded. */
+static void relocate_case(const fmt_t *f, bool at_start, bool lose)
+{
+    char img[512];
+    make_image(img, sizeof(img), "relocate", f, 64ull << 20);
+    g_retry_ms = 50;
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs) {
+        g_retry_ms = 0;
+        return;
+    }
+    size_t na = 1536 * 1024 + 4096, nb = 8u << 20;
+    uint8_t *a = malloc(na), *b = malloc(nb), *r = malloc(nb);
+    pattern(a, na, 11);
+    pattern(b, nb, 22);
+    CHECK_OK(write_file(fs, "/a", a, na));
+    CHECK_OK(udf_fs_sync(fs));
+    if (lose) {                             /* /a only on the medium, not in the read cache */
+        CHECK_OK(udf_fs_unmount(fs));
+        if (!(fs = mount_fs(img))) {
+            g_retry_ms = 0;
+            free(a), free(b), free(r);
+            return;
+        }
+    }
+    CHECK_OK(write_file(fs, "/b", b, nb));
+
+    /* where b's contents went */
+    uint64_t ino, block = 0;
+    uint32_t contig;
+    CHECK_OK(resolve(fs, "/b", &ino, NULL));
+    pthread_mutex_lock(&fs->vol->fs_lock);
+    udf_inode_t *in = fs_iget_ino(fs, ino);
+    if (in && in->ext.n)
+        udf_vol_map(fs->vol, in->ext.v[0].loc.pref, in->ext.v[0].loc.lbn, &block, &contig);
+    pthread_mutex_unlock(&fs->vol->fs_lock);
+    done_ino(fs, ino);
+    CHECK(block != 0, "no extent for /b");
+    uint64_t bad = block + (at_start ? 3 : (2u << 20) / f->bs);
+    CHECK_OK(udf_dev_add_fault(&fs->vol->dev, bad, 1, 0, 1, UDF_FAULT_WRITE));
+    /* lose: the block of /a just before /b (on the medium, same unit) no longer reads */
+    size_t lost_at = na - (na % f->bs ? na % f->bs : f->bs);
+    if (lose) {
+        CHECK_OK(udf_dev_add_fault(&fs->vol->dev, block - 1, 1, 0, 1, UDF_FAULT_READ));
+        memset(a + lost_at, 0, na - lost_at);
+    }
+
+    int rr = -1;
+    for (int i = 0; i < 40 && rr; i++)
+        if ((rr = udf_fs_sync(fs)))
+            usleep(60000);                  /* past the back-off: the retry moves the data */
+    CHECK(rr == 0, "the commit never went through around the damaged area (%d)", rr);
+    CHECK(fs->vol->dev.nzones == 1, "%u zones, want 1", fs->vol->dev.nzones);
+    CHECK(fs->vol->dev.nzones && udf_dev_in_zone(&fs->vol->dev, bad, 1), "the failing block is not in the zone");
+    CHECK(read_file(fs, "/b", r, nb) == (ssize_t)nb && !memcmp(r, b, nb), "/b differs after moving");
+    CHECK(read_file(fs, "/a", r, nb) == (ssize_t)na && !memcmp(r, a, na), "/a differs after moving");
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    g_retry_ms = 0;
+    check_closed(img, fr);
+
+    fs = mount_fs(img);
+    if (fs) {
+        CHECK(fs->vol->dev.nzones == 1, "%u zones after remount, want 1", fs->vol->dev.nzones);
+        CHECK(read_file(fs, "/b", r, nb) == (ssize_t)nb && !memcmp(r, b, nb), "/b differs after remount");
+        CHECK(read_file(fs, "/a", r, nb) == (ssize_t)na && !memcmp(r, a, na), "/a differs after remount");
+        CHECK_OK(udf_fs_unmount(fs));
+    }
+    free(a), free(b), free(r);
+    note("%s %s: moved and recorded", f->name, lose ? "unreadable block" : at_start ? "file boundary" : "inside a file");
+}
+
+static void test_relocate(void)
+{
+    relocate_case(&FORMATS[0], false, false);   /* 2.01: file entries share the area, keep clear of them */
+    relocate_case(&FORMATS[2], false, false);
+    relocate_case(&FORMATS[2], true, false);    /* the unit also holds the end of /a, on the medium */
+    relocate_case(&FORMATS[2], true, true);     /* ... and its last block cannot be read: zeros */
+}
+
 static void test_foreign(void)
 {
     char img[512];
@@ -1048,6 +1133,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "full",      test_full },
     { "random",    test_random },
     { "foreign",   test_foreign },
+    { "relocate",  test_relocate },
 };
 
 int main(int argc, char **argv)

@@ -81,6 +81,8 @@ typedef struct udf_dev {
     udf_fault_t     faults[UDF_DEV_MAX_FAULTS];
     unsigned        nfaults;
     atomic_uint_fast64_t fault_hits;    /* commands that touched an injected fault */
+    atomic_uint_fast64_t blocks_verified; /* blocks read back after a write and found right */
+    atomic_uint_fast64_t verify_errors;   /* blocks read back different from what was written */
     void          (*trace)(void *arg, int op, uint64_t lba, uint32_t count, const void *buf);
     void           *trace_arg;
 
@@ -118,6 +120,10 @@ void udf_dev_close(udf_dev_t *dev);
 
 /* Read/write count blocks starting at lba. Return 0 or a negative errno. */
 int  udf_dev_read(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf);
+/* One block, one attempt, no retries, even inside a damaged zone (rescue). */
+int  udf_dev_rescue_read(udf_dev_t *dev, uint64_t lba, void *buf);
+/* The block that failed this thread's last command, if known (else ~0). */
+uint64_t udf_dev_bad_lba(void);
 int  udf_dev_write(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *buf);
 
 /*
@@ -125,6 +131,11 @@ int  udf_dev_write(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *buf
  * CACHE on optical drives (flushes the drive's own write buffer).
  */
 int  udf_dev_sync(udf_dev_t *dev);
+/* Read [lba, lba+count) back from the medium itself (FUA on optical drives;
+ * call after udf_dev_sync) and compare with `expect`; `scratch` holds count
+ * blocks. -EIO on a difference, *bad = the first wrong block. */
+int  udf_dev_verify(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *expect, uint8_t *scratch,
+                    uint64_t *bad);
 
 /*
  * Treat the medium as write-once: blocks below `written` exist and can never

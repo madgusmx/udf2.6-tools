@@ -127,5 +127,9 @@ ssize_t      fs_file_read_unlocked(udf_fs_t *fs, udf_inode_t *in, void *buf, siz
 int          fs_file_truncate(udf_fs_t *fs, udf_inode_t *in, uint64_t size);
 void         fs_inode_free_all_data(udf_fs_t *fs, udf_inode_t *in);
 int          fs_read_contents(udf_fs_t *fs, udf_inode_t *in, uint8_t **data);   /* whole, small */
+int          fs_ext_insert(udf_extlist_t *l, uint32_t at, udf_extent_t e);
+
+/* relocate.c: move contents out of a damaged skip unit (vol->fs_relocate) */
+int          fs_relocate_unit(udf_vol_t *vol, void *arg, uint64_t start, uint32_t len);
 
 #endif /* UDF_FS_INTERNAL_H */

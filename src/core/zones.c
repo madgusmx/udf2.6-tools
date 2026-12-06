@@ -16,6 +16,7 @@
  */
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -346,4 +347,108 @@ int udf_vol_write_zones(udf_vol_t *vol)
     else
         vol->zones_dirty = false;
     return err;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Failed writes: discard the skip unit, move its contents, record the zone  */
+/* ------------------------------------------------------------------------- */
+
+/* The block cache's writer reports a run that failed to write or verify. */
+void udf_vol_write_failed_cb(void *arg, uint64_t lba, uint32_t count, int err)
+{
+    udf_vol_t *vol = arg;
+    (void)err;
+    pthread_mutex_lock(&vol->fail_mu);
+    if (vol->nfails == vol->capfails) {
+        size_t cap = vol->capfails ? vol->capfails * 2 : 16;
+        void *n = realloc(vol->fails, cap * sizeof(*vol->fails));
+        if (!n) {
+            pthread_mutex_unlock(&vol->fail_mu);
+            return;                     /* retried as before */
+        }
+        vol->fails = n;
+        vol->capfails = cap;
+    }
+    vol->fails[vol->nfails].lba = lba;
+    vol->fails[vol->nfails].count = count;
+    vol->nfails++;
+    pthread_mutex_unlock(&vol->fail_mu);
+}
+
+static bool overlaps(uint64_t a, uint64_t n, uint64_t b, uint64_t m)
+{
+    return a < b + m && b < a + n;
+}
+
+static bool exts_overlap(const udf_extlist_t *l, uint64_t base, uint32_t bs, uint64_t s, uint64_t n)
+{
+    for (uint32_t i = 0; i < l->n; i++)
+        if (l->v[i].len && overlaps(s, n, base + l->v[i].loc.lbn, (l->v[i].len + bs - 1) / bs))
+            return true;
+    return false;
+}
+
+static bool loc_in(udf_vol_t *vol, udf_lbaddr_t a, uint64_t s, uint64_t n)
+{
+    uint64_t block;
+    uint32_t contig;
+    return a.pref != 0xFFFF && !udf_vol_map(vol, a.pref, a.lbn, &block, &contig) && block >= s && block < s + n;
+}
+
+const char *udf_vol_unit_fixed(udf_vol_t *vol, uint64_t s, uint64_t n)
+{
+    const udf_part_t *p = &vol->parts[vol->pmaps[vol->phys_pref].part];
+    uint32_t bs = vol->bs;
+    if (s < p->start || s + n > (uint64_t)p->start + p->length)
+        return "volume structures outside the partition";
+    if (p->ubm_bytes && overlaps(s, n, (uint64_t)p->start + p->ubm_lbn, (p->ubm_bytes + bs - 1) / bs))
+        return "the space bitmap";
+    if (vol->meta_pref >= 0) {
+        const udf_pmap_t *m = &vol->pmaps[vol->meta_pref];
+        if (exts_overlap(&m->meta, p->start, bs, s, n) || exts_overlap(&m->mirror, p->start, bs, s, n) ||
+            exts_overlap(&vol->meta_bm.where, p->start, bs, s, n) ||
+            overlaps(s, n, (uint64_t)p->start + m->meta_lbn, 1) ||
+            overlaps(s, n, (uint64_t)p->start + m->mirror_lbn, 1) ||
+            (m->bitmap_lbn != 0xFFFFFFFF && overlaps(s, n, (uint64_t)p->start + m->bitmap_lbn, 1)))
+            return "the metadata partition";
+    }
+    if (loc_in(vol, vol->fsd_loc, s, n) || loc_in(vol, vol->sysdir_loc, s, n) || loc_in(vol, vol->nas_loc, s, n))
+        return "the file set descriptor or a system stream";
+    return NULL;
+}
+
+void udf_vol_handle_failures(udf_vol_t *vol)
+{
+    pthread_mutex_lock(&vol->fail_mu);
+    size_t n = vol->nfails;
+    struct udf_failed_run *f = vol->fails;
+    vol->fails = NULL;
+    vol->nfails = vol->capfails = 0;
+    pthread_mutex_unlock(&vol->fail_mu);
+    if (!n)
+        return;
+    uint64_t unit = udf_dev_skip_unit(&vol->dev);
+    for (size_t i = 0; i < n; i++) {
+        for (uint64_t u = udf_dev_unit_start(&vol->dev, f[i].lba); u < f[i].lba + f[i].count; u += unit) {
+            if (udf_dev_in_zone(&vol->dev, u, (uint32_t)unit))
+                continue;               /* done already */
+            const char *why = NULL;
+            int err;
+            if (!vol->rw || vol->append)
+                why = "write-once medium (not yet handled)";
+            else if (!vol->fs_relocate)
+                why = "no file system layer to move its contents";
+            else if (!(why = udf_vol_unit_fixed(vol, u, unit)) &&
+                     (err = vol->fs_relocate(vol, vol->fs_snapshot_arg, u, (uint32_t)unit)) < 0)
+                why = err == -ENOTSUP ? "it holds structures that cannot be moved yet" : strerror(-err);
+            if (why)
+                fprintf(stderr, "udf: blocks %llu-%llu failed to write; the area is kept (%s): retrying\n",
+                        (unsigned long long)u, (unsigned long long)(u + unit - 1), why);
+            else
+                fprintf(stderr, "udf: blocks %llu-%llu failed to write: area set aside (%llu KB), contents moved\n",
+                        (unsigned long long)u, (unsigned long long)(u + unit - 1),
+                        (unsigned long long)(unit * vol->bs >> 10));
+        }
+    }
+    free(f);
 }

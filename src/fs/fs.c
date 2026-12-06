@@ -112,6 +112,7 @@ int udf_fs_mount(const char *path, const udf_fs_options_t *opt, udf_fs_t **out)
         fs->root->nlookup = 1;                  /* pinned */
         vol->fs_snapshot = fs_snapshot;
         vol->fs_snapshot_arg = fs;
+        vol->fs_relocate = fs_relocate_unit;
     }
     UNLOCK(fs);
     if (err) {

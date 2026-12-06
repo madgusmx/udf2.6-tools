@@ -349,6 +349,15 @@ void udf_dev_close(udf_dev_t *dev)
  * host adapter accepts. A drive still busy with an earlier write (NOT READY,
  * long write in progress) is waited for; a medium error is -EIO.
  */
+/* Set by udf_dev_verify on its own thread: reads go to the disc, not the
+ * drive's buffer (READ(10) with Force Unit Access). */
+static __thread bool tls_fua;
+/* Set by udf_dev_rescue_read: one attempt, allowed inside damaged zones. */
+static __thread bool tls_rescue;
+static __thread uint64_t tls_bad_lba = UINT64_MAX;
+
+uint64_t udf_dev_bad_lba(void) { return tls_bad_lba; }
+
 static int mmc_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
 {
     while (count > 0) {
@@ -356,6 +365,8 @@ static int mmc_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count
         uint32_t n = count < mx ? count : mx;
         uint8_t cdb[10] = { write ? 0x2A : 0x28, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16),
                             (uint8_t)(lba >> 8), (uint8_t)lba, 0, (uint8_t)(n >> 8), (uint8_t)n, 0 };
+        if (!write && tls_fua)
+            cdb[1] |= 0x08;
         uint8_t sense[3];
         int err;
         for (int busy = 0;; busy++) {
@@ -543,8 +554,10 @@ static uint64_t fault_hit(const udf_dev_t *dev, uint64_t lba, uint32_t count, ui
 static int raw_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
 {
     if (dev->nfaults) {
-        if (fault_hit(dev, lba, count, write ? UDF_FAULT_WRITE : UDF_FAULT_READ) != UINT64_MAX) {
+        uint64_t hit = fault_hit(dev, lba, count, write ? UDF_FAULT_WRITE : UDF_FAULT_READ);
+        if (hit != UINT64_MAX) {
             atomic_fetch_add(&dev->fault_hits, 1);
+            tls_bad_lba = hit;
             /* unrecovered read error 03/11/00, write error 03/0C/00 */
             dev->last_sense[0] = 3; dev->last_sense[1] = write ? 0x0C : 0x11; dev->last_sense[2] = 0;
             return -EIO;
@@ -654,7 +667,7 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
         return -EROFS;
     if (lba + count > dev->total_blocks)
         return -ENOSPC;
-    if (dev->nzones && udf_dev_in_zone(dev, lba, count)) {
+    if (dev->nzones && !(tls_rescue && !write) && udf_dev_in_zone(dev, lba, count)) {
         /* a damaged zone: never send the drive back into it */
         atomic_fetch_add(&dev->zone_refusals, 1);
         dev->last_sense[0] = 3; dev->last_sense[1] = write ? 0x0C : 0x11; dev->last_sense[2] = 0;
@@ -663,7 +676,9 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
 
     int err = 0;
     uint64_t t0 = mono_ns();
-    for (unsigned attempt = 0; attempt <= dev->max_retries; attempt++) {
+    unsigned retries = tls_rescue ? 0 : dev->max_retries;
+    tls_bad_lba = UINT64_MAX;
+    for (unsigned attempt = 0; attempt <= retries; attempt++) {
         if (attempt > 0)
             sleep_ns(RETRY_PAUSE_MS * 1000000ull);
 
@@ -698,6 +713,14 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
 int udf_dev_read(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf)
 {
     return xfer(dev, false, lba, count, buf);
+}
+
+int udf_dev_rescue_read(udf_dev_t *dev, uint64_t lba, void *buf)
+{
+    tls_rescue = true;
+    int err = xfer(dev, false, lba, 1, buf);
+    tls_rescue = false;
+    return err;
 }
 
 /* Read [lba, lba+count) for a read-modify-write; blocks never written (blank,
@@ -745,6 +768,44 @@ int udf_dev_write(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *buf)
     }
     free(t);
     return err;
+}
+
+int udf_dev_verify(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *expect, uint8_t *scratch,
+                   uint64_t *bad)
+{
+    tls_fua = dev->have_mmc;
+    int err = xfer(dev, false, lba, count, scratch);
+    tls_fua = false;
+    *bad = lba;
+    if (err)
+        return err;
+    size_t bs = dev->block_size;
+    for (uint32_t i = 0; i < count; i++)
+        if (memcmp(scratch + i * bs, (const uint8_t *)expect + i * bs, bs)) {
+            *bad = tls_bad_lba = lba + i;
+            const uint8_t *x = (const uint8_t *)expect + i * bs, *g = scratch + i * bs;
+            size_t first = 0, ndiff = 0;
+            for (size_t k = bs; k-- > 0;)
+                if (x[k] != g[k])
+                    first = k, ndiff++;
+            fprintf(stderr, "udf: verify: block %llu (in a run of %u from %llu): %zu bytes differ, the first at %zu"
+                    " (written %02X, read %02X)\n", (unsigned long long)(lba + i), count, (unsigned long long)lba,
+                    ndiff, first, x[first], g[first]);
+            const char *dump = getenv("UDF_VERIFY_DUMP");
+            if (dump) {
+                FILE *f = fopen(dump, "ab");
+                if (f) {
+                    fwrite(x, 1, bs, f);
+                    fwrite(g, 1, bs, f);
+                    fclose(f);
+                }
+            }
+            atomic_fetch_add(&dev->verify_errors, 1);
+            dev->last_sense[0] = 3; dev->last_sense[1] = 0x0C; dev->last_sense[2] = 0;
+            return -EIO;
+        }
+    atomic_fetch_add(&dev->blocks_verified, count);
+    return 0;
 }
 
 /* SCSI SYNCHRONIZE CACHE (10): flush the drive's internal write buffer. */
@@ -799,10 +860,11 @@ void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len)
     uint64_t bs = dev->block_size;
     snprintf(buf, len,
              "reads %llu (%.1f MB, %.1f s), writes %llu (%.1f MB, %.1f s), syncs %llu (%.1f s), "
-             "gap fill %.1f MB, errors %llu, max blocks/command %u",
+             "gap fill %.1f MB, verified %.1f MB (%llu wrong), errors %llu, max blocks/command %u",
              (unsigned long long)dev->reads, (double)dev->blocks_read * bs / 1e6, dev->ns_read / 1e9,
              (unsigned long long)dev->writes, (double)dev->blocks_written * bs / 1e6, dev->ns_write / 1e9,
              (unsigned long long)dev->syncs, dev->ns_sync / 1e9, (double)dev->blocks_filled * bs / 1e6,
+             (double)dev->blocks_verified * bs / 1e6, (unsigned long long)dev->verify_errors,
              (unsigned long long)dev->errors, (unsigned)dev->max_xfer);
 }
 
