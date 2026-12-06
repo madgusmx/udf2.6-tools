@@ -97,6 +97,7 @@ static int kmount(kmnt_t *m, const char *img, unsigned bs)
         if (io_read(&m->im, m->vol.pmaps[pm->phys].start + pm->meta_file, b))
             return -EIO;
         pm->meta = calloc(64, sizeof(*pm->meta));
+        pm->meta_cap = 64;
         if ((err = u26_meta_extents(b, bs, pm->meta_file, pm->meta, 64, &pm->nmeta)))
             return err;
         for (u32 k = 0; k < pm->nmeta; k++)
@@ -345,7 +346,7 @@ static void volume_case(uint16_t rev)
     snprintf(img, sizeof(img), "%s/kwrite-%04x.img", g_work, rev);
     unlink(img);
     udf_mkfs_opts_t mo = { .udf_rev = rev, .block_size = 2048, .blocks = 65536, .create = true,
-                           .meta_blocks = rev >= 0x0250 ? 2048 : 0,     /* the core does not grow it yet */
+                           .meta_blocks = rev == 0x0250 ? 32 : 0,       /* 2.50: grows from 32, 2.60: automatic */
                            .uid = UINT32_MAX, .gid = UINT32_MAX };
     CHECK(udf_mkfs(img, &mo, NULL) == 0, "mkfs %04x", rev);
     long long free0;
@@ -401,6 +402,26 @@ static void volume_case(uint16_t rev)
     CHECK(kcreate(&m, &sub, name, U26_FT_FILE, &f) == 0 && sub.n.f.size == before, "%04x: deleted slot not reused", rev);
     CHECK(kunlink(&m, &root, "file1.bin") == 0, "unlink file1");
 
+    if (m.meta >= 0) {
+        struct u26_rw_bm *mb = &m.rw.bm[m.meta];
+        printf("  %04x: metadata partition %u blocks (%s bitmap), %u extents\n", rev, mb->bm.nbits,
+               mb->embedded ? "embedded" : "own-block", m.vol.pmaps[m.meta].nmeta);
+        CHECK(mb->bm.nbits > (rev == 0x0250 ? 32u : 64u), "%04x: metadata partition did not grow", rev);
+        if (rev == 0x0250) {
+            /* past what fits in its entry: the bitmap moves to blocks of its own */
+            while (mb->embedded && (err = u26_meta_grow(&m.rw, 4096)) == 0)
+                ;
+            CHECK(!mb->embedded, "0250: bitmap still embedded at %u blocks (%d)", mb->bm.nbits, err);
+            CHECK(u26_meta_grow(&m.rw, 100) == 0, "0250: growing once more");
+            for (int i = 0; i < 20; i++) {
+                snprintf(name, sizeof(name), "after growth %d", i);
+                pattern(data, 5000, 5000u + (unsigned)i);
+                if ((err = kcreate(&m, &sub, name, U26_FT_FILE, &f)) || (err = kwrite(&m, &f, 0, data, 5000)))
+                    CHECK(0, "0250: after growth %d: %d", i, err);
+            }
+            printf("  0250: metadata partition grown to %u blocks, bitmap in its own blocks\n", mb->bm.nbits);
+        }
+    }
     u32 pfree = m.rw.bm[m.phys].bm.nfree;
     CHECK((err = kumount(&m, 1)) == 0, "%04x: close %d", rev, err);
 
@@ -448,6 +469,11 @@ static void volume_case(uint16_t rev)
         struct stat s0;
         snprintf(name, sizeof(name), "entry number %03d with a longer name.TXT", 0);
         CHECK(udf_fs_lookup(fs, sd.st_ino, name, &s0) == 0 && s0.st_size == 0, "%04x: reused slot entry", rev);
+        for (int i = 0; rev == 0x0250 && i < 20; i++) {
+            snprintf(name, sizeof(name), "after growth %d", i);
+            pattern(data, 5000, 5000u + (unsigned)i);
+            CHECK((err = fs_check_file(fs, sd.st_ino, name, data, 5000)) == 0, "0250: %s reads back %d", name, err);
+        }
     }
     CHECK(udf_fs_unmount(fs) == 0, "userspace unmount");
     printf("  %04x: written and read back\n", rev);

@@ -24,6 +24,8 @@
 #define PD_UNALLOC_BM   64
 #define PD_ACCESS       184
 #define PMM_BITMAP_FILE 48
+#define PMM_ALLOC_UNIT  52
+#define PMM_ALIGN_UNIT  56
 #define LVD_BLOCK_SIZE  212
 #define LVD_FSD         248
 #define LVD_NUM_PMAPS   268
@@ -186,6 +188,8 @@ int u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs)
 				pm->meta_file = U26_G32(m, PMM_META_FILE);
 				pm->mirror_file = U26_G32(m, PMM_MIRROR_FILE);
 				pm->bitmap_file = U26_G32(m, PMM_BITMAP_FILE);
+				pm->alloc_unit = U26_G32(m, PMM_ALLOC_UNIT);
+				pm->align_unit = U26_G16(m, PMM_ALIGN_UNIT);
 			} else if (!memcmp(m + PM2_IDENT, "*UDF Virtual Partition", 22)) {
 				pm->kind = U26_PM_VIRT;
 			} else if (!memcmp(m + PM2_IDENT, "*UDF Sparable Partition", 23)) {
@@ -980,6 +984,26 @@ void u26_bm_free(struct u26_bitmap *bm, u32 lbn, u32 count)
 	set_bits(bm, lbn, count, 1);
 }
 
+int u26_bm_alloc_run(struct u26_bitmap *bm, u32 align, u32 n, u32 *lbn)
+{
+	u32 i, k;
+
+	if (!align)
+		align = 1;
+	for (i = 0; i + n <= bm->nbits; i += align) {
+		for (k = 0; k < n && bit_free(bm, i + k); k++)
+			;
+		if (k == n) {
+			set_bits(bm, i, n, 0);
+			*lbn = i;
+			return 0;
+		}
+		/* skip past the block in use, to the next aligned start */
+		i = (i + k) / align * align;
+	}
+	return -U26_ENOSPC;
+}
+
 void u26_bm_seal(struct u26_bitmap *bm, unsigned bs)
 {
 	u32 crclen = U26_G16(bm->sbd, TAG_CRC_LEN);
@@ -1097,9 +1121,14 @@ int u26_dir_slot(const u8 *d, u32 n, u32 need, u32 *off)
 
 int u26_space_alloc(struct u26_space *sp, u16 pref, u32 goal, u32 want, u32 *lbn, u32 *got)
 {
+	int err;
+
 	if (pref >= U26_MAX_PMAPS || !sp->bm[pref])
 		return -U26_EOPNOTSUPP;
-	return u26_bm_alloc(sp->bm[pref], goal, want, lbn, got);
+	err = u26_bm_alloc(sp->bm[pref], goal, want, lbn, got);
+	if (err == -U26_ENOSPC && sp->grow && sp->grow(sp->grow_ctx, pref, want) == 0)
+		err = u26_bm_alloc(sp->bm[pref], goal, want, lbn, got);
+	return err;
 }
 
 void u26_space_free(struct u26_space *sp, u16 pref, u32 lbn, u32 count)
@@ -1647,6 +1676,7 @@ static int load_bitmap_file(struct u26_rw *rw, const struct u26_vol *vol, const 
 	x->buf = io->alloc(io->ctx, (u32)((fe.size + bs - 1) / bs * bs));
 	if (!x->buf)
 		return -U26_ENOMEM;
+	x->bufcap = (u32)((fe.size + bs - 1) / bs * bs);
 	for (i = 0, pos = 0; i < x->next; i++) {
 		blk = vol->pmaps[pm->phys].start + (u64)x->ext[i].lbn;
 		if ((u64)(pos + x->ext[i].len) * bs > (fe.size + bs - 1) / bs * bs)
@@ -1658,13 +1688,208 @@ static int load_bitmap_file(struct u26_rw *rw, const struct u26_vol *vol, const 
 	return u26_bm_init(&x->bm, x->buf, (u32)fe.size, bs, U26_G32(x->buf, TAG_LOCATION));
 }
 
-int u26_rw_setup(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_io *io)
+/* append a run to an extent list, merged with the last extent when it continues it */
+static int ext_merge(struct u26_ext *e, u32 *n, u32 cap, u16 pref, u32 lbn, u32 len, unsigned bs)
+{
+	if (*n && e[*n - 1].lbn + e[*n - 1].len == lbn && e[*n - 1].len + len <= ext_max_blocks(bs)) {
+		e[*n - 1].len += len;
+		return 0;
+	}
+	if (*n == cap)
+		return -U26_ENOSPC;
+	e[*n].lbn = lbn;
+	e[*n].len = len;
+	e[*n].pref = pref;
+	e[*n].type = U26_EXT_RECORDED;
+	(*n)++;
+	return 0;
+}
+
+/* rewrite an entry's allocation descriptors as short ones, with its sizes */
+static int fe_short_ads(u8 *b, unsigned bs, u32 loc, const struct u26_ext *e, u32 n, u64 info, u64 blocks)
+{
+	int efe = U26_G16(b, TAG_IDENT) == U26_EFE;
+	u32 hdr = efe ? EFE_SIZE : FE_SIZE, ea = U26_G32(b, efe ? EFE_EA_LEN : FE_EA_LEN), i;
+
+	if (hdr + ea + 8 * n > bs)
+		return -U26_ENOSPC;
+	for (i = hdr + ea; i < bs; i++)
+		b[i] = 0;
+	for (i = 0; i < n; i++)
+		u26_put_short_ad(b + hdr + ea + 8 * i, e[i].len * bs, U26_EXT_RECORDED, e[i].lbn);
+	p32(b, efe ? EFE_AD_LEN : FE_AD_LEN, 8 * n);
+	p64(b, FE_INFO_LEN, info);
+	if (efe) {
+		p64(b, 64, info);
+		p64(b, EFE_BLOCKS, blocks);
+	} else {
+		p64(b, FE_BLOCKS, blocks);
+	}
+	p16(b, ICB_FLAGS, (u16)((U26_G16(b, ICB_FLAGS) & ~7u) | U26_AD_SHORT));
+	u26_tag_set(b, efe ? U26_EFE : U26_FE, U26_G16(b, 2), loc, hdr + ea + 8 * n);
+	return 0;
+}
+
+/* the metadata bitmap descriptor gets g more bits, all free */
+static void bm_extend(struct u26_bitmap *bm, u32 g)
+{
+	u32 cur = bm->nbits, nbits = cur + g;
+
+	p32(bm->sbd, SBD_NUM_BITS, nbits);
+	p32(bm->sbd, SBD_NUM_BYTES, (nbits + 7) / 8);
+	bm->nbits = nbits;
+	bm->bytes = SBD_BITS + (nbits + 7) / 8;
+	set_bits(bm, cur, g, 1);
+	bm->dirty_lo = 0;
+	bm->dirty_hi = bm->bytes;
+}
+
+int u26_meta_grow(struct u26_rw *rw, u32 want)
+{
+	struct u26_vol *vol = rw->vol;
+	const struct u26_io *io = rw->io;
+	unsigned bs = vol->bs;
+	struct u26_pmap *pm;
+	struct u26_rw_bm *x;
+	struct u26_bitmap *pb;
+	u32 unit, align, g, lbn, nbytes, nblk, i, files[2], f;
+	u64 maxext;
+	int err;
+	u8 *b;
+
+	if (rw->meta < 0)
+		return -U26_ENOSPC;
+	pm = &vol->pmaps[rw->meta];
+	x = &rw->bm[rw->meta];
+	if (!rw->bm[pm->phys].loaded)
+		return -U26_ENOSPC;
+	pb = &rw->bm[pm->phys].bm;
+	unit = pm->alloc_unit > 1 ? pm->alloc_unit : 1;
+	align = pm->align_unit > unit ? pm->align_unit : unit;
+	/* by half the current size, at least what was asked, in whole units */
+	g = x->bm.nbits / 2 > want ? x->bm.nbits / 2 : want;
+	g = (g + align - 1) / align * align;
+	maxext = ext_max_blocks(bs) / align * align;
+	if (g > maxext)
+		g = (u32)maxext;
+	while ((err = u26_bm_alloc_run(pb, align, g, &lbn)) == -U26_ENOSPC && g > align && g / 2 >= want)
+		g = (g / 2 + align - 1) / align * align;
+	if (err)
+		return err;
+	if (pm->nmeta == pm->meta_cap && !(pm->meta[pm->nmeta - 1].lbn + pm->meta[pm->nmeta - 1].len == lbn)) {
+		u26_bm_free(pb, lbn, g);
+		return -U26_ENOSPC;
+	}
+
+	/* the bitmap descriptor: in its entry while it fits, else in blocks */
+	nbytes = SBD_BITS + (x->bm.nbits + g + 7) / 8;
+	nblk = (nbytes + bs - 1) / bs;
+	if (x->embedded && x->fe_off + nbytes <= bs) {
+		int efe = U26_G16(x->fe, TAG_IDENT) == U26_EFE;
+		bm_extend(&x->bm, g);
+		p32(x->fe, efe ? EFE_AD_LEN : FE_AD_LEN, nbytes);
+		p64(x->fe, FE_INFO_LEN, nbytes);
+		if (efe)
+			p64(x->fe, 64, nbytes);
+	} else {
+		u32 have = 0, blbn, room;
+		for (i = 0; !x->embedded && i < x->next; i++)
+			have += x->ext[i].len;
+		if (x->embedded || have < nblk) {
+			/* a new run, twice what is needed (room to grow again) */
+			u8 *nb;
+			room = nblk * 2;
+			if ((err = u26_bm_alloc_run(pb, 1, room, &blbn)) < 0)
+				return err;
+			if (!(nb = io->alloc(io->ctx, room * bs))) {
+				u26_bm_free(pb, blbn, room);
+				return -U26_ENOMEM;
+			}
+			for (i = 0; i < room * bs; i++)
+				nb[i] = 0;
+			for (i = 0; i < x->bm.bytes; i++)
+				nb[i] = x->bm.sbd[i];
+			for (i = 0; !x->embedded && i < x->next; i++)
+				u26_bm_free(pb, x->ext[i].lbn, x->ext[i].len);
+			if (x->buf)
+				io->free(io->ctx, x->buf);
+			x->buf = nb;
+			x->bufcap = room * bs;
+			x->bm.sbd = nb;
+			x->embedded = 0;
+			x->ext[0].lbn = blbn;
+			x->ext[0].len = room;
+			x->ext[0].pref = (u16)pm->phys;
+			x->ext[0].type = U26_EXT_RECORDED;
+			x->next = 1;
+			p32(nb, TAG_LOCATION, blbn);
+			/* the file covers its whole extent (Windows chkdsk wants it so);
+			 * readers take the bitmap's size from the descriptor */
+			if ((err = fe_short_ads(x->fe, bs, x->fe_lbn, x->ext, 1, (u64)room * bs, room)) < 0 ||
+			    (err = io->write(io->ctx, x->fe_blk, x->fe)) < 0)
+				return err;
+		} else if (nbytes > x->bufcap) {
+			u8 *nb = io->alloc(io->ctx, have * bs);
+			if (!nb)
+				return -U26_ENOMEM;
+			for (i = 0; i < have * bs; i++)
+				nb[i] = i < x->bm.bytes ? x->bm.sbd[i] : 0;
+			io->free(io->ctx, x->buf);
+			x->buf = x->bm.sbd = nb;
+			x->bufcap = have * bs;
+		}
+		bm_extend(&x->bm, g);
+	}
+
+	/* the metadata file (and its mirror entry, sharing the blocks) */
+	if ((err = ext_merge(pm->meta, &pm->nmeta, pm->meta_cap, (u16)pm->phys, lbn, g, bs)) < 0)
+		return err;
+	if (!(b = io->alloc(io->ctx, bs)))
+		return -U26_ENOMEM;
+	files[0] = pm->meta_file;
+	files[1] = pm->mirror_file;
+	for (f = 0; f < 2 && !err; f++) {
+		u64 blk = vol->pmaps[pm->phys].start + (u64)files[f], info, nbl;
+		int efe;
+		if (f && files[1] == files[0])
+			break;
+		if ((err = io->read(io->ctx, blk, b)) < 0)
+			break;
+		if (!u26_tag_ok(b, bs, -1, files[f])) {
+			err = -U26_EIO;
+			break;
+		}
+		efe = U26_G16(b, TAG_IDENT) == U26_EFE;
+		info = U26_G64(b, FE_INFO_LEN) + (u64)g * bs;
+		nbl = U26_G64(b, efe ? EFE_BLOCKS : FE_BLOCKS) + g;
+		if ((err = fe_short_ads(b, bs, files[f], pm->meta, pm->nmeta, info, nbl)) == 0)
+			err = io->write(io->ctx, blk, b);
+	}
+	io->free(io->ctx, b);
+	return err;
+}
+
+static int meta_grow_cb(void *ctx, u16 pref, u32 want)
+{
+	struct u26_rw *rw = ctx;
+
+	if ((int)pref != rw->meta)
+		return -U26_ENOSPC;
+	return u26_meta_grow(rw, want);
+}
+
+int u26_rw_setup(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io)
 {
 	unsigned bs = vol->bs;
 	int p, err;
 	u8 *b;
 
 	memset(rw, 0, sizeof(*rw));
+	rw->vol = vol;
+	rw->io = io;
+	rw->sp.grow = meta_grow_cb;
+	rw->sp.grow_ctx = rw;
+	rw->meta = -1;
 	for (p = 0; p < vol->npmaps; p++) {
 		const struct u26_pmap *pm = &vol->pmaps[p];
 		struct u26_rw_bm *x = &rw->bm[p];
@@ -1679,6 +1904,7 @@ int u26_rw_setup(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_
 			nb = (pm->bm_bytes + bs - 1) / bs;
 			if (!(x->buf = io->alloc(io->ctx, nb * bs)))
 				return -U26_ENOMEM;
+			x->bufcap = nb * bs;
 			x->ext[0].lbn = pm->bm_lbn;
 			x->ext[0].len = nb;
 			x->next = 1;
@@ -1695,6 +1921,7 @@ int u26_rw_setup(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_
 			x->phys = pm->phys;
 			if ((err = load_bitmap_file(rw, vol, io, p)) < 0)
 				return err;
+			rw->meta = p;
 		} else {
 			continue;
 		}

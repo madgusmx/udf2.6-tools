@@ -92,14 +92,13 @@ Done in the core and checked in userspace (`unit.kcore`, `unit.kwrite`):
 encoders, bitmaps (physical, and the 2.50+ metadata bitmap file, embedded or
 not), integrity open/close, unique IDs, file extents with holes, entries
 created and patched in place, directories (slot reuse, embedded contents
-moved to blocks). `unit.kwrite` mounts images made by our formatter (2.01,
+moved to blocks), the metadata partition grown when it fills (aligned runs,
+its bitmap moved out of its entry when it outgrows it). `unit.kwrite` mounts images made by our formatter (2.01,
 2.50, 2.60) with the core, writes files and a 120-entry directory, deletes,
 closes, then the userspace driver reads every file back and udfinfo checks
 the free space and the integrity state.
 
 Still to do in the core:
-- growing the metadata partition when it fills (the formatter makes it
-  small, 1/1024 of the partition, and the userspace driver grows it);
 - allocation extent descriptors (files with more extents than fit in their
   entry: about 220 short ones in a 2048-byte block);
 - a separate metadata mirror (refused for writing today);

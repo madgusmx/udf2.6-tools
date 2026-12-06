@@ -71,7 +71,8 @@ struct u26_pmap {
 	int phys;                   /* metadata: index of the physical map it lives in */
 	u32 meta_file, mirror_file; /* metadata: the files' entries (physical partition) */
 	struct u26_ext *meta;       /* metadata: the metadata file's extents (filled by the glue) */
-	u32 nmeta;
+	u32 nmeta, meta_cap;        /* meta_cap: room in meta[] (the partition grows into it) */
+	u32 alloc_unit, align_unit; /* metadata: allocation and alignment units (blocks) */
 	u32 *vat;                   /* virtual: VAT entries, virtual block -> physical partition block */
 	u32 nvat;
 	u16 packet;                 /* sparable: packet length (blocks) */
@@ -224,6 +225,8 @@ int  u26_bm_init(struct u26_bitmap *bm, u8 *sbd, u32 bytes, unsigned bs, u32 loc
 /* First free run at or after goal (then from the start), up to want blocks. */
 int  u26_bm_alloc(struct u26_bitmap *bm, u32 goal, u32 want, u32 *lbn, u32 *got);
 void u26_bm_free(struct u26_bitmap *bm, u32 lbn, u32 count);
+/* Exactly n free blocks in a row starting at a multiple of align. */
+int  u26_bm_alloc_run(struct u26_bitmap *bm, u32 align, u32 n, u32 *lbn);
 /* Rebuild the descriptor's tag before it is written back. */
 void u26_bm_seal(struct u26_bitmap *bm, unsigned bs);
 
@@ -249,6 +252,8 @@ int  u26_dir_slot(const u8 *d, u32 n, u32 need, u32 *off);
  * where the partition is not writable. */
 struct u26_space {
 	struct u26_bitmap *bm[U26_MAX_PMAPS];
+	int (*grow)(void *ctx, u16 pref, u32 want);     /* a full partition grows (metadata) */
+	void *grow_ctx;
 };
 int  u26_space_alloc(struct u26_space *sp, u16 pref, u32 goal, u32 want, u32 *lbn, u32 *got);
 void u26_space_free(struct u26_space *sp, u16 pref, u32 lbn, u32 count);
@@ -331,7 +336,7 @@ struct u26_rw_bm {
 	struct u26_bitmap bm;
 	int loaded, embedded, phys;     /* phys: the partition map its blocks are in */
 	u8 *buf;                        /* the descriptor, whole (not embedded) */
-	u32 nbytes;
+	u32 nbytes, bufcap;
 	struct u26_ext ext[U26_RW_BM_EXTS];
 	u32 next;
 	u8 *fe;                         /* bitmap file entry (metadata) */
@@ -341,6 +346,9 @@ struct u26_rw_bm {
 struct u26_rw {
 	struct u26_rw_bm bm[U26_MAX_PMAPS];
 	struct u26_space sp;
+	struct u26_vol *vol;
+	const struct u26_io *io;
+	int meta;                       /* the metadata map, or -1 */
 	u8 *lvid;
 	u64 lvid_blk;
 	struct u26_lvid lv;
@@ -348,7 +356,13 @@ struct u26_rw {
 /* Load what writing needs (vol parsed, metadata extents loaded): refuses
  * (-U26_EROFS) write-once, sparable, read-only partitions and a separate
  * metadata mirror; -U26_EUCLEAN if the volume was left open. */
-int  u26_rw_setup(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_io *io);
+int  u26_rw_setup(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io);
+/* The metadata partition grows by at least want blocks (u26_space_alloc
+ * does it by itself when the metadata partition is full): a run of the
+ * physical partition, aligned to its units, added to the metadata file and
+ * its mirror entry, and as free bits to the metadata bitmap (moved out of
+ * its entry into blocks of its own when it no longer fits). */
+int  u26_meta_grow(struct u26_rw *rw, u32 want);
 void u26_rw_release(struct u26_rw *rw, const struct u26_io *io);
 /* Write back the changed bitmap blocks and the integrity descriptor, open
  * (close = 0: at the first change, so a crash leaves it marked) or closed. */
