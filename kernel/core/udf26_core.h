@@ -68,6 +68,8 @@ struct u26_pmap {
 	u32 meta_file, mirror_file; /* metadata: the files' entries (physical partition) */
 	struct u26_ext *meta;       /* metadata: the metadata file's extents (filled by the glue) */
 	u32 nmeta;
+	u32 *vat;                   /* virtual: VAT entries, virtual block -> physical partition block */
+	u32 nvat;
 };
 
 /* What the volume descriptor sequence tells (filled by u26_vds_add). */
@@ -136,6 +138,13 @@ int  u26_parse_ads(const u8 *b, u32 off, u32 len, int adtype, u16 pref, unsigned
 int  u26_aed(const u8 *b, unsigned bs, u32 loc, u32 *off, u32 *len);
 /* Metadata file entry: its extents (short ADs, recorded) into out[max]. */
 int  u26_meta_extents(const u8 *b, unsigned bs, u32 loc, struct u26_ext *out, u32 max, u32 *n);
+
+/* write-once volumes: the Virtual Allocation Table (UDF 2.2.11) */
+#define U26_FT_VAT20        248
+/* An entry at loc (physical partition) that holds a UDF 2.x VAT: 1, else 0. */
+int  u26_is_vat_fe(const u8 *b, unsigned bs, u32 loc);
+/* The VAT's contents v[0, size): where its entries start, how many. */
+int  u26_vat_entries(const u8 *v, u64 size, u32 *first, u32 *n);
 
 /* directories and names */
 /* The FID at d[o]: its length (0: none there). */

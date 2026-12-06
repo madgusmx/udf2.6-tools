@@ -7,6 +7,7 @@
  */
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
+#include <linux/cdrom.h>
 #include <linux/fs_context.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -40,6 +41,119 @@ static int load_meta_file(struct super_block *sb, struct u26_pmap *pm, u32 lbn)
 		       : -ENOMEM;
 	brelse(bh);
 	return err;
+}
+
+/* The last recorded block: the drive's last written address, or the device's end. */
+static u64 last_block(struct super_block *sb)
+{
+	struct cdrom_device_info *cdi = disk_to_cdi(sb->s_bdev->bd_disk);
+	long lw = 0;
+
+	if (cdi && !cdrom_get_last_written(cdi, &lw) && lw > 0)
+		return (u64)lw - 1;
+	return (bdev_nr_bytes(sb->s_bdev) >> sb->s_blocksize_bits) - 1;
+}
+
+/* Start of the last session of a multi-session disc (0: none). */
+static u64 last_session(struct super_block *sb)
+{
+	struct cdrom_device_info *cdi = disk_to_cdi(sb->s_bdev->bd_disk);
+	struct cdrom_multisession ms = { .addr_format = CDROM_LBA };
+
+	if (cdi && !cdrom_multisession(cdi, &ms) && ms.xa_flag)
+		return ms.addr.lba;
+	return 0;
+}
+
+struct ext_list {
+	struct u26_ext e[64];
+	int n;
+};
+
+static int ext_list_add(void *ctx, const struct u26_ext *e)
+{
+	struct ext_list *l = ctx;
+	if (l->n == ARRAY_SIZE(l->e))
+		return -EFBIG;
+	l->e[l->n++] = *e;
+	return 0;
+}
+
+/* Write-once volume: the Virtual Allocation Table, near the last recorded block. */
+static int load_vat(struct super_block *sb, struct u26_pmap *pm)
+{
+	struct u26_vol *vol = &UDF26_SB(sb)->vol;
+	const struct u26_pmap *ph = &vol->pmaps[pm->phys];
+	u64 last = last_block(sb);
+	unsigned bs = sb->s_blocksize;
+
+	for (u64 b = last; b + 32 > last && b >= ph->start; b--) {
+		struct buffer_head *bh = sb_bread(sb, b);
+		u32 lbn = (u32)(b - ph->start), first, n;
+		struct u26_fe fe;
+		struct ext_list *l;
+		u8 *v;
+		int err;
+
+		if (!bh)
+			continue;
+		if (!u26_is_vat_fe((u8 *)bh->b_data, bs, lbn) || u26_parse_fe((u8 *)bh->b_data, bs, lbn, &fe) ||
+		    fe.size > (64 << 20)) {
+			brelse(bh);
+			continue;
+		}
+		v = kvmalloc(fe.size + bs, GFP_KERNEL);
+		l = kzalloc(sizeof(*l), GFP_KERNEL);
+		err = v && l ? 0 : -ENOMEM;
+		if (!err && fe.adtype == U26_AD_IN_ICB) {
+			memcpy(v, bh->b_data + fe.ad_off, fe.size);
+		} else if (!err) {
+			struct u26_ext next;
+			u64 off = 0;
+			int r = u26_parse_ads((u8 *)bh->b_data, fe.ad_off, fe.ad_len, fe.adtype, pm->phys, bs,
+					      ext_list_add, l, &next);
+			err = r < 0 ? r : r == 1 ? -EOPNOTSUPP : 0;     /* a VAT in one entry */
+			for (int i = 0; !err && i < l->n && off < fe.size; i++)
+				for (u32 k = 0; !err && k < l->e[i].len && off < fe.size; k++, off += bs) {
+					sector_t blk;
+					struct buffer_head *d;
+					err = udf26_map(sb, l->e[i].pref, l->e[i].lbn + k, &blk);
+					if (err)
+						break;
+					d = sb_bread(sb, blk);
+					if (!d) {
+						err = -EIO;
+						break;
+					}
+					memcpy(v + off, d->b_data, bs);
+					brelse(d);
+				}
+			if (!err && off < fe.size)
+				err = -EIO;
+		}
+		brelse(bh);
+		kfree(l);
+		if (!err)
+			err = u26_vat_entries(v, fe.size, &first, &n);
+		if (!err) {
+			pm->vat = kvmalloc_array(n ? n : 1, sizeof(u32), GFP_KERNEL);
+			if (!pm->vat)
+				err = -ENOMEM;
+		}
+		if (!err) {
+			for (u32 i = 0; i < n; i++)
+				pm->vat[i] = U26_G32(v, first + 4 * i);
+			pm->nvat = n;
+		}
+		kvfree(v);
+		if (!err)
+			pr_info("udf26: virtual allocation table at block %llu, %u entries\n",
+				(unsigned long long)b, n);
+		return err;
+	}
+	pr_err("udf26: no virtual allocation table near the last recorded block (%llu)\n",
+	       (unsigned long long)last);
+	return -EIO;
 }
 
 static int read_vds(struct super_block *sb, u32 loc, u32 bytes, struct u26_vds *v)
@@ -85,9 +199,11 @@ static int find_anchor(struct super_block *sb, u32 *ml, u32 *mn, u32 *rl, u32 *r
 	for (int s = 0; s < ARRAY_SIZE(sizes); s++) {
 		if (sizes[s] < lbs || !sb_set_blocksize(sb, sizes[s]))
 			continue;
-		u64 n = bdev_nr_bytes(sb->s_bdev) >> sb->s_blocksize_bits;
-		u64 cand[3] = { U26_ANCHOR, n > 257 ? n - 1 - 256 : 0, n ? n - 1 : 0 };
-		for (int c = 0; c < 3; c++) {
+		u64 n = bdev_nr_bytes(sb->s_bdev) >> sb->s_blocksize_bits, ss = last_session(sb), lb = last_block(sb);
+		/* the last session's (multi-session discs), the first, near the recorded end, the device's end */
+		u64 cand[5] = { ss ? ss + U26_ANCHOR : 0, U26_ANCHOR, lb > 256 ? lb - 256 : 0,
+				n > 257 ? n - 1 - 256 : 0, n ? n - 1 : 0 };
+		for (int c = 0; c < ARRAY_SIZE(cand); c++) {
 			struct buffer_head *bh;
 			bool ok;
 			if (!cand[c] || cand[c] >= n)
@@ -143,8 +259,10 @@ static void udf26_free_inode(struct inode *in)
 
 static void free_sbi(struct udf26_sb_info *sbi)
 {
-	for (int i = 0; i < sbi->vol.npmaps; i++)
+	for (int i = 0; i < sbi->vol.npmaps; i++) {
 		kfree(sbi->vol.pmaps[i].meta);
+		kvfree(sbi->vol.pmaps[i].vat);
+	}
 	kfree(sbi);
 }
 
@@ -210,9 +328,9 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 	for (int i = 0; i < vol->npmaps; i++) {
 		struct u26_pmap *pm = &vol->pmaps[i];
 		if (pm->kind == U26_PM_VIRT) {
-			pr_err("udf26: write-once (VAT) volumes are not supported yet\n");
-			err = -EOPNOTSUPP;
-			goto fail;
+			if ((err = load_vat(sb, pm)))
+				goto fail;
+			continue;
 		}
 		if (pm->kind != U26_PM_META)
 			continue;
