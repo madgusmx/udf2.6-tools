@@ -47,6 +47,7 @@ vm.t03.man260|vm kernel driver rsync udf260 metadata-growth|vm|same, UDF 2.60|te
 vm.t03.usr260|vm kernel driver rsync udf260 metadata-growth slow big|vm|all of /usr (7 GB, 370000 entries) through udf26fs, checked by kernel|tests/run-in-vm.sh tests/vm/t03_udf26fs_rsync.sh usr260
 vm.t05.kmod|vm kmod kernel module read|vm|udf26 kernel module (K1, read-only): 2.01/2.50/2.60 images, every file and link vs udf26fs|tests/run-in-vm.sh tests/vm/t05_kernel_module.sh
 vm.t06.sparable|vm sparable cdrw|vm|udf26fs on sparable partitions (mkudffs CD-RW layout): write, read by in-tree udf, relocated packet followed and rewritten|tests/run-in-vm.sh tests/vm/t06_sparable.sh
+vm.t07.kwrite|vm kmod kernel module write udf201 udf250 udf260|vm|udf26 kernel module (K2) writing: trees, renames, truncation, symlinks, links; read back by the module, udf26fs and the in-tree udf; udfinfo closed|tests/run-in-vm.sh tests/vm/t07_kernel_write.sh
 win.roundtrip|windows interop space udf250|windows|populated Windows volume rewritten by our space code: chkdsk + hashes|tests/run-windows.sh roundtrip
 win.mk250|windows interop mkfs formatter udf250 kernel|windows|mkudf26 2.50 -> Windows chkdsk/writes -> udfinfo, kernel read|tests/run-windows.sh mk2.50
 win.mk260|windows interop mkfs formatter udf260 kernel|windows|mkudf26 2.60 -> Windows chkdsk/writes -> udfinfo, kernel read|tests/run-windows.sh mk2.60

@@ -1371,6 +1371,39 @@ static int node_add(void *ctx, const struct u26_ext *e)
 	return 0;
 }
 
+void u26_node_meta(struct u26_node *n, const u8 *b, const struct u26_fe *fe, u16 pref, u32 lbn)
+{
+	n->lbn = lbn;
+	n->pref = pref;
+	n->efe = U26_G16(b, TAG_IDENT) == U26_EFE;
+	n->tagver = U26_G16(b, 2);
+	n->ftype = fe->ftype;
+	n->icbflags = fe->icbflags;
+	n->uid = fe->uid;
+	n->gid = fe->gid;
+	n->perms = fe->perms;
+	n->links = fe->links;
+	n->unique = U26_G64(b, n->efe ? 200 : 160);
+	u26_time(fe->atime, &n->atime, &n->atime_ns);
+	u26_time(fe->mtime, &n->mtime, &n->mtime_ns);
+	u26_time(fe->ctime, &n->ctime, &n->ctime_ns);
+	n->ea_len = fe->ad_off - (n->efe ? EFE_SIZE : FE_SIZE);
+	n->f.size = fe->size;
+	n->f.goal = lbn;
+	n->inicb = fe->adtype == U26_AD_IN_ICB;
+	n->readonly = 0;
+}
+
+void u26_mode_to_perms(unsigned mode, u32 *perms, u16 *icbflags)
+{
+	/* rwx of other, group, owner to UDF's (X 1, W 2, R 4 per class); the
+	 * owner may also change attributes and delete (UDF 3.3.3.3) */
+	*perms = (mode & 07) | (mode & 070) << 2 | (mode & 0700) << 4 | 0x18u << 10;
+	*icbflags = (u16)((*icbflags & ~(U26_ICBF_SETUID | U26_ICBF_SETGID | U26_ICBF_STICKY)) |
+			  (mode & 04000 ? U26_ICBF_SETUID : 0) | (mode & 02000 ? U26_ICBF_SETGID : 0) |
+			  (mode & 01000 ? U26_ICBF_STICKY : 0));
+}
+
 int u26_node_load(const struct u26_vol *vol, const struct u26_io *io, u16 pref, u32 lbn, struct u26_node *n, u8 *b)
 {
 	struct u26_fe fe;
@@ -1382,40 +1415,178 @@ int u26_node_load(const struct u26_vol *vol, const struct u26_io *io, u16 pref, 
 		return err < 0 ? err : -U26_EIO;
 	if ((err = u26_parse_fe(b, vol->bs, lbn, &fe)) < 0)
 		return err;
-	n->lbn = lbn;
-	n->pref = pref;
-	n->efe = U26_G16(b, TAG_IDENT) == U26_EFE;
-	n->tagver = U26_G16(b, 2);
-	n->ftype = fe.ftype;
-	n->icbflags = fe.icbflags;
-	n->uid = fe.uid;
-	n->gid = fe.gid;
-	n->perms = fe.perms;
-	n->links = fe.links;
-	n->unique = U26_G64(b, n->efe ? 200 : 160);
-	u26_time(fe.atime, &n->atime, &n->atime_ns);
-	u26_time(fe.mtime, &n->mtime, &n->mtime_ns);
-	u26_time(fe.ctime, &n->ctime, &n->ctime_ns);
-	n->ea_len = fe.ad_off - (n->efe ? EFE_SIZE : FE_SIZE);
+	u26_node_meta(n, b, &fe, pref, lbn);
 	n->f.n = 0;
-	n->f.size = fe.size;
-	n->f.goal = lbn;
-	n->inicb = fe.adtype == U26_AD_IN_ICB;
-	n->readonly = 0;
 	if (n->inicb) {
 		u32 i;
 		for (i = 0; i < fe.size; i++)
 			n->idata[i] = b[fe.ad_off + i];
 		return 0;
 	}
-	err = u26_parse_ads(b, fe.ad_off, fe.ad_len, fe.adtype, pref, vol->bs, node_add, n, &next);
-	if (err == 1)
-		n->readonly = 1;            /* allocation extent descriptors: not rewritten yet */
-	else if (err == -U26_ENOSPC)
-		n->readonly = 1;
+	n->naed = 0;
+	{
+		u32 off = fe.ad_off, len = fe.ad_len, depth = 0;
+		while ((err = u26_parse_ads(b, off, len, fe.adtype, pref, vol->bs, node_add, n, &next)) == 1) {
+			/* the list goes on in an allocation extent descriptor */
+			if (++depth > 4096 || (err = u26_node_aed_push(io, n, next.lbn)) < 0 ||
+			    (err = node_block(vol, next.pref, next.lbn, &blk)) < 0 ||
+			    (err = io->read(io->ctx, blk, b)) < 0 ||
+			    (err = u26_aed(b, vol->bs, next.lbn, &off, &len)) < 0)
+				break;
+		}
+	}
+	if (err == -U26_ENOSPC)
+		n->readonly = 1;            /* more extents than the caller's room */
 	else if (err < 0)
 		return err;
 	return 0;
+}
+
+int u26_node_aed_push(const struct u26_io *io, struct u26_node *n, u32 lbn)
+{
+	if (n->naed == n->aedcap) {
+		u32 cap = n->aedcap ? n->aedcap * 2 : 4, i;
+		u32 *a = io->alloc(io->ctx, cap * sizeof(u32));
+		if (!a)
+			return -U26_ENOMEM;
+		for (i = 0; i < n->naed; i++)
+			a[i] = n->aed[i];
+		if (n->aed)
+			io->free(io->ctx, n->aed);
+		n->aed = a;
+		n->aedcap = cap;
+	}
+	n->aed[n->naed++] = lbn;
+	return 0;
+}
+
+/* one allocation descriptor for extent e, of `bytes` */
+static void put_ad(u8 *p, int lng, const struct u26_ext *e, u32 bytes)
+{
+	if (lng)
+		u26_put_long_ad(p, bytes, e->type, e->lbn, e->pref);
+	else
+		u26_put_short_ad(p, bytes, e->type, e->lbn);
+}
+
+static void put_next(u8 *p, int lng, u32 lbn, u16 pref, unsigned bs)
+{
+	if (lng)
+		u26_put_long_ad(p, bs, U26_EXT_NEXT, lbn, pref);
+	else
+		u26_put_short_ad(p, bs, U26_EXT_NEXT, lbn);
+}
+
+/* The node's extents as allocation descriptors: in the entry (out, room
+ * bytes) while they fit, else continued in allocation extent descriptors
+ * (blocks next to the entry, kept in n->aed and reused). */
+static int node_ads(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *n, u8 *out, u32 room,
+		    u32 *len, int *adtype)
+{
+	unsigned bs = vol->bs;
+	const struct u26_file *f = &n->f;
+	u32 i, k = 0, sz, cap0, capA, rem, m, j, got;
+	u64 pos = 0;
+	int lng = 0, err;
+	u8 *ab;
+
+	for (i = 0; i < f->n; i++)
+		if (f->ext[i].type != U26_EXT_UNALLOCATED && f->ext[i].pref != n->pref)
+			lng = 1;
+	sz = lng ? 16 : 8;
+	*adtype = lng ? U26_AD_LONG : U26_AD_SHORT;
+	for (i = 0; i < f->n && pos < f->size; i++, k++)
+		pos += (u64)f->ext[i].len * bs;
+	cap0 = room / sz;
+	capA = (bs - AED_SIZE) / sz;
+	m = 0;
+	if (k > cap0) {
+		if (cap0 < 2 || capA < 2)
+			return -U26_ENOSPC;
+		rem = k - (cap0 - 1);
+		while (rem > capA) {
+			rem -= capA - 1;
+			m++;
+		}
+		m++;
+	}
+	/* the descriptor blocks: as many as needed, the rest given back */
+	while (n->naed < m) {
+		u32 lbn;
+		if (!n->sp)
+			return -U26_ENOSPC;
+		if ((err = u26_space_alloc(n->sp, n->pref, n->lbn, 1, &lbn, &got)) < 0)
+			return err;
+		if ((err = u26_node_aed_push(io, n, lbn)) < 0) {
+			u26_space_free(n->sp, n->pref, lbn, 1);
+			return err;
+		}
+	}
+	while (n->naed > m) {
+		n->naed--;
+		if (n->sp)
+			u26_space_free(n->sp, n->pref, n->aed[n->naed], 1);
+	}
+	/* emit */
+	pos = 0;
+	i = 0;
+	{
+		u32 c = m ? cap0 - 1 : k, t;
+		for (t = 0; t < c; t++, i++) {
+			u64 bytes = (u64)f->ext[i].len * bs;
+			if (pos + bytes > f->size)
+				bytes = f->size - pos;
+			put_ad(out + t * sz, lng, &f->ext[i], (u32)bytes);
+			pos += (u64)f->ext[i].len * bs;
+		}
+		if (m)
+			put_next(out + c * sz, lng, n->aed[0], n->pref, bs);
+		*len = (c + (m ? 1 : 0)) * sz;
+	}
+	if (!m)
+		return 0;
+	if (!(ab = io->alloc(io->ctx, bs)))
+		return -U26_ENOMEM;
+	err = 0;
+	for (j = 0; j < m && !err; j++) {
+		u32 c = j == m - 1 ? k - i : capA - 1, t, adlen;
+		u64 blk;
+		for (t = 0; t < bs; t++)
+			ab[t] = 0;
+		for (t = 0; t < c; t++, i++) {
+			u64 bytes = (u64)f->ext[i].len * bs;
+			if (pos + bytes > f->size)
+				bytes = f->size - pos;
+			put_ad(ab + AED_SIZE + t * sz, lng, &f->ext[i], (u32)bytes);
+			pos += (u64)f->ext[i].len * bs;
+		}
+		adlen = c * sz;
+		if (j < m - 1) {
+			put_next(ab + AED_SIZE + adlen, lng, n->aed[j + 1], n->pref, bs);
+			adlen += sz;
+		}
+		p32(ab, 16, 0);             /* previous allocation extent location: 0 (UDF 2.3.11) */
+		p32(ab, AED_AD_LEN, adlen);
+		u26_tag_set(ab, U26_AED, n->tagver, n->aed[j], AED_SIZE + adlen);
+		if ((err = node_block(vol, n->pref, n->aed[j], &blk)) == 0)
+			err = io->write(io->ctx, blk, ab);
+	}
+	io->free(io->ctx, ab);
+	return err;
+}
+
+void u26_node_free_space(struct u26_node *n, unsigned bs)
+{
+	u32 j;
+
+	if (!n->sp)
+		return;
+	if (!n->inicb)
+		u26_file_truncate(&n->f, n->sp, bs, 0);
+	for (j = 0; j < n->naed; j++)
+		u26_space_free(n->sp, n->pref, n->aed[j], 1);
+	n->naed = 0;
+	u26_space_free(n->sp, n->pref, n->lbn, 1);
 }
 
 int u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *n, u8 *b, int fresh)
@@ -1452,7 +1623,7 @@ int u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u2
 			b[hdr + n->ea_len + i] = n->idata[i];
 		len = (u32)n->f.size;
 		adtype = U26_AD_IN_ICB;
-	} else if ((err = u26_file_ads(&n->f, n->pref, bs, b + hdr + n->ea_len, room, &len, &adtype)) < 0) {
+	} else if ((err = node_ads(vol, io, n, b + hdr + n->ea_len, room, &len, &adtype)) < 0) {
 		return err;
 	}
 	p16(b, ICB_FLAGS, (u16)(n->icbflags | adtype));
@@ -2023,4 +2194,83 @@ u64 u26_rw_unique(struct u26_rw *rw)
 	if ((u32)rw->lv.unique < 16)
 		rw->lv.unique = (rw->lv.unique & ~(u64)0xFFFFFFFFu) + 16;   /* low 32 bits wrap: skip 0-15 */
 	return u;
+}
+
+int u26_symlink_encode(const char *path, int len, u8 *out, u32 cap)
+{
+	u32 o = 0;
+	int i = 0, s, r;
+
+	if (len > 0 && path[0] == '/') {
+		if (o + 4 > cap)
+			return -U26_ENAMETOOLONG;
+		out[o] = 2;                 /* the root */
+		out[o + 1] = 0;
+		out[o + 2] = out[o + 3] = 0;
+		o += 4;
+	}
+	while (i < len) {
+		while (i < len && path[i] == '/')
+			i++;
+		if (i >= len)
+			break;
+		s = i;
+		while (i < len && path[i] != '/')
+			i++;
+		if (o + 4 > cap)
+			return -U26_ENAMETOOLONG;
+		out[o + 1] = 0;
+		out[o + 2] = out[o + 3] = 0;
+		if (i - s == 2 && path[s] == '.' && path[s + 1] == '.') {
+			out[o] = 3;
+		} else if (i - s == 1 && path[s] == '.') {
+			out[o] = 4;
+		} else {
+			out[o] = 5;
+			r = u26_utf8_to_cs0(path + s, i - s, out + o + 4, (int)(cap - o - 4) < 255 ? (int)(cap - o - 4) : 255);
+			if (r < 0)
+				return r;
+			out[o + 1] = (u8)r;
+		}
+		o += 4 + out[o + 1];
+	}
+	return (int)o;
+}
+
+int u26_dir_set_parent(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *dir, u8 *d, u32 cap,
+		       u32 lbn, u16 pref, u32 unique, u8 *b)
+{
+	u32 o = 0, l;
+	struct u26_fid f;
+
+	while ((l = u26_fid(d, o, (u32)dir->f.size, &f)) != 0) {
+		if ((f.chars & U26_FIDC_PARENT) && !(f.chars & U26_FIDC_DELETED)) {
+			p32(d + o, FID_ICB + 4, lbn);
+			p16(d + o, FID_ICB + 8, pref);
+			p32(d + o, FID_ICB + 12, unique);
+			if (dir->inicb) {
+				u32 i;
+				u26_tag_set(d + o, U26_FID, U26_G16(d + o, 2), dir->lbn, l);
+				for (i = 0; i < dir->f.size; i++)
+					dir->idata[i] = d[i];
+				return u26_node_store(vol, io, dir, b, 0);
+			}
+			return dir_flush(vol, io, dir, d, cap, o / vol->bs, (o + l - 1) / vol->bs);
+		}
+		o += l;
+	}
+	return -U26_EIO;
+}
+
+int u26_dir_empty(const u8 *d, u32 n)
+{
+	u32 o = 0, l;
+	struct u26_fid f;
+
+	while ((l = u26_fid(d, o, n, &f)) != 0) {
+		if (!(f.chars & (U26_FIDC_DELETED | U26_FIDC_PARENT)))
+			return 0;
+		o += l;
+	}
+	return 1;
 }

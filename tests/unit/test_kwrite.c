@@ -127,22 +127,33 @@ static int kumount(kmnt_t *m, int closing)
 
 typedef struct {
     struct u26_node n;
-    struct u26_ext ext[200];
+    struct u26_ext ext[1000];
     u8 idata[4096];
+    int live;
 } knode_t;
+
+static void knode_done(knode_t *k)
+{
+    if (k->live)
+        free(k->n.aed);
+    k->live = 0;
+}
 
 static void knode_init(knode_t *k)
 {
+    knode_done(k);
     memset(k, 0, sizeof(*k));
     k->n.f.ext = k->ext;
-    k->n.f.cap = 200;
+    k->n.f.cap = 1000;
     k->n.idata = k->idata;
+    k->live = 1;
 }
 
 static int kload(kmnt_t *m, u16 pref, u32 lbn, knode_t *k)
 {
     u8 b[4096];
     knode_init(k);
+    k->n.sp = &m->rw.sp;
     int err = u26_node_load(&m->vol, &m->io, pref, lbn, &k->n, b);
     if (!err)
         k->n.f.dpref = k->n.ftype == U26_FT_DIR ? pref : (u16)m->phys;
@@ -169,6 +180,7 @@ static int kcreate(kmnt_t *m, knode_t *dir, const char *name, u8 ftype, knode_t 
         return err;
     knode_init(out);
     struct u26_node *n = &out->n;
+    n->sp = &m->rw.sp;
     n->lbn = lbn;
     n->pref = fe_pref;
     n->efe = dir->n.efe;
@@ -281,11 +293,11 @@ static int kunlink(kmnt_t *m, knode_t *dir, const char *name)
     free(kd.d);
     if (err)
         return err;
-    knode_t k;
+    static knode_t k;
     if ((err = kload(m, f.pref, f.lbn, &k)))
         return err;
-    u26_file_truncate(&k.n.f, &m->rw.sp, m->vol.bs, 0);
-    u26_space_free(&m->rw.sp, f.pref, f.lbn, 1);
+    u26_node_free_space(&k.n, m->vol.bs);
+    knode_done(&k);
     m->rw.lv.nfiles--;
     return 0;
 }
@@ -358,7 +370,7 @@ static void volume_case(uint16_t rev)
     CHECK(err == 0, "%04x: core mount %d", rev, err);
     if (err)
         return;
-    knode_t root, sub, f;
+    static knode_t root, sub, f, fa, fbk;
     CHECK(kload(&m, m.root_pref, m.root_lbn, &root) == 0 && root.n.ftype == U26_FT_DIR, "root");
 
     /* files of several sizes in the root, one with a hole */
@@ -379,6 +391,36 @@ static void volume_case(uint16_t rev)
     CHECK(kwrite(&m, &f, 0, holed, 5000) == 0 && kwrite(&m, &f, 150000, holed + 150000, 50000) == 0, "write holed");
     CHECK(u26_file_recorded(&f.n.f) < 200000 / 2048, "holed: %llu blocks recorded",
           (unsigned long long)u26_file_recorded(&f.n.f));
+
+    /* two files written alternately a block at a time: 400 extents each, more
+     * than fit in an entry, so the list goes on in allocation extent descriptors */
+    static u8 fra[400 * 2048], frb[400 * 2048];
+    pattern(fra, sizeof(fra), 31);
+    pattern(frb, sizeof(frb), 32);
+    CHECK(kcreate(&m, &root, "frag-a.bin", U26_FT_FILE, &fa) == 0 && kcreate(&m, &root, "frag-b.bin", U26_FT_FILE, &fbk) == 0,
+          "%04x: create frag files", rev);
+    for (int i = 0; i < 400 && !err; i++) {
+        if ((err = kwrite(&m, &fa, (u64)i * 2048, fra + (size_t)i * 2048, 2048)) ||
+            (err = kwrite(&m, &fbk, (u64)i * 2048, frb + (size_t)i * 2048, 2048)))
+            CHECK(0, "%04x: fragmented write %d: %d", rev, i, err);
+    }
+    CHECK(fa.n.f.n >= 300 && fa.n.naed >= (rev >= 0x0250 ? 2u : 1u), "%04x: frag-a: %u extents, %u descriptor blocks", rev, fa.n.f.n, fa.n.naed);
+    {
+        /* read back through the core: the chain is followed */
+        static knode_t back;
+        CHECK(kload(&m, fa.n.pref, fa.n.lbn, &back) == 0 && !back.n.readonly && back.n.f.n == fa.n.f.n &&
+              back.n.naed == fa.n.naed, "%04x: frag-a reloaded: %u extents, %u AEDs", rev, back.n.f.n, back.n.naed);
+        knode_done(&back);
+    }
+    /* frag-b shrinks to 50 blocks: its descriptor blocks go back */
+    {
+        u8 tb[4096];
+        u32 pf = m.rw.bm[m.phys].bm.nfree;
+        u26_file_truncate(&fbk.n.f, &m.rw.sp, 2048, 50 * 2048);
+        CHECK(u26_node_store(&m.vol, &m.io, &fbk.n, tb, 0) == 0 && fbk.n.naed == 0, "%04x: frag-b truncated: %u AEDs left",
+              rev, fbk.n.naed);
+        CHECK(m.rw.bm[m.phys].bm.nfree > pf, "%04x: truncation freed nothing", rev);
+    }
 
     /* a directory with 120 entries: its contents leave the entry for blocks */
     CHECK((err = kcreate(&m, &root, "Año ñandú", U26_FT_DIR, &sub)) == 0, "%04x mkdir: %d", rev, err);
@@ -448,6 +490,8 @@ static void volume_case(uint16_t rev)
             CHECK((err = fs_check_file(fs, 1, name, data, sizes[i])) == 0, "%04x: %s reads back %d", rev, name, err);
     }
     CHECK((err = fs_check_file(fs, 1, "holed.bin", holed, sizeof(holed))) == 0, "%04x: holed reads back %d", rev, err);
+    CHECK((err = fs_check_file(fs, 1, "frag-a.bin", fra, sizeof(fra))) == 0, "%04x: frag-a reads back %d", rev, err);
+    CHECK((err = fs_check_file(fs, 1, "frag-b.bin", frb, 50 * 2048)) == 0, "%04x: frag-b reads back %d", rev, err);
     struct stat sd;
     CHECK((err = udf_fs_lookup(fs, 1, "Año ñandú", &sd)) == 0 && S_ISDIR(sd.st_mode) && (sd.st_mode & 07777) == 0755 && sd.st_nlink == 2,
           "%04x: subdirectory %d: mode %o, %u links", rev, err, (unsigned)sd.st_mode, (unsigned)sd.st_nlink);
@@ -476,6 +520,7 @@ static void volume_case(uint16_t rev)
         }
     }
     CHECK(udf_fs_unmount(fs) == 0, "userspace unmount");
+    knode_done(&root); knode_done(&sub); knode_done(&f); knode_done(&fa); knode_done(&fbk);
     printf("  %04x: written and read back\n", rev);
 }
 
