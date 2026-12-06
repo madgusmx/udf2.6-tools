@@ -99,6 +99,7 @@ driver spreads the wear and steps around what fails.
 | Verify after write (SYNCHRONIZE CACHE + READ with FUA), `-o noverify` | done |
 | Failed write or verify: unit discarded, file contents moved (from RAM, or one read per block; zeros and a log line for what cannot be read), commit retried | done for file contents in the physical partition |
 | Moving file entries and allocation extent descriptors (UDF 2.01), the metadata partition (2.50+), the space bitmap | not yet: the unit is kept and the write retried |
+| Sparable partitions (CD-RW/DVD-RW as Windows and mkudffs format them): relocated packets followed for reading and writing; a failed write moves the 32-block packet to a free spare packet (a failing spare is marked defective and the packet moved again), every copy of the sparing table rewritten at the commit; damaged zones only when the spare packets run out | done (UDF 2.01 tested: `tests/vm/t06_sparable.sh`) |
 | Write-once media (VAT) | not yet |
 | Lower drive retries (mode page 01h), short timeouts | not yet |
 | `fsck.udf26` (`--scan`, `--list`) | not yet |

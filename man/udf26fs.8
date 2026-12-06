@@ -164,6 +164,12 @@ file and byte range are logged. The area is recorded in the volume's
 Non-Allocatable Space stream, a standard UDF structure that other systems
 respect as well, and the drive is never sent there again. Free space shrinks
 by the area set aside.
+.PP
+On a sparable partition (how Windows and mkudffs format CD-RW and DVD-RW),
+the medium's own mechanism is used first: the failed 32-block packet is
+copied to a free spare packet and recorded in the sparing table, which every
+UDF reader follows; packets relocated before are read and written where the
+table says. Areas are set aside as above only once the spare packets run out.
 .SH SEE ALSO
 .BR mkudf26 (8),
 .BR fusermount3 (1),

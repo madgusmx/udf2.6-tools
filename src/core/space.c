@@ -709,7 +709,7 @@ int udf_vol_write_lvid(udf_vol_t *vol, bool close)
 
     uint32_t np = get32(d, LVID_NUM_PARTS);
     for (uint32_t i = 0; i < np && i < (uint32_t)vol->npmaps; i++) {
-        if (vol->pmaps[i].kind == PM_PHYSICAL && vol->phys_bm.bits)
+        if ((vol->pmaps[i].kind == PM_PHYSICAL || vol->pmaps[i].kind == PM_SPARABLE) && vol->phys_bm.bits)
             put32(d, LVID_TABLES + 4 * i, vol->phys_bm.nfree);
         else if (vol->pmaps[i].kind == PM_METADATA && vol->meta_bm.bits) {
             put32(d, LVID_TABLES + 4 * i, vol->meta_bm.nfree);
@@ -879,6 +879,7 @@ void udf_vol_snapshot_cb(udf_bcache_t *bc, void *arg)
         freeze_appended(vol);
     } else if (vol->rw) {
         udf_vol_write_zones(vol);
+        udf_vol_write_sparing(vol);
         write_meta_fes(vol);
         write_bitmap(vol, &vol->phys_bm);
         write_bitmap(vol, &vol->meta_bm);

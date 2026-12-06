@@ -417,6 +417,119 @@ const char *udf_vol_unit_fixed(udf_vol_t *vol, uint64_t s, uint64_t n)
     return NULL;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Sparable partitions: a failed packet moves to a spare packet (UDF 2.2.12) */
+/* ------------------------------------------------------------------------- */
+
+static int cmp_entry(const void *a, const void *b)
+{
+    uint32_t x = get32(a, 0), y = get32(b, 0);
+    return x < y ? -1 : x > y;
+}
+
+/*
+ * The packet holding medium block lba is moved to a free spare packet: its
+ * contents (from the cache, else read once) are written there, the sparing
+ * table records it (entries kept sorted by original location, as UDF
+ * requires) and is rewritten at the next commit. A failing spare packet is
+ * marked defective and its packet moved again. Returns 0, -ENOSPC when no
+ * spare packet is left, or -EINVAL when lba is in neither the partition nor
+ * a spare packet in use.
+ */
+static int spare_packet(udf_vol_t *vol, udf_pmap_t *pm, uint64_t lba, uint32_t *pkt_out, uint64_t *was,
+                        uint64_t *to)
+{
+    const udf_part_t *p = &vol->parts[pm->part];
+    uint32_t P = pm->packet, bs = vol->bs, pkt = 0;
+    uint64_t from = UINT64_MAX;
+    long defective = -1;
+
+    for (uint32_t i = 0; i < pm->nspare; i++) {
+        uint32_t orig = get32(pm->stable, ST_MAP + 8 * i), m = get32(pm->stable, ST_MAP + 8 * i + 4);
+        if (orig < ST_AVAILABLE && lba >= m && lba < (uint64_t)m + P) {
+            pkt = orig;
+            from = m;
+            defective = i;
+        }
+    }
+    if (from == UINT64_MAX) {
+        if (lba < p->start || lba >= (uint64_t)p->start + p->length)
+            return -EINVAL;
+        pkt = (uint32_t)((lba - p->start) / P * P);
+        from = (uint64_t)p->start + pkt;
+    }
+    *was = from;
+    long slot = -1;
+    for (uint32_t i = 0; i < pm->nspare && slot < 0; i++)
+        if (get32(pm->stable, ST_MAP + 8 * i) == ST_FREE)
+            slot = i;
+    if (slot < 0)
+        return -ENOSPC;
+
+    uint8_t *data = malloc((size_t)P * bs);
+    size_t tbytes = (size_t)pm->stable_blocks * bs;
+    uint8_t *t = malloc(tbytes);
+    if (!data || !t) {
+        free(data);
+        free(t);
+        return -ENOMEM;
+    }
+    uint32_t lost = 0;
+    for (uint32_t k = 0; k < P; k++)
+        if (udf_bc_rescue_read(vol->bc, from + k, data + (size_t)k * bs) < 0) {
+            memset(data + (size_t)k * bs, 0, bs);
+            lost++;
+        }
+    memcpy(t, pm->stable, tbytes);
+    uint32_t dest = get32(t, ST_MAP + 8 * slot + 4);
+    put32(t, ST_MAP + 8 * slot, pkt);
+    if (defective >= 0)
+        put32(t, ST_MAP + 8 * defective, ST_AVAILABLE);         /* 0xFFFFFFF0: defective spare */
+    qsort(t + ST_MAP, pm->nspare, 8, cmp_entry);
+    /* readers may be mapping through the old table: keep it until unmount */
+    if (pm->nstable_old < (int)(sizeof(pm->stable_old) / sizeof(pm->stable_old[0])))
+        pm->stable_old[pm->nstable_old++] = pm->stable;
+    pm->stable = t;                                             /* (else the old one leaks; 8 moves is plenty) */
+    pm->stable_dirty = true;
+    vol->changed = true;
+
+    udf_bc_discard(vol->bc, from, P);
+    int err = udf_bc_write(vol->bc, dest, P, data, UDF_BC_DATA);
+    free(data);
+    if (lost)
+        fprintf(stderr, "udf: %u block(s) of packet %u unreadable: zeros in the spare packet\n", lost, pkt);
+    *pkt_out = pkt;
+    *to = dest;
+    return err;
+}
+
+/* Rewrite every copy of the sparing tables that changed (at a commit). */
+int udf_vol_write_sparing(udf_vol_t *vol)
+{
+    int ret = 0;
+    for (int i = 0; i < vol->npmaps; i++) {
+        udf_pmap_t *pm = &vol->pmaps[i];
+        if (pm->kind != PM_SPARABLE || !pm->stable_dirty)
+            continue;
+        uint8_t *t = pm->stable;
+        put32(t, ST_SEQ, get32(t, ST_SEQ) + 1);
+        uint16_t ver = get16(t, TAG_VERSION), crclen = get16(t, TAG_CRC_LEN);
+        int bad = 0;
+        for (int c = 0; c < pm->ntables; c++) {
+            udf_tag_make(t, 0, ver, pm->table_loc[c], crclen);
+            if (udf_bc_write(vol->bc, pm->table_loc[c], pm->stable_blocks, t, UDF_BC_META) < 0)
+                bad++;
+        }
+        if (bad == pm->ntables) {
+            ret = -EIO;
+            fprintf(stderr, "udf: cannot record the sparing table (retrying at the next commit)\n");
+        } else {
+            pm->stable_dirty = false;
+        }
+    }
+    return ret;
+}
+
 void udf_vol_handle_failures(udf_vol_t *vol)
 {
     pthread_mutex_lock(&vol->fail_mu);
@@ -428,6 +541,37 @@ void udf_vol_handle_failures(udf_vol_t *vol)
     if (!n)
         return;
     uint64_t unit = udf_dev_skip_unit(&vol->dev);
+    udf_pmap_t *spm = &vol->pmaps[vol->phys_pref];
+    if (vol->rw && spm->kind == PM_SPARABLE && spm->stable && spm->packet) {
+        /* the medium's own mechanism first: spare packets */
+        size_t keep = 0;
+        for (size_t i = 0; i < n; i++) {
+            bool all = true;
+            for (uint64_t b = f[i].lba; b < f[i].lba + f[i].count;) {
+                uint32_t pkt;
+                uint64_t was = b, to;
+                int err = spare_packet(vol, spm, b, &pkt, &was, &to);
+                if (err == -EINVAL) {           /* volume structures: kept, retried */
+                    fprintf(stderr, "udf: block %llu failed to write (outside the partition): retrying\n",
+                            (unsigned long long)b);
+                    b++;
+                    continue;
+                }
+                if (err) {
+                    all = false;
+                    if (err == -ENOSPC)
+                        fprintf(stderr, "udf: no spare packet left; falling back to damaged zones\n");
+                    break;
+                }
+                fprintf(stderr, "udf: block %llu failed to write: packet %u moved to spare packet at %llu\n",
+                        (unsigned long long)b, pkt, (unsigned long long)to);
+                b = was + spm->packet;          /* past the packet just moved */
+            }
+            if (!all)
+                f[keep++] = f[i];
+        }
+        n = keep;
+    }
     for (size_t i = 0; i < n; i++) {
         for (uint64_t u = udf_dev_unit_start(&vol->dev, f[i].lba); u < f[i].lba + f[i].count; u += unit) {
             if (udf_dev_in_zone(&vol->dev, u, (uint32_t)unit))
