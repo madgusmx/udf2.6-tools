@@ -47,6 +47,9 @@ static void usage(FILE *f)
         "      --improve[=N]      N steps (default 1) above the slowest speed offered\n"
         "  -w, --write-once       write-once layout (BD-R, DVD-R, DVD+R): a virtual partition\n"
         "                         and a VAT; every change is appended, nothing is rewritten\n"
+        "  -S, --sparable         sparable partition (CD-RW, DVD-RW; what Windows uses there):\n"
+        "                         spare packets that replace packets that fail to write\n"
+        "      --spare-blocks N   size of the spare area (default 1024 blocks, 32 packets)\n"
         "  -u, --uid UID          owner of the root directory (default: unspecified)\n"
         "  -g, --gid GID          group of the root directory (default: unspecified)\n"
         "  -n, --dry-run          show the layout, write nothing\n"
@@ -118,6 +121,7 @@ int main(int argc, char **argv)
         { "gid", required_argument, 0, 'g' }, { "dry-run", no_argument, 0, 'n' },
         { "write-once", no_argument, 0, 'w' }, { "speed", required_argument, 0, 's' },
         { "improve", optional_argument, 0, 'I' },
+        { "sparable", no_argument, 0, 'S' }, { "spare-blocks", required_argument, 0, 'P' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
@@ -125,7 +129,7 @@ int main(int argc, char **argv)
     bool force = false, quiet = false;
     uint64_t v;
     int c;
-    while ((c = getopt_long(argc, argv, "r:b:l:dm:u:g:nws:fqVh", lo, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "r:b:l:dm:u:g:nws:SfqVh", lo, NULL)) != -1) {
         switch (c) {
         case 'r':
             if (parse_rev(optarg, &o.udf_rev) < 0) {
@@ -159,6 +163,15 @@ int main(int argc, char **argv)
             break;
         case 'n': o.dry_run = true; break;
         case 'w': o.write_once = true; break;
+        case 'S': o.sparable = true; break;
+        case 'P':
+            if (parse_u64(optarg, &v) < 0 || v < 32 || v > (1u << 21)) {
+                fprintf(stderr, "mkudf26: bad spare area size '%s'\n", optarg);
+                return 2;
+            }
+            o.spare_blocks = (uint32_t)v;
+            o.sparable = true;
+            break;
         case 's':
             if (parse_u64(optarg, &v) < 0 || v > 64) {
                 fprintf(stderr, "mkudf26: bad speed '%s'\n", optarg);
@@ -226,6 +239,9 @@ int main(int argc, char **argv)
         if (L.open_end)
             printf("  medium written in order (quick-formatted DVD-RW): it fills as it is used;\n"
                    "  other systems read it once it is written to the end\n");
+        if (L.sparable)
+            printf("  sparable            %u spare packets of 32 blocks at %u; sparing tables at %u and %u\n",
+                   L.spare_blocks / 32, L.spare_start, L.stable_loc[0], L.stable_loc[1]);
         printf("  partition           blocks %u..%u (%u), space bitmap %u blocks\n", L.part_start,
                L.part_start + L.part_len - 1, L.part_len, L.sbd_blocks);
         if (meta)

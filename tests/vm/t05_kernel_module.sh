@@ -39,9 +39,10 @@ hashes() {
     (cd "$1" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
 }
 
-for v in 2.01 2.50 2.60 2.50-512 2.60-4096 2.50-w 2.60-w; do
+for v in 2.01 2.50 2.60 2.50-512 2.60-4096 2.50-w 2.60-w 2.01-S 2.60-S; do
     rev=${v%%-*}; bsz=${v#*-}; [ "$bsz" = "$v" ] && bsz=2048
     wo=; [ "$bsz" = w ] && { wo=-w; bsz=2048; }
+    [ "$bsz" = S ] && { wo=--sparable; bsz=2048; }
     img=$WORK/k1-$v.img
     rm -f "$img"
     truncate -s 256M "$img"

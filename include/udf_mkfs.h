@@ -11,13 +11,16 @@
  *   32 KiB                Volume Recognition Sequence: BEA01, NSR03, TEA01
  *   mvds                  Main Volume Descriptor Sequence (16 blocks)
  *   lvid                  Logical Volume Integrity Descriptor sequence (16 blocks)
+ *   [stable_loc[0]         sparable: sparing table, first copy]
  *   256                   Anchor Volume Descriptor Pointer
+ *   [spare_start           sparable: spare packets (32 blocks each)]
  *   part_start            Partition (aligned to 32 blocks):
  *                           Space Bitmap Descriptor
  *                           2.01: File Set Descriptor, root directory
  *                           2.50+: metadata file, metadata bitmap file,
  *                                  metadata extent (FSD, root), mirror file,
  *                                  [duplicate mirror extent at the end]
+ *   [stable_loc[1]         sparable: sparing table, second copy]
  *   rvds                  Reserve Volume Descriptor Sequence (16 blocks)
  *   N-1                   Anchor Volume Descriptor Pointer
  *
@@ -44,6 +47,8 @@ typedef struct udf_mkfs_opts {
     uint32_t    uid, gid;       /* owner of the root directory; UINT32_MAX = unspecified */
     bool        dry_run;        /* compute the layout, write nothing */
     bool        write_once;     /* write-once medium (BD-R, DVD±R): virtual partition + VAT */
+    bool        sparable;       /* sparable partition (CD-RW, DVD-RW in packets): spare packets */
+    uint32_t    spare_blocks;   /* sparable: spare area size; 0 = 1024 blocks (32 packets) */
 } udf_mkfs_opts_t;
 
 typedef struct udf_mkfs_layout {
@@ -71,6 +76,12 @@ typedef struct udf_mkfs_layout {
     bool     write_once;
     uint32_t vat_lbn;
     uint64_t written;           /* blocks written from the start of the medium */
+    /* sparable: spare packets between the first anchor and the partition, two
+     * copies of the sparing table (after the integrity sequence, before the
+     * reserve VDS) */
+    bool     sparable;
+    uint32_t spare_start, spare_blocks;
+    uint32_t stable_loc[2], stable_bytes, stable_blocks;
 } udf_mkfs_layout_t;
 
 /* Format `path`. Returns 0 or -errno; messages go to stderr. *lay is filled

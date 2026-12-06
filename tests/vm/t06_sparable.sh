@@ -25,12 +25,19 @@ mkdir -p "$WORK" && cd "$WORK" || exit 1
 fusermount3 -uq f 2>/dev/null; umount -q u 2>/dev/null
 mkdir -p f u
 
-for rev in 0x0201; do     # mkudffs makes sparable volumes up to 2.01 only
-    v=sparable-$rev
+# mkudffs makes sparable volumes up to 2.01 only; mkudf26 --sparable also 2.50 and 2.60
+# (spare packets under the metadata partition)
+mkfs() {   # variant image
+    case $1 in
+        mkudffs-2.01) mkudffs --media-type=cdrw --udfrev=0x0201 --label=t06 "$2" 300000 ;;
+        mkudf26-*)    "$BIN/mkudf26" -q --sparable -r "${1#mkudf26-}" -l t06 "$2" 300000 ;;
+    esac >mkfs.log 2>&1
+}
+for v in mkudffs-2.01 mkudf26-2.01 mkudf26-2.50 mkudf26-2.60; do
     img=$WORK/$v.img
     rm -f "$img"
-    if ! mkudffs --media-type=cdrw --udfrev=$rev --label=t06 "$img" 300000 >mkfs.log 2>&1; then
-        bad "$v: mkudffs"; continue
+    if ! mkfs $v "$img"; then
+        bad "$v: format: $(tail -2 mkfs.log)"; continue
     fi
     # 1. udf26fs writes, the in-tree udf reads
     if ! "$BIN/udf26fs" "$img" f 2>fuse.err; then bad "$v: udf26fs mount: $(tail -2 fuse.err)"; continue; fi
@@ -84,8 +91,8 @@ PY
 
     # 4. a write that fails: the packet moves to a spare packet (the medium's own mechanism)
     rm -f "$img"
-    mkudffs --media-type=cdrw --udfrev=$rev --label=t06 "$img" 300000 >mkfs.log 2>&1 || { bad "$v: mkudffs (4)"; continue; }
-    pstart=$(awk -F'[=, ]+' '/type=PSPACE/ {print $2}' mkfs.log)
+    mkfs $v "$img" || { bad "$v: format (4)"; continue; }
+    pstart=$("$BIN/udf-inspect" "$img" 2>/dev/null | sed -n 's/^x-partition0=.* start:\([0-9]*\) .*/\1/p')
     badblk=$((pstart + 2048 + 5))
     rm -f fuse.log; UDF_FAULTS="w:$badblk+1/0x100000" "$BIN/udf26fs" -o log=$WORK/fuse.log "$img" f 2>fuse.err || { bad "$v: udf26fs mount (4)"; continue; }
     pattern BIG 10240 > f/big.bin
@@ -105,6 +112,27 @@ PY
     "$BIN/udf26fs" -o ro "$img" f 2>fuse.err && sha_f=$(sha256sum < f/big.bin); fuse_down
     [ "$sha_f" = "$sha_big" ] && grep -q "1 packet(s) of 32 blocks relocated" fuse.err &&
         ok "$v: udf26fs remounts and reads it the same" || bad "$v: udf26fs after the move: $(grep udf: fuse.err | head -2)"
+
+    # 5. 2.50+: a write that fails inside the metadata partition (file entries,
+    # directories): damaged zones cannot move these yet, spare packets can
+    case $v in *-2.5*|*-2.6*) ;; *) continue ;; esac
+    mkfs $v "$img" || { bad "$v: format (5)"; continue; }
+    mstart=32         # the metadata extent mkudf26 makes (FSD and root at its start)
+    badblk=$((pstart + mstart + 3))
+    rm -f fuse.log; UDF_FAULTS="w:$badblk+1/0x100000" "$BIN/udf26fs" -o log=$WORK/fuse.log "$img" f 2>fuse.err ||
+        { bad "$v: udf26fs mount (5)"; continue; }
+    mkdir -p f/d1 f/d2; for i in $(seq 200); do echo "file $i" > f/d$((i % 2 + 1))/n$i; done
+    fuse_down
+    grep -q "packet .* moved to spare packet" fuse.log &&
+        ok "$v: metadata write failure at block $badblk: $(grep -o 'packet [0-9]* moved to spare packet at [0-9]*' fuse.log | head -1)" ||
+        { bad "$v: no packet moved (metadata)"; grep udf: fuse.log | tail -4 | sed 's/^/        /'; }
+    "$BIN/udf26fs" -o ro "$img" f 2>fuse.err
+    n=$(find f/d1 f/d2 -type f | wc -l); c=$(cat f/d1/n2 f/d2/n101 2>/dev/null | tr '\n' ' ')
+    fuse_down
+    [ "$n" = 200 ] && [ "$c" = "file 2 file 101 " ] && ok "$v: all 200 entries readable after remounting" ||
+        bad "$v: after remounting: $n entries, '$c'"
+    mount -t udf -o loop,ro "$img" u 2>/dev/null && n=$(find u/d1 u/d2 -type f | wc -l) && umount u
+    [ "$n" = 200 ] && ok "$v: the in-tree udf reads all 200 entries" || bad "$v: the in-tree udf sees $n entries"
 done
 
 echo "t06: $pass passed, $fail failed"

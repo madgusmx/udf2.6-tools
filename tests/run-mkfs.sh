@@ -87,6 +87,11 @@ for rev in 2.50 2.60; do
     check "r$rev-bigbitmap"  $((8 * 1024 * 1024 * 1024 / 512)) -r $rev -b 512 -l "日本語ラベル"
 done
 check "r2.60-25G-bdre-size" 12219392 -r 2.60 -b 2048 -d -l "BD-RE 25GB"
+for rev in 2.01 2.50 2.60; do      # sparable (CD-RW/DVD-RW): spare packets, sparing tables
+    check "r$rev-sparable-cdrw"  300000  -r $rev -b 2048 --sparable -l "CD-RW $rev"
+    check "r$rev-sparable-big"   2295104 -r $rev -b 2048 --sparable --spare-blocks 4096 -l "DVD-RW $rev"
+done
+check "r2.60-sparable-dup" 300000 -r 2.60 -b 2048 --sparable -d -l "Sparable espejo"
 
 refuse bad-rev      "unsupported UDF revision" -r 1.50 "$WORK/x.img" 1000
 refuse bad-bs       "block size must be"       -b 3000 "$WORK/x.img" 1000
@@ -94,6 +99,8 @@ refuse too-small    "too small"                -r 2.60 "$WORK/x.img" 300
 refuse long-label   "label too long"           -l "$(printf 'L%.0s' {1..40})" "$WORK/x.img" 10000
 refuse dup-201      "need UDF 2.50"            -r 2.01 -d "$WORK/x.img" 10000
 refuse no-such-dev  "cannot open"              /nonexistent/dev
+refuse spare-wo     "needs a medium rewritten" --sparable -w "$WORK/x.img" 10000
+refuse spare-huge   "too large for the sparing" --spare-blocks 2000000 "$WORK/x.img" 3000000
 rm -f "$WORK/x.img"
 
 echo "-- mkudf26: $((total - fails))/$total passed"

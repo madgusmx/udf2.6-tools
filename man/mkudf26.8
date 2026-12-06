@@ -59,6 +59,23 @@ Allocation Table. Only the start of the medium is written; every later
 change is appended. Chosen by itself for a blank write-once disc; use it
 for an image. Incompatible with \-d and \-m.
 .TP
+.BR \-S ", " \-\-sparable
+Sparable partition, the layout Windows uses on CD-RW and DVD-RW: a spare
+area of 32-block packets after the first anchor and two copies of the
+sparing table. A packet that fails to write is moved to a spare packet and
+recorded there; every UDF reader follows the table. Combines with
+.B \-r 2.50
+and
+.B 2.60
+(the metadata partition lies inside the sparable one). Needs a medium
+rewritten in place: an image, a CD-RW in fixed packets, a fully formatted
+DVD-RW; not write-once media nor a quick-formatted DVD-RW.
+.TP
+.BI \-\-spare\-blocks " N"
+Size of the spare area (implies
+.BR \-\-sparable );
+default 1024 blocks (32 packets), rounded up to whole packets.
+.TP
 .BR \-u ", " \-\-uid " " \fIUID\fR ", " \-g ", " \-\-gid " " \fIGID\fR
 Owner and group of the root directory (default: unspecified, which UDF
 readers map to the mounting user).

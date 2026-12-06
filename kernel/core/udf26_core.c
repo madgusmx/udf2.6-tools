@@ -212,7 +212,8 @@ int u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs)
 		if (pm->kind != U26_PM_META && pm->kind != U26_PM_VIRT)
 			continue;
 		for (j = 0; j < vol->npmaps; j++)
-			if (vol->pmaps[j].kind == U26_PM_PHYS && vol->pmaps[j].partnum == pm->partnum)
+			if ((vol->pmaps[j].kind == U26_PM_PHYS || vol->pmaps[j].kind == U26_PM_SPAR) &&
+			    vol->pmaps[j].partnum == pm->partnum)
 				break;
 		if (j == vol->npmaps)
 			return -U26_EIO;
