@@ -102,6 +102,11 @@ typedef struct udf_bc_config {
     void      (*on_committed)(void *arg, uint64_t epoch);
     void       *on_committed_arg;
 
+    /* Read every write back from the medium and compare (FUA on optical
+     * drives): 1 on, 0 off, -1 (default) on for optical media. A block that
+     * reads back wrong counts as a failed write. */
+    int         verify;
+
     /* Called (from the writer thread) for every run that fails to write. */
     void      (*on_error)(void *arg, uint64_t lba, uint32_t count, int err);
     void       *on_error_arg;
@@ -155,6 +160,14 @@ void udf_bc_throttle(udf_bcache_t *bc, size_t bytes);
 
 /* Commit everything written so far and wait for it. Returns 0 or -errno. */
 int  udf_bc_sync(udf_bcache_t *bc);
+
+/* One block from the cache, or else read once from the medium (no retries,
+ * even inside a damaged zone): rescuing data out of a failing area. */
+int  udf_bc_rescue_read(udf_bcache_t *bc, uint64_t lba, void *buf);
+
+/* Forget every cached and pending block in [lba, lba+count) without writing
+ * it: a damaged zone whose contents were copied elsewhere. */
+void udf_bc_discard(udf_bcache_t *bc, uint64_t lba, uint32_t count);
 
 /* Write-once medium: commit blocks in address order only, no barriers but
  * the final one (the VAT, written last, commits the epoch). */

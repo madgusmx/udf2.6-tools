@@ -38,7 +38,7 @@ static uint64_t total_blocks(const udf_fs_t *fs, const udf_inode_t *in)
     return n;
 }
 
-static int ext_insert(udf_extlist_t *l, uint32_t at, udf_extent_t e)
+int fs_ext_insert(udf_extlist_t *l, uint32_t at, udf_extent_t e)
 {
     int err = udf_extlist_push(l, e);
     if (err)
@@ -219,12 +219,12 @@ static int alloc_range(udf_fs_t *fs, udf_inode_t *in, uint64_t first, uint64_t c
             uint32_t at = ei;
             if (before.len) {
                 in->ext.v[at] = before;
-                err = ext_insert(&in->ext, ++at, mid);
+                err = fs_ext_insert(&in->ext, ++at, mid);
             } else {
                 in->ext.v[at] = mid;
             }
             if (!err && after.len)
-                err = ext_insert(&in->ext, at + 1, after);
+                err = fs_ext_insert(&in->ext, at + 1, after);
             if (err)
                 return err;
             idx += got;
@@ -251,12 +251,12 @@ static int alloc_range(udf_fs_t *fs, udf_inode_t *in, uint64_t first, uint64_t c
                     uint32_t at = ei;
                     if (before.len) {
                         in->ext.v[at] = before;
-                        err = ext_insert(&in->ext, ++at, mid);
+                        err = fs_ext_insert(&in->ext, ++at, mid);
                     } else {
                         in->ext.v[at] = mid;
                     }
                     if (!err && after.len)
-                        err = ext_insert(&in->ext, at + 1, after);
+                        err = fs_ext_insert(&in->ext, at + 1, after);
                     if (err)
                         return err;
                 }
@@ -279,12 +279,12 @@ static int alloc_range(udf_fs_t *fs, udf_inode_t *in, uint64_t first, uint64_t c
         uint32_t at = ei;
         if (before.len) {
             in->ext.v[at] = before;
-            err = ext_insert(&in->ext, ++at, mid);
+            err = fs_ext_insert(&in->ext, ++at, mid);
         } else {
             in->ext.v[at] = mid;
         }
         if (!err && after.len)
-            err = ext_insert(&in->ext, at + 1, after);
+            err = fs_ext_insert(&in->ext, at + 1, after);
         if (err) {
             udf_vol_free(fs->vol, sp, lbn, got);
             return err;

@@ -864,6 +864,8 @@ void udf_vol_snapshot_cb(udf_bcache_t *bc, void *arg)
 {
     udf_vol_t *vol = arg;
     pthread_mutex_lock(&vol->fs_lock);
+    if (vol->rw)
+        udf_vol_handle_failures(vol);       /* takes the queue under its own lock */
     if (vol->fs_snapshot)
         vol->fs_snapshot(vol, vol->fs_snapshot_arg);
     if (vol->rw && vol->append) {

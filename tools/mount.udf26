@@ -43,7 +43,7 @@ add() { keep="${keep:+$keep,}$1"; }
 IFS=,
 for o in $opts; do
     case "$o" in
-        ro|force|close|nosuid|nodev|noexec|uid=*|gid=*|speed=*|improve|improve=*|commit=*|cache=*|log=*) add "$o" ;;
+        ro|force|close|nosuid|nodev|noexec|uid=*|gid=*|speed=*|improve|improve=*|verify|noverify|commit=*|cache=*|log=*) add "$o" ;;
         allow_other|default_permissions) ;;              # always set below
         *) [ $verbose -eq 1 ] && echo "$name: ignoring option '$o'" >&2 ;;
     esac

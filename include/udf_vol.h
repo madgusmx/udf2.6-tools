@@ -155,6 +155,12 @@ typedef struct udf_vol {
     uint32_t       sysdir_len;
     udf_lbaddr_t   nas_loc;         /* the stream's entry (pref 0xFFFF: none yet) */
     bool           zones_dirty;     /* zones changed since they were last recorded */
+    pthread_mutex_t fail_mu;        /* failed writes reported by the cache's writer */
+    struct udf_failed_run { uint64_t lba; uint32_t count; } *fails;
+    size_t         nfails, capfails;
+    /* filesystem layer: move everything in [start, start+len) out, then
+     * record it as damaged (udf_vol_add_damaged); -ENOTSUP if it cannot */
+    int          (*fs_relocate)(struct udf_vol *vol, void *arg, uint64_t start, uint32_t len);
     char           volume_id[128];
 
     udf_bitmap_t   phys_bm;         /* unallocated space of the physical partition */
@@ -239,6 +245,12 @@ int udf_vol_add_damaged(udf_vol_t *vol, uint64_t start, uint64_t len);
 /* Read the recorded zones at mount (zones.c); record them at a commit. */
 int udf_vol_load_zones(udf_vol_t *vol);
 int udf_vol_write_zones(udf_vol_t *vol);
+/* Failed writes (zones.c): the cache's on_error hook queues them; each
+ * snapshot discards their skip units and moves the contents out. */
+void udf_vol_write_failed_cb(void *arg, uint64_t lba, uint32_t count, int err);
+void udf_vol_handle_failures(udf_vol_t *vol);
+/* What in [s, s+n) cannot be moved yet (NULL: nothing). */
+const char *udf_vol_unit_fixed(udf_vol_t *vol, uint64_t s, uint64_t n);
 
 /* Write-once volume being appended to: the partition block where data
  * stops (the drive's recordable end, less room for the last VAT); free

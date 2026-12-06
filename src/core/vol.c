@@ -897,6 +897,7 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
     vol->rw = !opt->read_only;
     vol->close_disc = opt->close_disc;
     pthread_mutex_init(&vol->fs_lock, NULL);
+    pthread_mutex_init(&vol->fail_mu, NULL);
 
     /* The cache calls back into the volume to snapshot metadata at each
      * commit and to release freed blocks once a commit is on the medium. */
@@ -909,6 +910,10 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
     cfg.snapshot_arg = vol;
     cfg.on_committed = udf_vol_committed_cb;
     cfg.on_committed_arg = vol;
+    if (!cfg.on_error) {
+        cfg.on_error = udf_vol_write_failed_cb;
+        cfg.on_error_arg = vol;
+    }
 
     /* The UDF block size is not stored anywhere before the LVD: probe the
      * anchor with each legal size (512 on USB sticks and disks, 2048 on
@@ -1048,13 +1053,14 @@ int udf_vol_close(udf_vol_t *vol)
         err = e;
     }
     if (vol->dev.kind != UDF_DEV_IMAGE || getenv("UDF_STATS")) {
-        char st[256];
+        char st[400];
         udf_dev_stats(&vol->dev, st, sizeof(st));
         fprintf(stderr, "udf: I/O %s\n", st);
     }
     udf_dev_close(&vol->dev);
     udf_vol_space_fini(vol);
     pthread_mutex_destroy(&vol->fs_lock);
+    pthread_mutex_destroy(&vol->fail_mu);
     for (int i = 0; i < UDF_MAX_PMAPS; i++) {
         udf_extlist_free(&vol->pmaps[i].meta);
         udf_extlist_free(&vol->pmaps[i].mirror);
@@ -1072,6 +1078,7 @@ int udf_vol_close(udf_vol_t *vol)
     free(vol->lvid);
     free(vol->fsd);
     free(vol->sysdir_data);
+    free(vol->fails);
     free(vol);
     return err;
 }
