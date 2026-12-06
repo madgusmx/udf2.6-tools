@@ -11,7 +11,7 @@
  *   type 1 physical                       read/write
  *   type 2 "*UDF Metadata Partition"      read/write (UDF 2.50/2.60)
  *   type 2 "*UDF Virtual Partition" (VAT) detected; read/write in phase F5
- *   type 2 "*UDF Sparable Partition"      detected; not yet supported
+ *   type 2 "*UDF Sparable Partition"      relocated packets followed (sparing table)
  *
  * Part of the UDF FUSE driver. License: GPL-3.0.
  */
@@ -102,6 +102,19 @@ typedef struct udf_pmap {
     uint8_t      *vat_fe;           /* that file entry (template for the next VAT) */
     uint8_t      *vat_hdr;          /* the VAT header (idem) */
     uint16_t      vat_hdr_len;
+
+    /* sparable partition (CD-RW/DVD-RW as Windows formats them): packets
+     * relocated to a spare area, recorded in the sparing table (UDF 2.2.12) */
+    uint16_t      packet;           /* packet length, blocks */
+    uint8_t       ntables;          /* copies of the sparing table */
+    uint32_t      table_size;       /* bytes */
+    uint32_t      table_loc[4];     /* medium blocks */
+    uint8_t      *stable;           /* the table, as read (whole blocks), to rewrite it */
+    uint32_t      stable_blocks;
+    uint16_t      nspare;           /* entries in the table */
+    bool          stable_dirty;     /* an entry changed: rewrite every copy */
+    uint8_t      *stable_old[8];    /* replaced tables, freed at unmount (readers may hold them) */
+    int           nstable_old;
 } udf_pmap_t;
 
 typedef struct udf_vol {
@@ -245,6 +258,8 @@ int udf_vol_add_damaged(udf_vol_t *vol, uint64_t start, uint64_t len);
 /* Read the recorded zones at mount (zones.c); record them at a commit. */
 int udf_vol_load_zones(udf_vol_t *vol);
 int udf_vol_write_zones(udf_vol_t *vol);
+/* Rewrite every copy of the sparing tables that changed. */
+int udf_vol_write_sparing(udf_vol_t *vol);
 /* Failed writes (zones.c): the cache's on_error hook queues them; each
  * snapshot discards their skip units and moves the contents out. */
 void udf_vol_write_failed_cb(void *arg, uint64_t lba, uint32_t count, int err);

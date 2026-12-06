@@ -131,6 +131,15 @@ enum udf_tag_id {
 #define PMS_TABLE_SIZE      44      /* u32 */
 #define PMS_TABLE_LOCS      48      /* u32[] */
 
+/* sparing table (UDF 2.2.12), tag identifier 0 */
+#define ST_IDENT            16      /* regid "*UDF Sparing Table" */
+#define ST_REALLOC_LEN      48      /* u16: entries */
+#define ST_SEQ              52      /* u32 */
+#define ST_MAP              56      /* entries: u32 original packet (partition-relative), u32 mapped (medium block) */
+#define ST_AVAILABLE        0xFFFFFFF0u /* original >= this: not a relocation */
+#define ST_FREE             0xFFFFFFFFu /* a spare packet available for use */
+#define ID_UDF_SPARING      "*UDF Sparing Table"
+
 /* Partition Descriptor (3/10.5) and Partition Header Descriptor (4/14.3) */
 #define PD_FLAGS            20      /* u16 */
 #define PD_NUMBER           22      /* u16 */

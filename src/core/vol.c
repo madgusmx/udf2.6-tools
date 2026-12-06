@@ -58,11 +58,39 @@ void udf_extlist_free(udf_extlist_t *l)
 /* address translation                                                       */
 /* ------------------------------------------------------------------------- */
 
+/* Sparable partition: block lbn of the partition, through the sparing table. */
+static int map_sparable(udf_vol_t *vol, const udf_pmap_t *pm, uint32_t lbn, uint64_t *block, uint32_t *contig)
+{
+    const udf_part_t *p = &vol->parts[pm->part];
+    if (lbn >= p->length)
+        return -ERANGE;
+    uint32_t c = p->length - lbn;
+    if (pm->packet && pm->stable) {
+        uint32_t pkt = lbn / pm->packet * pm->packet;
+        for (uint32_t i = 0; i < pm->nspare; i++) {
+            uint32_t orig = get32(pm->stable, ST_MAP + 8 * i);
+            if (orig >= ST_AVAILABLE)
+                continue;
+            if (orig == pkt) {
+                *block = (uint64_t)get32(pm->stable, ST_MAP + 8 * i + 4) + (lbn - pkt);
+                *contig = pkt + pm->packet - lbn;
+                return 0;
+            }
+            if (orig > lbn && orig - lbn < c)
+                c = orig - lbn;
+        }
+    }
+    *block = (uint64_t)p->start + lbn;
+    *contig = c;
+    return 0;
+}
+
 /* Map a byte offset inside a file described by `ext` (physical partition). */
 static int map_in_extents(udf_vol_t *vol, const udf_extlist_t *ext, uint64_t off,
                           uint64_t *block, uint32_t *contig)
 {
-    const udf_part_t *pp = &vol->parts[vol->pmaps[vol->phys_pref].part];
+    const udf_pmap_t *ppm = &vol->pmaps[vol->phys_pref];
+    const udf_part_t *pp = &vol->parts[ppm->part];
     uint64_t pos = 0;
     for (uint32_t i = 0; i < ext->n; i++) {
         const udf_extent_t *e = &ext->v[i];
@@ -73,6 +101,14 @@ static int map_in_extents(udf_vol_t *vol, const udf_extlist_t *ext, uint64_t off
             uint64_t rel = (off - pos) / vol->bs;
             *block = pp->start + (uint64_t)e->loc.lbn + rel;
             *contig = (uint32_t)(len / vol->bs - rel);
+            if (ppm->kind == PM_SPARABLE) {
+                uint32_t c;
+                int err = map_sparable(vol, ppm, e->loc.lbn + (uint32_t)rel, block, &c);
+                if (err)
+                    return err;
+                if (c < *contig)
+                    *contig = c;
+            }
             return 0;
         }
         pos += len;
@@ -110,6 +146,8 @@ int udf_vol_map(udf_vol_t *vol, uint16_t pref, uint32_t lbn, uint64_t *block, ui
         *contig = p->length - lbn;
         return 0;
     }
+    case PM_SPARABLE:
+        return map_sparable(vol, pm, lbn, block, contig);
     case PM_METADATA: {
         int err = map_in_extents(vol, &pm->meta, (uint64_t)lbn * vol->bs, block, contig);
         if (err == -EIO && pm->mirror.n)        /* main copy unreadable: use the mirror */
@@ -556,6 +594,13 @@ static int parse_lvd(udf_vol_t *vol)
                 vol->virt_pref = (int)i;
             } else if (udf_regid_is(m + PM2_TYPE_ID, ID_UDF_SPARABLE)) {
                 pm->kind = PM_SPARABLE;
+                pm->packet = get16(m, PMS_PACKET_LEN);
+                pm->ntables = m[PMS_NUM_TABLES] > 4 ? 4 : m[PMS_NUM_TABLES];
+                pm->table_size = get32(m, PMS_TABLE_SIZE);
+                for (int t = 0; t < pm->ntables; t++)
+                    pm->table_loc[t] = get32(m, PMS_TABLE_LOCS + 4 * t);
+                if (vol->phys_pref < 0)         /* it is the physical partition, with spare packets */
+                    vol->phys_pref = (int)i;
             } else {
                 vlog("unknown type 2 partition map");
                 return -ENOTSUP;
@@ -575,17 +620,47 @@ static int parse_lvd(udf_vol_t *vol)
     }
     vol->npmaps = (int)n;
     if (vol->phys_pref < 0) {
-        int sp = -1;
-        for (int i = 0; i < vol->npmaps; i++)
-            if (vol->pmaps[i].kind == PM_SPARABLE)
-                sp = i;
-        vlog(sp >= 0 ? "sparable partitions (CD-RW/DVD-RW packet media) are not supported yet"
-                     : "no physical partition map");
+        vlog("no physical partition map");
         return -ENOTSUP;
     }
     vol->file_pref = vol->meta_pref >= 0 ? vol->meta_pref
                    : vol->virt_pref >= 0 ? vol->virt_pref : vol->phys_pref;
     return 0;
+}
+
+/* Sparable partition: the first copy of the sparing table that reads and checks. */
+static int load_sparing_table(udf_vol_t *vol, udf_pmap_t *pm)
+{
+    if (!pm->ntables || !pm->table_size || pm->table_size > (1u << 20) || !pm->packet) {
+        vlog("sparable partition map without a usable sparing table");
+        return -EIO;
+    }
+    uint32_t nb = (pm->table_size + vol->bs - 1) / vol->bs;
+    uint8_t *t = malloc((size_t)nb * vol->bs);
+    if (!t)
+        return -ENOMEM;
+    for (int c = 0; c < pm->ntables; c++) {
+        if (udf_bc_read(vol->bc, pm->table_loc[c], nb, t) < 0 ||
+            !udf_tag_ok(t, (size_t)nb * vol->bs, 0, pm->table_loc[c]) ||
+            !udf_regid_is(t + ST_IDENT, ID_UDF_SPARING) ||
+            ST_MAP + 8u * get16(t, ST_REALLOC_LEN) > (size_t)nb * vol->bs) {
+            vlog("sparing table copy %d (block %u) unusable", c + 1, pm->table_loc[c]);
+            continue;
+        }
+        pm->stable = t;
+        pm->stable_blocks = nb;
+        pm->nspare = get16(t, ST_REALLOC_LEN);
+        uint32_t used = 0;
+        for (uint32_t i = 0; i < pm->nspare; i++)
+            used += get32(t, ST_MAP + 8 * i) < ST_AVAILABLE;
+        if (used)
+            vlog("%u packet(s) of %u blocks relocated to spare packets (%u spare packets in all)",
+                 used, pm->packet, pm->nspare);
+        return 0;
+    }
+    free(t);
+    vlog("no readable copy of the sparing table");
+    return -EIO;
 }
 
 static int read_lvid(udf_vol_t *vol, uint8_t *buf)
@@ -959,6 +1034,9 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
         err = read_vds(vol, vol->rvds_loc, vol->rvds_len, buf);
     }
     if (!err) err = parse_lvd(vol);
+    for (int i = 0; !err && i < vol->npmaps; i++)
+        if (vol->pmaps[i].kind == PM_SPARABLE)
+            err = load_sparing_table(vol, &vol->pmaps[i]);
     if (!err) err = read_lvid(vol, buf);
     if (!err && vol->meta_pref >= 0) err = load_metadata_partition(vol, buf);
     if (!err && vol->virt_pref >= 0) {
@@ -1069,6 +1147,9 @@ int udf_vol_close(udf_vol_t *vol)
         free(vol->pmaps[i].vat);
         free(vol->pmaps[i].vat_fe);
         free(vol->pmaps[i].vat_hdr);
+        free(vol->pmaps[i].stable);
+        for (int k = 0; k < vol->pmaps[i].nstable_old; k++)
+            free(vol->pmaps[i].stable_old[k]);
     }
     bitmap_free(&vol->phys_bm);
     bitmap_free(&vol->meta_bm);

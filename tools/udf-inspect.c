@@ -87,6 +87,20 @@ int main(int argc, char **argv)
             printf(" file:%u mirror:%u bitmap:%u alloc:%u align:%u duplicate:%d size:%lu extents:%u",
                    pm->meta_lbn, pm->mirror_lbn, pm->bitmap_lbn, pm->alloc_unit, pm->align_unit,
                    pm->duplicate, (unsigned long)pm->meta_size, pm->meta.n);
+        if (pm->kind == PM_SPARABLE && pm->stable) {
+            unsigned used = 0, free_ = 0, bad = 0;
+            for (unsigned k = 0; k < pm->nspare; k++) {
+                uint32_t o = get32(pm->stable, ST_MAP + 8 * k);
+                used += o < ST_AVAILABLE;
+                free_ += o == ST_FREE;
+                bad += o >= ST_AVAILABLE && o != ST_FREE;
+            }
+            printf(" packet:%u tables:%u spares:%u relocated:%u free:%u defective:%u",
+                   pm->packet, pm->ntables, pm->nspare, used, free_, bad);
+            for (unsigned k = 0; k < pm->nspare; k++)
+                if (get32(pm->stable, ST_MAP + 8 * k) < ST_AVAILABLE)
+                    printf(" %u->%u", get32(pm->stable, ST_MAP + 8 * k), get32(pm->stable, ST_MAP + 8 * k + 4));
+        }
         printf("\n");
     }
     if (v->meta_bm.bits)
