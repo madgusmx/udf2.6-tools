@@ -35,6 +35,21 @@ restated in `kernel/udf26.h`.
   MMC commands: an own packet layer below the file system, with the
   verification and damaged zones of `docs/DAMAGED_ZONES.md`.
 
+## Portable core
+
+For the backports (down to 2.4, perhaps 2.2, built with compilers as old as
+gcc 2.95), the module is split, before K2, into:
+
+- a **portable core** (`kernel/core/`): on-disk parsing and, later, the
+  write logic, in conservative C (C89: declarations at the top of blocks, no
+  kernel API), reaching the medium through a few callbacks (read a block,
+  map, allocate);
+- a thin **glue layer** per kernel generation: VFS registration, inodes,
+  page cache, block I/O.
+
+K1 is written directly against Linux 6.12; it is split this way next.
+Packet writing for optical media goes in a separate module, `pktwrite`.
+
 ## Phases
 
 | Phase | Scope | State |
