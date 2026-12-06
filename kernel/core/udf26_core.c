@@ -31,6 +31,10 @@
 #define PM2_PARTNUM     38
 #define PMM_META_FILE   40
 #define PMM_MIRROR_FILE 44
+#define PMS_PACKET_LEN  40
+#define PMS_NUM_TABLES  42
+#define PMS_TABLE_SIZE  44
+#define PMS_TABLE_LOCS  48
 #define LVID_NUM_PARTS  72
 #define LVID_TABLES     80
 #define FSD_ROOT_ICB    400
@@ -178,7 +182,15 @@ int u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs)
 			} else if (!memcmp(m + PM2_IDENT, "*UDF Virtual Partition", 22)) {
 				pm->kind = U26_PM_VIRT;
 			} else if (!memcmp(m + PM2_IDENT, "*UDF Sparable Partition", 23)) {
+				int t;
 				pm->kind = U26_PM_SPAR;
+				pm->packet = U26_G16(m, PMS_PACKET_LEN);
+				pm->ntables = m[PMS_NUM_TABLES];
+				pm->table_size = U26_G32(m, PMS_TABLE_SIZE);
+				if (pm->ntables > 4)
+					pm->ntables = 4;
+				for (t = 0; t < pm->ntables; t++)
+					pm->table_loc[t] = U26_G32(m, PMS_TABLE_LOCS + 4 * t);
 			} else {
 				return -U26_EOPNOTSUPP;
 			}
@@ -250,8 +262,20 @@ int u26_map(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *block)
 		return -U26_EIO;
 	pm = &vol->pmaps[pref];
 	switch (pm->kind) {
+	case U26_PM_SPAR:
+		if (lbn >= pm->length)
+			return -U26_EIO;
+		if (pm->packet) {
+			u32 pkt = lbn / pm->packet * pm->packet;
+			for (i = 0; i < pm->nspare; i++)
+				if (pm->spare[2 * i] == pkt) {
+					*block = (u64)pm->spare[2 * i + 1] + (lbn - pkt);
+					return 0;
+				}
+		}
+		*block = (u64)pm->start + lbn;
+		return 0;
 	case U26_PM_PHYS:
-	case U26_PM_SPAR:           /* spared packets not followed yet */
 		if (lbn >= pm->length)
 			return -U26_EIO;
 		*block = (u64)pm->start + lbn;
@@ -376,6 +400,36 @@ int u26_is_vat_fe(const u8 *b, unsigned bs, u32 loc)
 {
 	struct u26_fe fe;
 	return !u26_parse_fe(b, bs, loc, &fe) && fe.ftype == U26_FT_VAT20;
+}
+
+/* sparing table (UDF 2.2.12): tag identifier 0 */
+#define ST_IDENT        16      /* regid "*UDF Sparing Table" */
+#define ST_REALLOC_LEN  48      /* u16: entries */
+#define ST_SEQ          52      /* u32 */
+#define ST_MAP          56      /* entries: u32 original, u32 mapped */
+#define ST_AVAILABLE    0xFFFFFFF0u     /* original >= this: free or defective spare packet */
+
+int u26_sparing_table(const u8 *t, u32 size, unsigned bs, u32 loc, u32 *out, u32 max, u32 *n)
+{
+	u32 len, i;
+
+	(void)bs;
+	if (size < ST_MAP || !u26_tag_ok(t, size, 0, loc) ||   /* its CRC may span several blocks */
+	    memcmp(t + ST_IDENT + 1, "*UDF Sparing Table", 18))
+		return -U26_EIO;
+	len = U26_G16(t, ST_REALLOC_LEN);
+	if (ST_MAP + 8 * (u64)len > size)
+		return -U26_EIO;
+	*n = 0;
+	for (i = 0; i < len && *n < max; i++) {
+		u32 orig = U26_G32(t, ST_MAP + 8 * i), mapped = U26_G32(t, ST_MAP + 8 * i + 4);
+		if (orig >= ST_AVAILABLE)
+			continue;
+		out[2 * *n] = orig;
+		out[2 * *n + 1] = mapped;
+		(*n)++;
+	}
+	return 0;
 }
 
 #define VAT_HDR_LEN     0       /* u16 */

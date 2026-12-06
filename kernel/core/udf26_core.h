@@ -70,6 +70,12 @@ struct u26_pmap {
 	u32 nmeta;
 	u32 *vat;                   /* virtual: VAT entries, virtual block -> physical partition block */
 	u32 nvat;
+	u16 packet;                 /* sparable: packet length (blocks) */
+	u8  ntables;                /* sparable: copies of the sparing table */
+	u32 table_size;             /* sparable: bytes */
+	u32 table_loc[4];           /* sparable: medium blocks */
+	u32 *spare;                 /* sparable: pairs (original packet, partition-relative; spare, medium block) */
+	u32 nspare;
 };
 
 /* What the volume descriptor sequence tells (filled by u26_vds_add). */
@@ -145,6 +151,10 @@ int  u26_meta_extents(const u8 *b, unsigned bs, u32 loc, struct u26_ext *out, u3
 int  u26_is_vat_fe(const u8 *b, unsigned bs, u32 loc);
 /* The VAT's contents v[0, size): where its entries start, how many. */
 int  u26_vat_entries(const u8 *v, u64 size, u32 *first, u32 *n);
+
+/* sparable partitions (UDF 2.2.9, 2.2.12): one copy of the sparing table,
+ * in t[0, size) as read from table_loc: the remapped packets into out[2*max] */
+int  u26_sparing_table(const u8 *t, u32 size, unsigned bs, u32 loc, u32 *out, u32 max, u32 *n);
 
 /* directories and names */
 /* The FID at d[o]: its length (0: none there). */

@@ -26,7 +26,7 @@ restated in `kernel/udf26.h`.
   (256, N-256, N) with each size the device allows.
 - **Partition maps**: physical; metadata (2.50+: the metadata file's
   extents map metadata blocks; the mirror is used when the main file entry
-  cannot be read); virtual (VAT, write-once) and sparable later.
+  cannot be read); virtual (VAT, write-once); sparable (the sparing table remaps whole packets).
 - **Inode numbers** come from the file entry's location (partition, block),
   as in the FUSE driver.
 - **Names**: OSTA CS0 (compression 8 and 16) to UTF-8.
@@ -60,7 +60,8 @@ Packet writing for optical media goes in a separate module, `pktwrite`.
 |-------|-------|-------|
 | K1 | Read-only: anchors, volume descriptors, partition maps (physical, metadata with its mirror), file set, directories, files (short/long ADs, extent chains, embedded data), symbolic links, timestamps, permissions, `statfs` | done: Linux 6.12; t05 (2.01, 2.50, 2.60; 512, 2048, 4096-byte blocks) and a real DVD-RW, identical to udf26fs |
 | K1.1 | VAT (write-once discs), anchor of the last session of multi-session discs | done: t05 write-once images with two sessions; real BD-R/DVD±R/CD-R pending (virgin discs kept for the end of F7) |
-| K1.2 | Sparable partitions (spared packets; Windows formats CD-RW/DVD-RW so), devices (major/minor from the extended attribute), named streams | |
+| K1.2 | Sparable partitions (spared packets; Windows formats CD-RW/DVD-RW so) | done: t05 image by mkudffs + the in-tree udf with a packet relocated as a drive would, identical to the in-tree udf |
+| K1.3 | Devices (major/minor from the extended attribute), named streams | |
 | K2 | Write on random-access devices: allocation (space bitmaps, metadata partition), file entries, directories, integrity descriptor, Non-Allocatable Space respected | |
 | K3 | Rewritable optical media: packets, write speed rule, verification, damaged zones | |
 | K4 | Write-once media (VAT) | |
