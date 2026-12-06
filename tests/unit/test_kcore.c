@@ -181,6 +181,53 @@ int main(void)
               ex.e[1].len == 2, "%s: ADs parsed back wrong (r %d, n %d)", efe ? "EFE" : "FE", r, ex.n);
     }
 
+    /* space bitmap: allocation near a goal, wrap-around, free, dirty range, tag */
+    {
+        static u8 sbd[24 + 2048 * 2];
+        const u32 nbits = 20000;
+        memset(sbd, 0, sizeof(sbd));
+        sbd[16] = (u8)nbits; sbd[17] = (u8)(nbits >> 8); sbd[18] = 0; sbd[19] = 0;
+        u32 nbytes = (nbits + 7) / 8;
+        sbd[20] = (u8)nbytes; sbd[21] = (u8)(nbytes >> 8);
+        memset(sbd + 24, 0xFF, nbytes);             /* all free */
+        sbd[24 + nbytes - 1] = (u8)((1u << (nbits % 8 ? nbits % 8 : 8)) - 1);
+        memset(sbd + 24, 0, 100);                   /* blocks 0-799 in use */
+        u26_tag_set(sbd, U26_SBD, 3, 0, 24);        /* CRC over the header */
+        struct u26_bitmap bm;
+        CHECK(u26_bm_init(&bm, sbd, sizeof(sbd), 2048, 0) == 0, "bitmap rejected");
+        CHECK(bm.nbits == nbits && bm.nfree == nbits - 800, "bitmap: %u bits, %u free", bm.nbits, bm.nfree);
+        u32 l, g;
+        CHECK(u26_bm_alloc(&bm, 0, 10, &l, &g) == 0 && l == 800 && g == 10, "first alloc %u+%u", l, g);
+        CHECK(u26_bm_alloc(&bm, 5000, 300, &l, &g) == 0 && l == 5000 && g == 300, "alloc at goal %u+%u", l, g);
+        CHECK(bm.nfree == nbits - 800 - 310, "nfree %u after allocating", bm.nfree);
+        CHECK(bm.dirty_hi && bm.dirty_lo == 24 + 100 && bm.dirty_hi == 24 + (5300 + 7) / 8,
+              "dirty range %u-%u", bm.dirty_lo, bm.dirty_hi);
+        u26_bm_free(&bm, 5100, 50);
+        CHECK(bm.nfree == nbits - 800 - 260, "nfree %u after freeing", bm.nfree);
+        CHECK(u26_bm_alloc(&bm, 5050, 500, &l, &g) == 0 && l == 5100 && g == 50, "alloc into the freed hole %u+%u", l, g);
+        CHECK(u26_bm_alloc(&bm, nbits - 3, 10, &l, &g) == 0 && l == nbits - 3 && g == 3, "alloc at the end %u+%u", l, g);
+        /* everything after the goal in use: wraps to the start */
+        u32 before = bm.nfree;
+        while (u26_bm_alloc(&bm, 19000, 1000, &l, &g) == 0 && l >= 19000)
+            ;
+        CHECK(l < 19000, "no wrap-around: %u", l);
+        CHECK(bm.nfree < before, "nothing allocated");
+        u26_bm_seal(&bm, 2048);
+        CHECK(u26_tag_ok(sbd, 2048, U26_SBD, 0), "sealed bitmap tag rejected");
+        /* full: ENOSPC */
+        while (u26_bm_alloc(&bm, 0, 5000, &l, &g) == 0)
+            ;
+        CHECK(bm.nfree == 0 && u26_bm_alloc(&bm, 0, 1, &l, &g) == -U26_ENOSPC, "full bitmap: %u free", bm.nfree);
+        /* a tag whose CRC covers the bits (another implementation): still valid, first block dirty */
+        u26_tag_set(sbd, U26_SBD, 3, 0, 1024);
+        CHECK(u26_bm_init(&bm, sbd, sizeof(sbd), 2048, 0) == 0, "bitmap with a long CRC rejected");
+        u26_bm_free(&bm, 9000, 1);
+        bm.dirty_hi = 0;
+        u26_bm_free(&bm, 9001, 1);
+        u26_bm_seal(&bm, 2048);
+        CHECK(bm.dirty_lo == 0 && u26_tag_ok(sbd, 2048, U26_SBD, 0), "long-CRC bitmap: first block not rewritten");
+    }
+
     printf("test_kcore: %s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
 }
