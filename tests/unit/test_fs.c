@@ -143,9 +143,11 @@ static void check_closed(const char *img, unsigned long long free_before)
 
 static unsigned long long fs_free(udf_fs_t *fs)
 {
-    struct statvfs sv;
-    udf_fs_statfs(fs, &sv);
-    return sv.f_bfree;
+    /* not statfs: it leaves out the relocation reserve, which the medium counts free */
+    pthread_mutex_lock(&fs->vol->fs_lock);
+    unsigned long long n = udf_vol_free_blocks(fs->vol);
+    pthread_mutex_unlock(&fs->vol->fs_lock);
+    return n;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -820,6 +822,68 @@ out:
     free(buf);
 }
 
+/* A full volume where a write then fails: the relocation reserve gives the
+ * damaged unit's contents somewhere to go, the commit completes, nothing is
+ * lost (a 20-year-old DVD-RW filled to the last block lost its last files). */
+static void test_full_damage(void)
+{
+    const fmt_t *f = &FORMATS[2];
+    char img[512];
+    make_image(img, sizeof(img), "fulldmg", f, 128ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    uint64_t reserve = udf_vol_reserve(fs->vol);
+    uint32_t unit = udf_dev_skip_unit(&fs->vol->dev);
+    CHECK(reserve >= unit, "reserve %llu blocks, less than one unit (%u)", (unsigned long long)reserve, unit);
+    uint8_t *buf = malloc(1 << 20), *rb = malloc(1 << 20);
+    int i, r = 0;
+    for (i = 0; i < 200 && !r; i++) {
+        char p[32];
+        snprintf(p, sizeof(p), "f%d", i);
+        pattern(buf, 1 << 20, (unsigned)i);
+        r = write_file(fs, p, buf, 1 << 20);
+    }
+    CHECK(r == -ENOSPC, "filling ended with %d", r);
+    int last = i - 2;                           /* the last file written whole */
+    CHECK(fs_free(fs) >= reserve, "only %llu blocks free when full, reserve %llu", fs_free(fs),
+          (unsigned long long)reserve);
+    char lp[32];
+    snprintf(lp, sizeof(lp), "/f%d", last);
+    uint64_t ino, block = 0;
+    uint32_t contig;
+    CHECK_OK(resolve(fs, lp, &ino, NULL));
+    pthread_mutex_lock(&fs->vol->fs_lock);
+    udf_inode_t *in = fs_iget_ino(fs, ino);
+    if (in && in->ext.n)
+        udf_vol_map(fs->vol, in->ext.v[0].loc.pref, in->ext.v[0].loc.lbn, &block, &contig);
+    pthread_mutex_unlock(&fs->vol->fs_lock);
+    done_ino(fs, ino);
+    CHECK(block != 0, "no extent for %s", lp);
+    /* a medium error writing the last file, reported as the writer would */
+    udf_vol_write_failed_cb(fs->vol, block + 3, 1, -EIO);
+    CHECK_OK(write_file(fs, "/nudge", "x", 1));
+    int rr = -1;
+    for (int k = 0; k < 20 && rr; k++)
+        if ((rr = udf_fs_sync(fs)))
+            usleep(40000);
+    CHECK(rr == 0, "the commit on a full volume never went through (%d)", rr);
+    CHECK(udf_dev_in_zone(&fs->vol->dev, block + 3, 1), "the failed block was not set aside");
+    for (int k = 0; k <= last; k++) {
+        char p[32];
+        snprintf(p, sizeof(p), "f%d", k);
+        pattern(buf, 1 << 20, (unsigned)k);
+        ssize_t n = read_file(fs, p, rb, 1 << 20);
+        CHECK(n == 1 << 20 && !memcmp(rb, buf, 1 << 20), "%s differs after the failure on a full volume", p);
+    }
+    unsigned long long fr = fs_free(fs);
+    note("full volume: %d files, reserve %llu blocks, a failure relocated", last + 1, (unsigned long long)reserve);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    free(buf);
+    free(rb);
+}
+
 /* Random operations against a model kept in RAM, with remounts. */
 #define MF 40
 typedef struct mfile { bool exists; size_t size; uint8_t *data; } mfile_t;
@@ -1221,6 +1285,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "holes",     test_holes },
     { "namespace", test_namespace },
     { "full",      test_full },
+    { "fulldmg",   test_full_damage },
     { "random",    test_random },
     { "foreign",   test_foreign },
     { "relocate",  test_relocate },

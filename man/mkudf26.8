@@ -83,7 +83,8 @@ readers map to the mounting user).
 .B \-\-check
 Test the surface before formatting: write a pattern into one skip unit out
 of every four (24 MB apart on a DVD, 100 MB on a BD) and read it back.
-Each damaged stretch found is measured, the unit before it included, and
+Each damaged stretch found is measured, the units on either side included
+(its edges are marginal), and
 recorded in the new volume as non-allocatable space, which every UDF
 implementation leaves alone. A stretch that reaches the end of the disc
 shortens the volume instead. The result is printed as a warning with the

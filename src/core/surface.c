@@ -7,7 +7,8 @@
  * second or two, so a damaged stretch is measured with as few failed writes as
  * possible: from the first failure the probe strides forward, doubling, until
  * a write succeeds, then bisects each edge down to one skip unit. Each
- * stretch also takes the unit before its first failure (see
+ * stretch also takes the unit on either side: the edges of old damage are
+ * marginal, a write there may pass once and fail the next time (see
  * docs/DAMAGED_ZONES.md). Damage smaller than the stride can be missed; the
  * driver sets it aside when a write fails there later.
  *
@@ -157,6 +158,8 @@ int udf_surface_check(udf_dev_t *dev, uint64_t blocks, udf_surface_range_t *out,
         }
         if (lo > 0)
             lo--;                               /* the unit before the first failure */
+        if (hi < (int64_t)c.nunits)
+            hi++;                               /* and the one after the last: old damage has marginal edges */
         uint64_t start = (uint64_t)lo * c.unit, end = hi >= (int64_t)c.nunits ? blocks : (uint64_t)hi * c.unit;
         if (lo)
             start = udf_dev_unit_start(dev, start);
