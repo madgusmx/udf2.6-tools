@@ -170,6 +170,43 @@ void u26_time(const u8 *t, s64 *sec, long *nsec);
 /* mode bits (S_I* values are the same on every Unix) */
 unsigned u26_mode_bits(u32 perms, u16 icbflags);
 
+/* ---- writing (K2) ---- */
+
+/* A file entry to write (all times set to sec/nsec). */
+struct u26_fe_new {
+	int efe;                    /* extended file entry (UDF 2.50+) */
+	u8  ftype;
+	u16 icbflags;               /* with the AD type */
+	u32 uid, gid, perms;
+	u16 links;
+	u64 size, blocks, unique;
+	s64 sec;
+	long nsec;
+	u32 parent_lbn;
+	u16 parent_pref;
+};
+
+/* The tag of descriptor b[0, len): identifier, version (2: UDF 2.01, 3: 2.50+),
+ * location, CRC over len - 16 bytes, checksum. */
+void u26_tag_set(u8 *b, int ident, u16 version, u32 loc, u32 len);
+/* A timestamp in UTC. */
+void u26_put_time(u8 *t, s64 sec, long nsec);
+/* A UTF-8 name to OSTA CS0 (8-bit when it fits, else 16-bit): its length,
+ * -U26_EINVAL (malformed UTF-8) or -U26_ENAMETOOLONG. */
+int  u26_utf8_to_cs0(const char *in, int len, u8 *out, int outmax);
+/* File identifier descriptors: the length of one with a CS0 name of
+ * name_len bytes; writing one at d (its block loc): its length. */
+u32  u26_fid_len(u32 name_len);
+u32  u26_put_fid(u8 *d, u16 version, u32 loc, u8 chars, const u8 *name, u8 name_len, u32 lbn, u16 pref,
+		 u32 unique);
+/* Allocation descriptors (len in bytes, type U26_EXT_*). */
+void u26_put_short_ad(u8 *p, u32 bytes, int type, u32 lbn);
+void u26_put_long_ad(u8 *p, u32 bytes, int type, u32 lbn, u16 pref);
+/* A file entry in block b (zeroed first): returns where its allocation
+ * descriptors (or embedded data) go; then u26_fe_finish with their length. */
+u32  u26_put_fe(u8 *b, unsigned bs, const struct u26_fe_new *f);
+void u26_fe_finish(u8 *b, int efe, u16 version, u32 loc, u32 ad_len);
+
 /* error codes returned by the core (negated by the glue's errno values) */
 #define U26_EIO        5
 #define U26_ENOMEM     12

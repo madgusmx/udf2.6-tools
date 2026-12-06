@@ -625,3 +625,248 @@ unsigned u26_mode_bits(u32 perms, u16 icbflags)
 		m |= 01000;
 	return m;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Writing: descriptors out (K2, see docs/KERNEL_WRITE.md)                   */
+/* ------------------------------------------------------------------------- */
+
+static void p16(u8 *p, u32 o, u16 v)
+{
+	p[o] = (u8)v;
+	p[o + 1] = (u8)(v >> 8);
+}
+
+static void p32(u8 *p, u32 o, u32 v)
+{
+	p16(p, o, (u16)v);
+	p16(p, o + 2, (u16)(v >> 16));
+}
+
+static void p64(u8 *p, u32 o, u64 v)
+{
+	p32(p, o, (u32)v);
+	p32(p, o + 4, (u32)(v >> 32));
+}
+
+void u26_tag_set(u8 *b, int ident, u16 version, u32 loc, u32 len)
+{
+	u8 sum = 0;
+	unsigned i;
+
+	p16(b, TAG_IDENT, (u16)ident);
+	p16(b, 2, version);
+	b[5] = 0;
+	p32(b, TAG_LOCATION, loc);
+	p16(b, TAG_CRC_LEN, (u16)(len - TAG_SIZE));
+	p16(b, TAG_CRC, crc_itu(b + TAG_SIZE, len - TAG_SIZE));
+	for (i = 0; i < TAG_SIZE; i++)
+		if (i != TAG_CHECKSUM)
+			sum = (u8)(sum + b[i]);
+	b[TAG_CHECKSUM] = sum;
+}
+
+/* days since 1970-01-01 to a civil date (proleptic Gregorian) */
+static void civil_from_days(long z, long *y, unsigned *m, unsigned *d)
+{
+	long era;
+	unsigned doe, yoe, doy, mp;
+
+	z += 719468;
+	era = (z >= 0 ? z : z - 146096) / 146097;
+	doe = (unsigned)(z - era * 146097);
+	yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	mp = (5 * doy + 2) / 153;
+	*d = doy - (153 * mp + 2) / 5 + 1;
+	*m = mp < 10 ? mp + 3 : mp - 9;
+	*y = (long)yoe + era * 400 + (*m <= 2);
+}
+
+void u26_put_time(u8 *t, s64 sec, long nsec)
+{
+	long days = (long)(sec / 86400), rem = (long)(sec % 86400), y, us;
+	unsigned m, d;
+
+	if (rem < 0) {
+		rem += 86400;
+		days--;
+	}
+	civil_from_days(days, &y, &m, &d);
+	p16(t, 0, 0x1000);                  /* local time, offset 0: UTC */
+	p16(t, 2, (u16)y);
+	t[4] = (u8)m;
+	t[5] = (u8)d;
+	t[6] = (u8)(rem / 3600);
+	t[7] = (u8)(rem / 60 % 60);
+	t[8] = (u8)(rem % 60);
+	us = nsec / 1000;
+	t[9] = (u8)(us / 10000);
+	t[10] = (u8)(us / 100 % 100);
+	t[11] = (u8)(us % 100);
+}
+
+/* next UTF-8 character of in[*i, len): its code, or -1 if malformed */
+static long utf8_get(const char *in, int len, int *i)
+{
+	const u8 *s = (const u8 *)in;
+	long c = s[*i];
+	int n, k;
+
+	if (c < 0x80) {
+		(*i)++;
+		return c;
+	}
+	n = c >= 0xF8 ? -1 : c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : -1;
+	if (n < 0 || *i + n > len - 1)
+		return -1;
+	c &= 0x3F >> n;
+	for (k = 1; k <= n; k++) {
+		if ((s[*i + k] & 0xC0) != 0x80)
+			return -1;
+		c = c << 6 | (s[*i + k] & 0x3F);
+	}
+	*i += n + 1;
+	return c;
+}
+
+int u26_utf8_to_cs0(const char *in, int len, u8 *out, int outmax)
+{
+	int i = 0, wide = 0, n = 1;
+	long c;
+
+	while (i < len) {
+		if ((c = utf8_get(in, len, &i)) < 0)
+			return -U26_EINVAL;
+		if (c > 0xFF)
+			wide = 1;
+	}
+	out[0] = wide ? 16 : 8;
+	i = 0;
+	while (i < len) {
+		c = utf8_get(in, len, &i);
+		if (!wide) {
+			if (n + 1 > outmax)
+				return -U26_ENAMETOOLONG;
+			out[n++] = (u8)c;
+			continue;
+		}
+		if (c > 0xFFFF) {           /* a surrogate pair, as Windows writes it */
+			if (n + 4 > outmax)
+				return -U26_ENAMETOOLONG;
+			c -= 0x10000;
+			out[n++] = (u8)(0xD8 | (c >> 18));
+			out[n++] = (u8)(c >> 10);
+			out[n++] = (u8)(0xDC | ((c >> 8) & 3));
+			out[n++] = (u8)c;
+			continue;
+		}
+		if (n + 2 > outmax)
+			return -U26_ENAMETOOLONG;
+		out[n++] = (u8)(c >> 8);
+		out[n++] = (u8)c;
+	}
+	return n;
+}
+
+u32 u26_fid_len(u32 name_len)
+{
+	return (FID_IU + name_len + 3) & ~3u;
+}
+
+u32 u26_put_fid(u8 *d, u16 version, u32 loc, u8 chars, const u8 *name, u8 name_len, u32 lbn, u16 pref,
+		u32 unique)
+{
+	u32 l = u26_fid_len(name_len), i;
+
+	for (i = 0; i < l; i++)
+		d[i] = 0;
+	p16(d, 16, 1);                      /* file version number */
+	d[FID_CHARS] = chars;
+	d[FID_NAME_LEN] = name_len;
+	p32(d, FID_ICB, 0);                 /* ICB extent length: set by the caller (the block size) */
+	p32(d, FID_ICB + 4, lbn);
+	p16(d, FID_ICB + 8, pref);
+	p32(d, FID_ICB + 12, unique);       /* UDF 2.3.4.3: the unique ID's low 32 bits */
+	p16(d, FID_IU_LEN, 0);
+	for (i = 0; i < name_len; i++)
+		d[FID_IU + i] = name[i];
+	u26_tag_set(d, U26_FID, version, loc, l);
+	return l;
+}
+
+void u26_put_short_ad(u8 *p, u32 bytes, int type, u32 lbn)
+{
+	p32(p, 0, (bytes & EXT_LEN_MASK) | (u32)type << 30);
+	p32(p, 4, lbn);
+}
+
+void u26_put_long_ad(u8 *p, u32 bytes, int type, u32 lbn, u16 pref)
+{
+	unsigned i;
+
+	p32(p, 0, (bytes & EXT_LEN_MASK) | (u32)type << 30);
+	p32(p, 4, lbn);
+	p16(p, 8, pref);
+	for (i = 10; i < 16; i++)
+		p[i] = 0;
+}
+
+static void put_regid(u8 *p, const char *id)
+{
+	unsigned i;
+
+	for (i = 0; i < 32; i++)
+		p[i] = 0;
+	for (i = 0; id[i] && i < 23; i++)
+		p[1 + i] = (u8)id[i];
+	p[24] = 4;                          /* OS class UNIX */
+	p[25] = 5;                          /* OS identifier Linux (UDF 6.3) */
+}
+
+u32 u26_put_fe(u8 *b, unsigned bs, const struct u26_fe_new *f)
+{
+	unsigned i;
+	int efe = f->efe;
+
+	for (i = 0; i < bs; i++)
+		b[i] = 0;
+	p16(b, 20, 4);                      /* ICB strategy 4 */
+	p16(b, 24, 1);                      /* one entry */
+	b[ICB_FILE_TYPE] = f->ftype;
+	p32(b, 28, f->parent_lbn);
+	p16(b, 32, f->parent_pref);
+	p16(b, ICB_FLAGS, f->icbflags);
+	p32(b, FE_UID, f->uid);
+	p32(b, FE_GID, f->gid);
+	p32(b, FE_PERMS, f->perms);
+	p16(b, FE_LINKS, f->links);
+	p64(b, FE_INFO_LEN, f->size);
+	if (efe) {
+		p64(b, 64, f->size);            /* object size: no streams */
+		p64(b, EFE_BLOCKS, f->blocks);
+		u26_put_time(b + EFE_ATIME, f->sec, f->nsec);
+		u26_put_time(b + EFE_MTIME, f->sec, f->nsec);
+		u26_put_time(b + 104, f->sec, f->nsec);         /* creation */
+		u26_put_time(b + EFE_ATTRTIME, f->sec, f->nsec);
+		p32(b, 128, 1);                 /* checkpoint */
+		put_regid(b + 168, "*udf26");
+		p64(b, 200, f->unique);
+	} else {
+		p64(b, FE_BLOCKS, f->blocks);
+		u26_put_time(b + FE_ATIME, f->sec, f->nsec);
+		u26_put_time(b + FE_MTIME, f->sec, f->nsec);
+		u26_put_time(b + FE_ATTRTIME, f->sec, f->nsec);
+		p32(b, 108, 1);
+		put_regid(b + 128, "*udf26");
+		p64(b, 160, f->unique);
+	}
+	return efe ? EFE_SIZE : FE_SIZE;
+}
+
+void u26_fe_finish(u8 *b, int efe, u16 version, u32 loc, u32 ad_len)
+{
+	u32 hdr = efe ? EFE_SIZE : FE_SIZE;
+
+	p32(b, efe ? EFE_AD_LEN : FE_AD_LEN, ad_len);
+	u26_tag_set(b, efe ? U26_EFE : U26_FE, version, loc, hdr + ad_len);
+}

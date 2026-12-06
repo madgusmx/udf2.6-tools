@@ -1,0 +1,94 @@
+# udf26 kernel module: writing (K2)
+
+K1 reads UDF 2.01/2.50/2.60. K2 makes the module write, first on the
+current Debian kernel, so that it can then be carried back to old kernels
+(2.4, 2.6) where FUSE is not an option. The goal of K2: mount a disk image,
+a USB stick, a DVD+RW or a BD-RE read-write with the module, change it, and
+have Windows, udfinfo and udf26fs read the result.
+
+## Split: portable core and per-kernel glue
+
+The split K1 made is kept and extended:
+
+- `kernel/core/` - portable C89, no kernel API (declarations at the top of
+  blocks, no `//`, gcc 2.95 friendly). It knows the on-disk format and the
+  write logic. It reaches blocks only through callbacks the glue provides:
+
+  ```c
+  struct u26_io {
+      void *ctx;
+      int  (*get)(void *ctx, u64 block, u8 **data, void **handle);   /* read, pin */
+      int  (*getz)(void *ctx, u64 block, u8 **data, void **handle);  /* new block: zeros, no read */
+      void (*dirty)(void *ctx, void *handle);
+      void (*put)(void *ctx, void *handle);
+  };
+  ```
+
+  On Linux the glue maps them to buffer heads (`sb_bread`, `sb_getblk`,
+  `mark_buffer_dirty`, `brelse`), which exist with the same meaning from 2.0
+  to 6.x. The userspace tests map them to an image file in memory.
+
+- the glue (`super.c`, `inode.c`, `dir.c`, `file.c`) - VFS operations for one
+  kernel generation, locking, the page cache, mount options.
+
+The same core code is then built three ways: in the 6.x module, in the
+userspace unit tests (`tests/unit/test_kcore.c`, checked with udfinfo and
+our userspace volume layer), and later in the 2.4/2.6 modules.
+
+## What the core does
+
+1. **Descriptors out:** tag with CRC and checksum, file entry and extended
+   file entry, file identifier descriptors, short and long allocation
+   descriptors, allocation extent descriptors, the integrity descriptor.
+2. **Space:** the physical partition's space bitmap and, on 2.50+, the
+   metadata partition's bitmap file, loaded at mount, changed in memory,
+   written back by `sync_fs` and at unmount. First-fit allocation near a goal
+   (the file's last block), as the userspace allocator.
+3. **Files:** create, write (embedded data turned into extents when it no
+   longer fits in the entry), truncate, delete; extents merged when
+   contiguous; holes.
+4. **Directories:** add an entry (in a free deleted slot of the right size,
+   or at the end), remove (deleted flag, as Windows and the in-tree udf do),
+   rename, link counts, `..`.
+5. **Integrity:** the volume is marked open at the first change and closed
+   with the free space and file counts at unmount, so that a crash leaves a
+   volume that every implementation knows to check. Unique IDs from the
+   integrity descriptor's next unique ID.
+
+## Media, in order
+
+1. **Disk images, USB sticks, disks** (any block size).
+2. **DVD+RW, BD-RE, DVD-RAM:** the drive takes 2048-byte writes anywhere and
+   does its own read-modify-write of the 32 or 64 KB unit; the sr driver
+   passes them through. Slow on scattered writes, but correct.
+3. **DVD-RW fully formatted (restricted overwrite):** the drive refuses
+   writes not aligned to 16-block packets (05/21/02), so the module must
+   write whole packets: writeback in 32 KB clusters, reading the rest of a
+   packet first. After 2.
+4. **Write-once (DVD±R, BD-R, VAT) and damaged zones** in the kernel: later.
+   Neither is needed to share discs with Windows; both are delicate.
+
+Not in the module: speed limiting, formatting, closing sessions. Those stay
+in userspace (`udf-drive`, `mkudf26`, `dd.optical.drive`), run before
+mounting.
+
+## Order of work
+
+1. Core: descriptor encoders and their round-trip tests (encode, then
+   decode with the K1 core and with the userspace volume layer).
+2. Core: bitmaps and allocation, with a userspace image test.
+3. Core: file write and truncate; directory add/remove; integrity
+   open/close. A userspace driver of the core that replays random
+   operations against a model, then udfinfo and udf26fs check the image.
+4. Glue 6.x: write paths through the page cache, inode and directory
+   operations, `sync_fs`, remount, statfs. VM tests: the K1 suite plus
+   write tests (rsync of real trees, then udf26fs and udfinfo compare;
+   Windows reads the image).
+5. Optical media 2, then 3.
+
+## Licensing
+
+The module is GPL-2.0-or-later (pending the author's confirmation); the
+userspace tools are GPL-3.0. Code is not copied from the userspace driver
+into the module; the core is written for the kernel's constraints, and the
+userspace driver serves as the reference its output is checked against.

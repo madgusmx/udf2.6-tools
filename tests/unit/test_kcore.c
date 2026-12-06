@@ -20,6 +20,14 @@ static int fails;
 
 static void put16(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
 
+static int kc_add(void *ctx, const struct u26_ext *e)
+{
+    struct { struct u26_ext e[4]; int n; } *x = ctx;
+    if (x->n < 4)
+        x->e[x->n++] = *e;
+    return 0;
+}
+
 int main(void)
 {
     /* tag: a descriptor checked by the core is the one the userspace code made */
@@ -80,6 +88,98 @@ int main(void)
     const u8 sr[] = { 3, 0, 0, 0, 5, 2, 0, 0, 8, 'y', 4, 0, 0, 0, 5, 2, 0, 0, 8, 'z' };
     n = u26_symlink(sr, sizeof(sr), out, sizeof(out));
     CHECK(!strcmp(out, "../y/./z"), "symlink rel: '%s'", out);
+
+    /* ---- K2 encoders: what they write, the K1 decoders read back ---- */
+
+    /* tag: valid, and its CRC is the userspace one */
+    u8 t2[2048];
+    memset(t2, 0, sizeof(t2));
+    for (int i = 16; i < 512; i++)
+        t2[i] = (u8)(i * 13 + 1);
+    u26_tag_set(t2, U26_FE, 3, 4242, 512);
+    CHECK(u26_tag_ok(t2, 2048, U26_FE, 4242), "u26_tag_set: tag rejected");
+    CHECK((t2[8] | t2[9] << 8) == udf_crc_itu(t2 + 16, 512 - 16), "u26_tag_set: CRC differs from userspace");
+
+    /* time: round trip, before and after 1970, leap day, end of day */
+    const s64 secs[] = { 0, 951782400 /* 2000-02-29 */, 1798761599 /* 2026-12-31 23:59:59 */,
+                         -86401, 4102444800LL /* 2100-01-01 */ };
+    for (unsigned k = 0; k < sizeof(secs) / sizeof(secs[0]); k++) {
+        u8 tm[12];
+        s64 back;
+        long ns;
+        u26_put_time(tm, secs[k], 123456000);
+        u26_time(tm, &back, &ns);
+        CHECK(back == secs[k] && ns == 123456000, "time %lld: back %lld.%09ld", (long long)secs[k],
+              (long long)back, ns);
+    }
+
+    /* names: UTF-8 to CS0 and back (8-bit, 16-bit, a surrogate pair), errors */
+    const char *names[] = { "hello.txt", "Año ñandú", "日本語", "smile \xF0\x9F\x99\x82" };
+    for (unsigned k = 0; k < 4; k++) {
+        u8 cs[256];
+        char back[512];
+        int l = u26_utf8_to_cs0(names[k], (int)strlen(names[k]), cs, sizeof(cs));
+        CHECK(l > 1, "utf8_to_cs0(%s) = %d", names[k], l);
+        int bl = u26_cs0_to_utf8(cs, l, back, sizeof(back));
+        CHECK(bl == (int)strlen(names[k]) && !memcmp(back, names[k], (size_t)bl), "name %s came back as %.*s",
+              names[k], bl, back);
+        CHECK(cs[0] == (k < 2 ? 8 : 16), "name %s: compression %u", names[k], cs[0]);
+    }
+    {
+        u8 cs[256];
+        char longname[300];
+        memset(longname, 'a', sizeof(longname));
+        CHECK(u26_utf8_to_cs0("\xC3", 1, cs, sizeof(cs)) == -U26_EINVAL, "malformed UTF-8 accepted");
+        CHECK(u26_utf8_to_cs0(longname, 300, cs, 255) == -U26_ENAMETOOLONG, "name too long accepted");
+    }
+
+    /* FID: parsed back */
+    {
+        u8 d[2048], cs[256];
+        struct u26_fid f;
+        int l = u26_utf8_to_cs0("Año", 4, cs, sizeof(cs));
+        u32 fl = u26_put_fid(d, 3, 99, U26_FIDC_DIRECTORY, cs, (u8)l, 1234, 1, 77);
+        CHECK(fl == u26_fid_len((u32)l) && fl % 4 == 0, "FID length %u", fl);
+        CHECK(u26_tag_ok(d, 2048, U26_FID, 99), "FID tag rejected");
+        CHECK(u26_fid(d, 0, fl, &f) == fl && f.lbn == 1234 && f.pref == 1 && f.chars == U26_FIDC_DIRECTORY &&
+              f.name_len == l && !memcmp(f.name, cs, (size_t)l), "FID parsed back wrong");
+    }
+
+    /* file entry and extended file entry with two short ADs: parsed back */
+    for (int efe = 0; efe < 2; efe++) {
+        u8 fe[2048];
+        struct u26_fe got;
+        struct u26_fe_new nf;
+        memset(&nf, 0, sizeof(nf));
+        nf.efe = efe;
+        nf.ftype = U26_FT_FILE;
+        nf.icbflags = U26_AD_SHORT;
+        nf.uid = 1000;
+        nf.gid = 100;
+        nf.perms = 0x14A5;
+        nf.links = 1;
+        nf.size = 3 * 2048 + 10;
+        nf.blocks = 4;
+        nf.unique = 16;
+        nf.sec = 1798761599;
+        u32 off = u26_put_fe(fe, 2048, &nf);
+        u26_put_short_ad(fe + off, 2 * 2048, U26_EXT_RECORDED, 500);
+        u26_put_short_ad(fe + off + 8, 2048 + 10, U26_EXT_RECORDED, 900);
+        u26_fe_finish(fe, efe, 3, 321, 16);
+        CHECK(u26_parse_fe(fe, 2048, 321, &got) == 0, "%s: rejected", efe ? "EFE" : "FE");
+        CHECK(got.ftype == U26_FT_FILE && got.adtype == U26_AD_SHORT && got.uid == 1000 && got.gid == 100 &&
+              got.perms == 0x14A5 && got.links == 1 && got.size == nf.size && got.blocks == 4 && got.ad_len == 16,
+              "%s parsed back wrong", efe ? "EFE" : "FE");
+        s64 mt;
+        long mns;
+        u26_time(got.mtime, &mt, &mns);
+        CHECK(mt == nf.sec, "%s: mtime %lld", efe ? "EFE" : "FE", (long long)mt);
+        struct { struct u26_ext e[4]; int n; } ex = { .n = 0 };
+        struct u26_ext next;
+        int r = u26_parse_ads(fe, got.ad_off, got.ad_len, got.adtype, 1, 2048, kc_add, &ex, &next);
+        CHECK(r == 0 && ex.n == 2 && ex.e[0].lbn == 500 && ex.e[0].len == 2 && ex.e[1].lbn == 900 &&
+              ex.e[1].len == 2, "%s: ADs parsed back wrong (r %d, n %d)", efe ? "EFE" : "FE", r, ex.n);
+    }
 
     printf("test_kcore: %s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
