@@ -1,0 +1,55 @@
+# Kernel module (F7)
+
+Goal: the Linux kernel itself reads and writes UDF 2.01, 2.50 and 2.60
+volumes, on every medium the FUSE driver handles, with the same rules
+(write speed, verification, damaged zones), and on as many kernel versions
+as practical, from 2.4 on.
+
+The in-tree `udf` driver reads 2.50/2.60 but writes only up to 2.01, and on
+optical media only through packet writing. The module registers its own
+file system type, **`udf26`**, so both can coexist: `mount -t udf26`.
+
+## License
+
+The kernel loads GPL-compatible modules only (GPL-2). The module's sources
+are **GPL-2.0-or-later**: usable in the kernel, and compatible with the
+GPL-3 userspace. Code of the userspace driver is not copied into the module
+unless relicensed the same way by its author; on-disk constants are
+restated in `kernel/udf26.h`.
+
+## Design
+
+- **Classic block API** (buffer heads, `get_block`, `mpage`/`block_read_full_*`)
+  rather than iomap: it exists from 2.4 to today, which keeps the port to
+  old kernels small. Version differences live in `kernel/compat.h`.
+- **Block size** = the UDF logical block size, found by probing the anchor
+  (256, N-256, N) with each size the device allows.
+- **Partition maps**: physical; metadata (2.50+: the metadata file's
+  extents map metadata blocks; the mirror is used when the main file entry
+  cannot be read); virtual (VAT, write-once) and sparable later.
+- **Inode numbers** come from the file entry's location (partition, block),
+  as in the FUSE driver.
+- **Names**: OSTA CS0 (compression 8 and 16) to UTF-8.
+- **Writing** (K2 on): the page cache and buffer heads for random-access
+  devices; optical media need whole write units (packets) and the drive's
+  MMC commands: an own packet layer below the file system, with the
+  verification and damaged zones of `docs/DAMAGED_ZONES.md`.
+
+## Phases
+
+| Phase | Scope | State |
+|-------|-------|-------|
+| K1 | Read-only: anchors, volume descriptors, partition maps (physical, metadata with its mirror), file set, directories, files (short/long ADs, extent chains, embedded data), symbolic links, timestamps, permissions, `statfs` | done: Linux 6.12; t05 (2.01, 2.50, 2.60; 512, 2048, 4096-byte blocks) and a real DVD-RW, identical to udf26fs |
+| K1.1 | VAT (write-once discs), sparable partitions, devices (major/minor from the extended attribute), named streams | |
+| K2 | Write on random-access devices: allocation (space bitmaps, metadata partition), file entries, directories, integrity descriptor, Non-Allocatable Space respected | |
+| K3 | Rewritable optical media: packets, write speed rule, verification, damaged zones | |
+| K4 | Write-once media (VAT) | |
+| K5 | Older kernels: per branch, the latest release first, then the first, then one in the middle; compatibility table; automated | |
+
+## Testing
+
+Only in the test VM (never on the workstation): `tests/vm/` builds the
+module there against the running kernel, loads it, and checks it against
+images made by `mkudf26` and the FUSE driver, and against real discs: every
+file read through `udf26` must match what the FUSE driver and the in-tree
+`udf` read.

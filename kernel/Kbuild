@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+obj-m := udf26.o
+udf26-y := super.o inode.o dir.o unicode.o
