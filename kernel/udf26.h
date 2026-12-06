@@ -7,6 +7,7 @@
 #define UDF26_H
 
 #include <linux/fs.h>
+#include <linux/mutex.h>
 #include <linux/types.h>
 #include "udf26_core.h"
 
@@ -20,16 +21,18 @@ struct udf26_sb_info {
 	kuid_t  uid;                /* for files without an owner */
 	kgid_t  gid;
 	char    volume_id[64];
+	/* writing (K2) */
+	struct mutex lock;          /* every change and every extent lookup */
+	struct u26_io io;
+	struct u26_rw rw;
+	int     writable;           /* rw set up: bitmaps loaded, volume marked open */
+	u8     *scratch;            /* one block for the core, under lock */
+	u16     fe_pref;            /* where new entries and directories go (metadata map or physical) */
+	u16     data_pref;          /* where file data goes (physical) */
 };
 
 struct udf26_inode_info {
-	u32  lbn;                   /* the file entry */
-	u16  pref;
-	u8   ftype;
-	u8   adtype;
-	u8  *idata;                 /* embedded contents (i_size bytes) */
-	struct u26_ext *ext;
-	u32  next, cap;
+	struct u26_node node;       /* lbn, pref, type, extents (node.f), embedded data (node.idata) */
 	struct inode vfs_inode;
 };
 
@@ -45,12 +48,21 @@ static inline unsigned long udf26_ino(u16 pref, u32 lbn)
 
 /* super.c */
 int  udf26_map(struct super_block *sb, u16 pref, u32 lbn, sector_t *block);
+int  udf26_errno(int core_err);
 
 /* inode.c */
 struct inode *udf26_iget(struct super_block *sb, u16 pref, u32 lbn);
+struct inode *udf26_new_inode(struct inode *dir, umode_t mode, u8 ftype);
+void udf26_set_ops(struct inode *in);
 int  udf26_read_contents(struct inode *in, u8 **out);
+int  udf26_ext_room(struct udf26_inode_info *ui, u32 more);
+void udf26_node_from_vfs(struct inode *in);
+int  udf26_write_inode(struct inode *in, struct writeback_control *wbc);
+void udf26_evict_inode(struct inode *in);
+int  udf26_setattr(struct mnt_idmap *idmap, struct dentry *de, struct iattr *attr);
 extern const struct address_space_operations udf26_aops;
 extern const struct file_operations udf26_file_ops;
+extern const struct inode_operations udf26_file_iops;
 extern const struct inode_operations udf26_symlink_iops;
 
 /* dir.c */

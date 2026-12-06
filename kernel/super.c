@@ -3,7 +3,8 @@
  * super.c - udf26 glue for Linux 6.x: mount, block mapping, the module.
  * The on-disk format is parsed by the portable core (core/udf26_core.c).
  *
- * K1: read-only.
+ * K1 read; K2 writes (images, disks, and optical media the drive rewrites
+ * in place: DVD+RW, BD-RE, DVD-RAM).
  */
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
@@ -12,9 +13,56 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
+#include <linux/writeback.h>
 #include "udf26.h"
 
 static struct kmem_cache *udf26_inode_cache;
+
+/* The core's error codes are the Linux errno values (negated). */
+int udf26_errno(int core_err)
+{
+	return core_err;
+}
+
+/* ---- block I/O for the core: whole blocks through the buffer cache ---- */
+
+static int io_read(void *ctx, u64 block, u8 *buf)
+{
+	struct super_block *sb = ctx;
+	struct buffer_head *bh = sb_bread(sb, block);
+
+	if (!bh)
+		return -EIO;
+	memcpy(buf, bh->b_data, sb->s_blocksize);
+	brelse(bh);
+	return 0;
+}
+
+static int io_write(void *ctx, u64 block, const u8 *buf)
+{
+	struct super_block *sb = ctx;
+	struct buffer_head *bh = sb_getblk(sb, block);
+
+	if (!bh)
+		return -ENOMEM;
+	lock_buffer(bh);
+	memcpy(bh->b_data, buf, sb->s_blocksize);
+	set_buffer_uptodate(bh);
+	unlock_buffer(bh);
+	mark_buffer_dirty(bh);
+	brelse(bh);
+	return 0;
+}
+
+static void *io_alloc(void *ctx, u32 bytes)
+{
+	return kvzalloc(bytes, GFP_NOFS);
+}
+
+static void io_free(void *ctx, void *p)
+{
+	kvfree(p);
+}
 
 int udf26_map(struct super_block *sb, u16 pref, u32 lbn, sector_t *block)
 {
@@ -37,6 +85,7 @@ static int load_meta_file(struct super_block *sb, struct u26_pmap *pm, u32 lbn)
 		return -EIO;
 	kfree(pm->meta);
 	pm->meta = kcalloc(max, sizeof(*pm->meta), GFP_KERNEL);
+	pm->meta_cap = max;
 	err = pm->meta ? u26_meta_extents((u8 *)bh->b_data, sb->s_blocksize, lbn, pm->meta, max, &pm->nmeta)
 		       : -ENOMEM;
 	brelse(bh);
@@ -270,6 +319,15 @@ static int udf26_statfs(struct dentry *d, struct kstatfs *st)
 	st->f_bsize = sb->s_blocksize;
 	st->f_blocks = sbi->total_blocks;
 	st->f_bfree = st->f_bavail = sbi->free_blocks;
+	if (sbi->writable) {
+		mutex_lock(&sbi->lock);
+		st->f_bfree = 0;
+		for (int p = 0; p < sbi->vol.npmaps; p++)
+			if (sbi->vol.pmaps[p].kind == U26_PM_PHYS && sbi->rw.bm[p].loaded)
+				st->f_bfree += sbi->rw.bm[p].bm.nfree;
+		st->f_bavail = st->f_bfree;
+		mutex_unlock(&sbi->lock);
+	}
 	st->f_namelen = 255 * 3;    /* 255 characters, UTF-8 */
 	return 0;
 }
@@ -279,9 +337,7 @@ static struct inode *udf26_alloc_inode(struct super_block *sb)
 	struct udf26_inode_info *ui = alloc_inode_sb(sb, udf26_inode_cache, GFP_KERNEL);
 	if (!ui)
 		return NULL;
-	ui->idata = NULL;
-	ui->ext = NULL;
-	ui->next = ui->cap = 0;
+	memset(&ui->node, 0, sizeof(ui->node));
 	ui->vfs_inode.i_link = NULL;
 	return &ui->vfs_inode;
 }
@@ -289,8 +345,9 @@ static struct inode *udf26_alloc_inode(struct super_block *sb)
 static void udf26_free_inode(struct inode *in)
 {
 	struct udf26_inode_info *ui = UDF26_I(in);
-	kfree(ui->idata);
-	kfree(ui->ext);
+	kfree(ui->node.idata);
+	kfree(ui->node.f.ext);
+	kvfree(ui->node.aed);
 	if (S_ISLNK(in->i_mode))
 		kfree(in->i_link);
 	kmem_cache_free(udf26_inode_cache, ui);
@@ -306,16 +363,153 @@ static void free_sbi(struct udf26_sb_info *sbi)
 	kfree(sbi);
 }
 
+static void now(s64 *sec, long *nsec)
+{
+	struct timespec64 t;
+
+	ktime_get_real_ts64(&t);
+	*sec = t.tv_sec;
+	*nsec = t.tv_nsec;
+}
+
+/* Is the medium one this module may write? Optical: only what the drive
+ * rewrites in place, block by block (DVD-RW needs aligned packets: later). */
+static const char *medium_refused(struct super_block *sb)
+{
+	struct cdrom_device_info *cdi = disk_to_cdi(sb->s_bdev->bd_disk);
+
+	if (!cdi)
+		return NULL;
+	switch (cdi->mmc3_profile) {
+	case 0x12:                      /* DVD-RAM */
+	case 0x1A:                      /* DVD+RW */
+	case 0x43:                      /* BD-RE */
+		return NULL;
+	case 0x13:
+		return "DVD-RW in restricted overwrite needs aligned writes (not yet in the module; use udf26fs)";
+	default:
+		return "this optical medium is not rewritable in place (use udf26fs)";
+	}
+}
+
+/* Does the metadata mirror have blocks of its own (a copy to keep up to date)? */
+static int mirror_is_copy(struct super_block *sb, struct u26_pmap *pm)
+{
+	struct u26_vol *vol = &UDF26_SB(sb)->vol;
+	struct buffer_head *bh;
+	struct u26_ext *m;
+	u32 n, max = sb->s_blocksize / 8;
+	int copy = 1;
+
+	if (pm->mirror_file == pm->meta_file)
+		return 0;
+	bh = sb_bread(sb, vol->pmaps[pm->phys].start + pm->mirror_file);
+	m = kcalloc(max, sizeof(*m), GFP_KERNEL);
+	if (bh && m && !u26_meta_extents((u8 *)bh->b_data, sb->s_blocksize, pm->mirror_file, m, max, &n) &&
+	    n == pm->nmeta) {
+		copy = 0;
+		for (u32 i = 0; i < n; i++)
+			if (m[i].lbn != pm->meta[i].lbn || m[i].len != pm->meta[i].len)
+				copy = 1;
+	}
+	kfree(m);
+	brelse(bh);
+	return copy;
+}
+
+static int start_writing(struct super_block *sb)
+{
+	struct udf26_sb_info *sbi = UDF26_SB(sb);
+	const char *why = medium_refused(sb);
+	s64 sec;
+	long ns;
+	int err;
+
+	if (why) {
+		pr_notice("udf26: %s; mounting read-only\n", why);
+		return -EROFS;
+	}
+	for (int p = 0; p < sbi->vol.npmaps; p++)
+		if (sbi->vol.pmaps[p].kind == U26_PM_META)
+			sbi->vol.pmaps[p].dup = mirror_is_copy(sb, &sbi->vol.pmaps[p]);
+	if (!sbi->scratch && !(sbi->scratch = kmalloc(sb->s_blocksize, GFP_KERNEL)))
+		return -ENOMEM;
+	mutex_lock(&sbi->lock);
+	err = u26_rw_setup(&sbi->rw, &sbi->vol, &sbi->io);
+	if (!err) {
+		now(&sec, &ns);
+		err = u26_rw_sync(&sbi->rw, &sbi->vol, &sbi->io, 0, sec, ns);     /* marked open */
+	}
+	if (err)
+		u26_rw_release(&sbi->rw, &sbi->io);
+	else
+		sbi->writable = 1;
+	mutex_unlock(&sbi->lock);
+	if (err == -EUCLEAN)
+		pr_notice("udf26: the volume was not closed cleanly (check it with fsck); mounting read-only\n");
+	else if (err == -EROFS)
+		pr_notice("udf26: this volume cannot be written yet (write-once, sparable, read-only partition or a separate metadata mirror); mounting read-only\n");
+	else if (err)
+		pr_err("udf26: cannot prepare the volume for writing (%d); mounting read-only\n", err);
+	if (!err)
+		sync_blockdev(sb->s_bdev);
+	return err;
+}
+
+/* write everything back and mark the volume closed */
+static void stop_writing(struct super_block *sb)
+{
+	struct udf26_sb_info *sbi = UDF26_SB(sb);
+	s64 sec;
+	long ns;
+	int err;
+
+	if (!sbi->writable)
+		return;
+	mutex_lock(&sbi->lock);
+	now(&sec, &ns);
+	err = u26_rw_sync(&sbi->rw, &sbi->vol, &sbi->io, 1, sec, ns);
+	if (err)
+		pr_err("udf26: cannot close the volume (%d)\n", err);
+	u26_rw_release(&sbi->rw, &sbi->io);
+	sbi->writable = 0;
+	mutex_unlock(&sbi->lock);
+	sync_blockdev(sb->s_bdev);
+}
+
+static int udf26_sync_fs(struct super_block *sb, int wait)
+{
+	struct udf26_sb_info *sbi = UDF26_SB(sb);
+	s64 sec;
+	long ns;
+	int err = 0;
+
+	if (!sbi->writable)
+		return 0;
+	mutex_lock(&sbi->lock);
+	now(&sec, &ns);
+	err = u26_rw_sync(&sbi->rw, &sbi->vol, &sbi->io, 0, sec, ns);
+	mutex_unlock(&sbi->lock);
+	return udf26_errno(err);
+}
+
 static void udf26_put_super(struct super_block *sb)
 {
-	free_sbi(UDF26_SB(sb));
+	struct udf26_sb_info *sbi = UDF26_SB(sb);
+
+	stop_writing(sb);
+	kfree(sbi->scratch);
+	free_sbi(sbi);
 	sb->s_fs_info = NULL;
 }
 
 static const struct super_operations udf26_sops = {
 	.alloc_inode = udf26_alloc_inode,
 	.free_inode  = udf26_free_inode,
+	.write_inode = udf26_write_inode,
+	.evict_inode = udf26_evict_inode,
 	.put_super   = udf26_put_super,
+	.sync_fs     = udf26_sync_fs,
 	.statfs      = udf26_statfs,
 };
 
@@ -339,7 +533,8 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 	}
 	vol = &sbi->vol;
 	sb->s_fs_info = sbi;
-	sb->s_flags |= SB_RDONLY;                   /* K1 */
+	mutex_init(&sbi->lock);
+	sbi->io = (struct u26_io){ sb, io_read, io_write, io_alloc, io_free };
 	sb->s_magic = UDF26_MAGIC;
 	sb->s_op = &udf26_sops;
 	sb->s_time_gran = 1000;
@@ -389,6 +584,13 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 	}
 	read_lvid(sb);
 	u26_dstring(v->volid, 32, sbi->volume_id, sizeof(sbi->volume_id));
+	sbi->fe_pref = sbi->data_pref = 0;
+	for (int i = vol->npmaps - 1; i >= 0; i--)
+		if (vol->pmaps[i].kind == U26_PM_PHYS)
+			sbi->data_pref = sbi->fe_pref = i;
+	for (int i = 0; i < vol->npmaps; i++)
+		if (vol->pmaps[i].kind == U26_PM_META)
+			sbi->fe_pref = i;
 
 	err = udf26_map(sb, vol->fsd_pref, vol->fsd_lbn, &blk);
 	if (err)
@@ -414,7 +616,10 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 		goto fail;
 	}
 	kfree(v);
-	pr_info("udf26: mounted '%s' read-only (block size %lu)\n", sbi->volume_id, sb->s_blocksize);
+	if (!sb_rdonly(sb) && start_writing(sb))
+		sb->s_flags |= SB_RDONLY;
+	pr_info("udf26: mounted '%s' %s (block size %lu)\n", sbi->volume_id, sb_rdonly(sb) ? "read-only" : "read-write",
+		sb->s_blocksize);
 	return 0;
 fail:
 	kfree(v);
@@ -428,8 +633,24 @@ static int udf26_get_tree(struct fs_context *fc)
 	return get_tree_bdev(fc, udf26_fill_super);
 }
 
+static int udf26_reconfigure(struct fs_context *fc)
+{
+	struct super_block *sb = fc->root->d_sb;
+	int ro = !!(fc->sb_flags & SB_RDONLY);
+
+	sync_filesystem(sb);
+	if (ro == sb_rdonly(sb))
+		return 0;
+	if (ro) {
+		stop_writing(sb);
+		return 0;
+	}
+	return start_writing(sb) ? -EROFS : 0;
+}
+
 static const struct fs_context_operations udf26_ctx_ops = {
-	.get_tree = udf26_get_tree,
+	.get_tree    = udf26_get_tree,
+	.reconfigure = udf26_reconfigure,
 };
 
 static int udf26_init_fs_context(struct fs_context *fc)

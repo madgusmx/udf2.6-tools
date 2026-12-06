@@ -346,6 +346,19 @@ int main(void)
               "extent table overflow not refused cleanly");
     }
 
+    /* symlink contents: encoded, decoded back */
+    {
+        const char *paths[] = { "/etc/x", "../y/./z", "a//b/", "/", "año/日本" };
+        const char *norm[] = { "/etc/x", "../y/./z", "a/b", "/", "año/日本" };
+        for (int k = 0; k < 5; k++) {
+            u8 sl[512];
+            char back[512];
+            int l = u26_symlink_encode(paths[k], (int)strlen(paths[k]), sl, sizeof(sl));
+            int bl = l >= 0 ? u26_symlink(sl, (u32)l, back, sizeof(back)) : -1;
+            CHECK(bl >= 0 && !strcmp(back, norm[k]), "symlink %s came back as '%s' (%d)", paths[k], bl >= 0 ? back : "", l);
+        }
+    }
+
     printf("test_kcore: %s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
 }

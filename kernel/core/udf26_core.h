@@ -309,10 +309,23 @@ struct u26_node {
 	u16 parent_pref;
 	struct u26_file f;
 	u8 *idata;                  /* in-ICB contents */
+	u32 *aed;                   /* allocation extent descriptor blocks (node's partition), via io->alloc */
+	u32 naed, aedcap;
+	struct u26_space *sp;       /* where blocks come from and go back (NULL: read-only) */
 };
+/* Fill a node's fields (not its extents or contents) from an entry already
+ * parsed: b its block, fe what u26_parse_fe gave. */
+void u26_node_meta(struct u26_node *n, const u8 *b, const struct u26_fe *fe, u16 pref, u32 lbn);
+/* Record an allocation extent descriptor block of the node (as its list is read). */
+int  u26_node_aed_push(const struct u26_io *io, struct u26_node *n, u32 lbn);
+/* The node's blocks, descriptor blocks and entry go back to n->sp. */
+void u26_node_free_space(struct u26_node *n, unsigned bs);
+/* Unix mode bits to UDF permissions and ICB flags (setuid, setgid, sticky). */
+void u26_mode_to_perms(unsigned mode, u32 *perms, u16 *icbflags);
 /* b: a block buffer of the caller (scratch). */
 int  u26_node_load(const struct u26_vol *vol, const struct u26_io *io, u16 pref, u32 lbn, struct u26_node *n, u8 *b);
-/* Write the entry: fresh = a new one (else the block is read and patched,
+/* Write the entry (allocation descriptors continued in allocation extent
+ * descriptors when they do not fit): fresh = a new one (else the block is read and patched,
  * keeping its extended attributes and what this code does not know). */
 int  u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *n, u8 *b, int fresh);
 /* A directory's contents into d[0, cap) (cap a whole number of blocks). */
@@ -369,6 +382,14 @@ void u26_rw_release(struct u26_rw *rw, const struct u26_io *io);
 int  u26_rw_sync(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_io *io, int close, s64 sec, long nsec);
 /* The next unique ID (skipping 0-15 in the low 32 bits, as FIDs keep those). */
 u64  u26_rw_unique(struct u26_rw *rw);
+
+/* A path to symbolic link contents (ECMA-167 4/14.16 components): its length. */
+int  u26_symlink_encode(const char *path, int len, u8 *out, u32 cap);
+/* A moved directory's parent entry now names (pref, lbn). */
+int  u26_dir_set_parent(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *dir, u8 *d, u32 cap,
+			u32 lbn, u16 pref, u32 unique, u8 *b);
+/* 1 if directory contents d[0, n) hold no live entries but the parent. */
+int  u26_dir_empty(const u8 *d, u32 n);
 
 /* error codes returned by the core (negated by the glue's errno values) */
 #define U26_EIO        5
