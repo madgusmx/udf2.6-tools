@@ -1,0 +1,27 @@
+#!/usr/bin/make -f
+# udf26: one architecture-independent package holding the source; the
+# programs are built by its postinst, the kernel module by DKMS.
+include /usr/share/dpkg/pkg-info.mk
+SRC := debian/udf26/usr/src/udf26-$(DEB_VERSION_UPSTREAM)
+
+%:
+	dh $@
+
+# nothing is compiled here: everything is built on the installing machine
+override_dh_auto_build:
+override_dh_auto_test:
+
+override_dh_auto_install:
+	install -d $(SRC)
+	cp -a Makefile src include tools kernel man $(SRC)/
+	rm -f $(SRC)/kernel/*.o $(SRC)/kernel/*.ko $(SRC)/kernel/*.mod* $(SRC)/kernel/core/*.o \
+		$(SRC)/kernel/modules.order $(SRC)/kernel/Module.symvers
+	install -d debian/udf26/usr/bin debian/udf26/usr/sbin
+	for p in udf26fs mkudf26 udf-drive udf-inspect udf26-unlock; do \
+		ln -s ../lib/udf26/bin/$$p debian/udf26/usr/bin/$$p; done
+	ln -s ../lib/udf26/bin/udf26-unlock debian/udf26/usr/sbin/mount.udf26
+	install -D -m 644 debian/cdrecord-net-archive-keyring.gpg \
+		debian/udf26/usr/share/keyrings/cdrecord-net-archive-keyring.gpg
+
+override_dh_dkms:
+	dh_dkms -V $(DEB_VERSION_UPSTREAM)

@@ -155,7 +155,9 @@ writes too):
 - the module's encryption on several CPUs for fast disks (`plain` mode),
   as dm-crypt does with per-CPU work queues;
 - no fixed limit of 8 packet devices;
-- encrypt packet N+1 while the drive writes packet N. Today cryptsetup does it on our
+- encrypt packet N+1 while the drive writes packet N.
+- VM tests that share the loaded module (no reload), to test two drives
+  at once through the module. Today cryptsetup does it on our
   discs: after `cryptsetup luksAddKey` udf26fs opens with the new passphrase,
   and after `cryptsetup luksKillSlot` of the first one, no longer with it
   (checked in the VM).

@@ -7,7 +7,7 @@
 
 # Project information
 PROJECT_NAME := udf2.6-tools
-VERSION := 0.4.0
+VERSION := 0.5.0
 
 # Compiler and tools
 CC := gcc
@@ -51,12 +51,19 @@ CFLAGS += -DUDF_VERSION='"$(VERSION)"'
 # Linker flags
 LDFLAGS := $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread
 
+# Extra flags from a packager (Debian: dpkg-buildflags, hardening)
+CFLAGS += $(EXTRA_CFLAGS)
+LDFLAGS += $(EXTRA_LDFLAGS)
+
 # Debug vs Release
 ifdef DEBUG
     CFLAGS += -g -O0 -DDEBUG -fsanitize=address -fsanitize=undefined
     LDFLAGS += -fsanitize=address -fsanitize=undefined
 else ifdef RELEASE
     CFLAGS += -O3 -march=native -DNDEBUG
+else ifdef PACKAGE
+    # packages run on other machines: no -march=native
+    CFLAGS += -O2 -g -DNDEBUG
 else
     # Default: debug
     CFLAGS += -g -O0 -DDEBUG
@@ -133,7 +140,7 @@ tools: $(TOOL_BINS)
 $(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS) | $(BIN_DIR)/tools
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools
-	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) -pthread -o $@
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) -pthread $(EXTRA_LDFLAGS) -o $@
 
 # ============================================================================
 # Tests

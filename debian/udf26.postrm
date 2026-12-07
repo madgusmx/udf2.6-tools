@@ -1,0 +1,15 @@
+#!/bin/sh
+# The programs the postinst built are not dpkg's files: remove them.
+set -e
+
+case "$1" in
+    remove)
+        rm -rf /usr/lib/udf26 /var/lib/udf26/build ;;
+    purge)
+        rm -rf /usr/lib/udf26 /var/lib/udf26
+        rm -f /etc/apt/sources.list.d/cdrecord-net.sources ;;
+esac
+
+#DEBHELPER#
+
+exit 0
