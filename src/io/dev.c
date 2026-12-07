@@ -253,6 +253,20 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
             dev->seq_grow = true;
             atomic_store(&dev->seq_end, m->next_writable);
         }
+        if (!read_only && m->writable && !m->cd_packet && m->profile == MMC_PROF_CD_RW &&
+            m->fixed_packet && m->packet_size) {
+            /* a CD-RW formatted in fixed packets: the drive takes packet
+             * writes only in that recording mode, and it does not keep
+             * it (the formatting tool's setting is gone after a reset) */
+            uint8_t sk[3] = { 0 };
+            int e = udf_mmc_set_incremental(fd, m->packet_size, sk);
+            if (e) {
+                fprintf(stderr, "udf: cannot select fixed-packet recording: %s (sense %02X/%02X/%02X)\n",
+                        strerror(-e), sk[0], sk[1], sk[2]);
+                m->writable = false;
+                m->why_not = "the drive refused fixed-packet recording";
+            }
+        }
         /* Write-once disc: recorded up to the next writable address; the
          * open track may grow to its end. Reads past what is recorded give
          * zeros, rewrites are refused (see udf_dev_set_write_once). */

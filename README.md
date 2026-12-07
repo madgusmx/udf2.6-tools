@@ -145,9 +145,12 @@ so that it can be carried back to old kernels where FUSE is not an option.
 - writes disks, USB sticks, image files and DVD+RW, BD-RE and DVD-RAM:
   files, holes, directories, links, renames, truncation, metadata partition
   growth; the volume is marked open while mounted and closed on unmount
+- writes a DVD-RW in restricted overwrite (and a CD-RW in fixed packets):
+  the drive takes whole packets only, so a read-write mount of such a disc
+  goes through the module's own packet layer, set up and removed by itself
 - mounts read-only, saying why, what it cannot write yet: write-once
   volumes, sparable partitions, a duplicate metadata mirror, a volume left
-  open, DVD-RW in restricted overwrite
+  open
 
 Tested on Debian 13 (Linux 6.12): what the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and
@@ -157,7 +160,12 @@ the module after a remount, by `udf26fs` and by the in-tree `udf`, and
 make -C kernel                       # needs the headers of the running kernel
 sudo insmod kernel/udf26.ko          # (modprobe crc-itu-t first if needed)
 sudo mount -t udf26 /dev/sdX1 /mnt/stick
+
+sudo mount -t udf26 /dev/sr0 /mnt/disc    # a DVD-RW too: packets are handled inside
 ```
+
+If `udf26fs`'s helper is installed (`setup.sh`), `mount -t udf26` runs
+`udf26fs`; call the kernel module with `mount -i -t udf26`.
 
 Design: [docs/KERNEL_MODULE.md](docs/KERNEL_MODULE.md),
 [docs/KERNEL_WRITE.md](docs/KERNEL_WRITE.md).

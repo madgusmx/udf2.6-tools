@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 obj-m := udf26.o
-udf26-y := super.o inode.o dir.o core/udf26_core.o
+udf26-y := super.o inode.o dir.o pktwrite.o core/udf26_core.o
 ccflags-y := -I$(src) -I$(src)/core
 CFLAGS_udf26_core.o := -std=gnu89 -Wdeclaration-after-statement

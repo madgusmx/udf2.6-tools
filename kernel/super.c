@@ -15,6 +15,7 @@
 #include <linux/statfs.h>
 #include <linux/writeback.h>
 #include "udf26.h"
+#include "pktwrite.h"
 
 static struct kmem_cache *udf26_inode_cache;
 
@@ -385,8 +386,9 @@ static const char *medium_refused(struct super_block *sb)
 	case 0x1A:                      /* DVD+RW */
 	case 0x43:                      /* BD-RE */
 		return NULL;
-	case 0x13:
-		return "DVD-RW in restricted overwrite needs aligned writes (not yet in the module; use udf26fs)";
+	case 0x13:                      /* DVD-RW, restricted overwrite */
+	case 0x0A:                      /* CD-RW in fixed packets */
+		return "this disc takes whole packets only, and no packet device could be set up for it";
 	default:
 		return "this optical medium is not rewritable in place (use udf26fs)";
 	}
@@ -628,9 +630,46 @@ fail:
 	return err;
 }
 
+/* Mount on a device made here (the packet device), as get_tree_bdev does for a path */
+static int get_tree_on(struct fs_context *fc, dev_t dev)
+{
+	struct super_block *s = sget_dev(fc, dev);
+	int err;
+
+	if (IS_ERR(s))
+		return PTR_ERR(s);
+	if (s->s_root) {                /* cannot happen: a new device per mount */
+		deactivate_locked_super(s);
+		return -EBUSY;
+	}
+	err = setup_bdev_super(s, fc->sb_flags, fc);
+	if (!err)
+		err = udf26_fill_super(s, fc);
+	if (err) {
+		deactivate_locked_super(s);     /* kill_sb removes the packet device */
+		return err;
+	}
+	s->s_flags |= SB_ACTIVE;
+	fc->root = dget(s->s_root);
+	return 0;
+}
+
 static int udf26_get_tree(struct fs_context *fc)
 {
+	dev_t pkt;
+
+	/* a DVD-RW or CD-RW that takes whole packets only: through pktwrite */
+	if (!(fc->sb_flags & SB_RDONLY) && fc->source && udf26_pkt_attach(fc->source, &pkt) == 0)
+		return get_tree_on(fc, pkt);
 	return get_tree_bdev(fc, udf26_fill_super);
+}
+
+static void udf26_kill_sb(struct super_block *sb)
+{
+	dev_t dev = sb->s_dev;
+
+	kill_block_super(sb);
+	udf26_pkt_detach(dev);
 }
 
 static int udf26_reconfigure(struct fs_context *fc)
@@ -663,7 +702,7 @@ static struct file_system_type udf26_fs_type = {
 	.owner           = THIS_MODULE,
 	.name            = "udf26",
 	.init_fs_context = udf26_init_fs_context,
-	.kill_sb         = kill_block_super,
+	.kill_sb         = udf26_kill_sb,
 	.fs_flags        = FS_REQUIRES_DEV,
 };
 MODULE_ALIAS_FS("udf26");
@@ -681,15 +720,23 @@ static int __init udf26_init(void)
 					      SLAB_RECLAIM_ACCOUNT | SLAB_ACCOUNT, init_once);
 	if (!udf26_inode_cache)
 		return -ENOMEM;
-	err = register_filesystem(&udf26_fs_type);
-	if (err)
+	err = udf26_pkt_init();
+	if (err) {
 		kmem_cache_destroy(udf26_inode_cache);
+		return err;
+	}
+	err = register_filesystem(&udf26_fs_type);
+	if (err) {
+		udf26_pkt_exit();
+		kmem_cache_destroy(udf26_inode_cache);
+	}
 	return err;
 }
 
 static void __exit udf26_exit(void)
 {
 	unregister_filesystem(&udf26_fs_type);
+	udf26_pkt_exit();
 	rcu_barrier();              /* inodes freed by RCU callbacks */
 	kmem_cache_destroy(udf26_inode_cache);
 }
