@@ -52,7 +52,10 @@ maps, file entries, allocation descriptors, FIDs, names, symbolic links,
 timestamps; its own CRC and date arithmetic) builds with `-std=gnu89
 -pedantic` and is also tested in userspace (`tests/unit/test_kcore.c`);
 `super.c`, `inode.c`, `dir.c` are the glue for Linux 6.x.
-Packet writing for optical media goes in a separate module, `pktwrite`.
+Packet writing for optical media is built into the same module
+(`kernel/pktwrite.c`): a block device on top of the drive that writes whole
+packets, set up by a read-write mount of a disc that needs it (see
+`docs/KERNEL_WRITE.md`). One module, one driver.
 
 ## Phases
 

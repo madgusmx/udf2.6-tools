@@ -61,10 +61,22 @@ our userspace volume layer), and later in the 2.4/2.6 modules.
 2. **DVD+RW, BD-RE, DVD-RAM:** the drive takes 2048-byte writes anywhere and
    does its own read-modify-write of the 32 or 64 KB unit; the sr driver
    passes them through. Slow on scattered writes, but correct.
-3. **DVD-RW fully formatted (restricted overwrite):** the drive refuses
-   writes not aligned to 16-block packets (05/21/02), so the module must
-   write whole packets: writeback in 32 KB clusters, reading the rest of a
-   packet first. After 2.
+3. **DVD-RW fully formatted (restricted overwrite), CD-RW in fixed
+   packets:** the drive refuses writes not aligned to whole packets (16
+   blocks on DVD, 32 on CD), and the cdrom layer refuses to open these discs
+   for writing at all. The module's packet layer (`kernel/pktwrite.c`, built
+   into `udf26.ko`) puts a block device on top of the drive: it gathers
+   2048-byte writes into
+   whole packets in memory (at most 4 MB, written within 5 s, and at every
+   flush, FUA write and last close), reads from the disc the blocks of a
+   packet that were not written, and writes each packet in one command, in
+   ascending order, then sends SYNCHRONIZE CACHE as an MMC command (sr
+   declares no write cache, so a block-layer flush never reaches the drive;
+   without it the drive keeps answering "long write in progress" and the
+   cdrom layer reports no medium). A read-write `mount -t udf26 /dev/srN` of
+   such a disc sets the packet device up by itself and removes it at
+   unmount; `/sys/class/pktwrite/add` and `remove` do it by hand. On a
+   CD-RW it selects fixed-packet recording (mode page 05h) first.
 4. **Write-once (DVD±R, BD-R, VAT) and damaged zones** in the kernel: later.
    Neither is needed to share discs with Windows; both are delicate.
 
@@ -107,8 +119,16 @@ write-once volumes fall back to read-only. (The in-tree udf skips symbolic
 links whose contents take more than one block; ECMA-167 allows them, and
 udf26fs and the module read them.)
 
+`pktwrite` writes: `tests/vm/t08_pktwrite.sh` (media.pktwrite) formats a
+real DVD-RW in restricted overwrite, mounts it with `udf26` straight from
+the drive (through the packet layer), copies a tree, a 50 MB file and 600 small files, renames, deletes
+and truncates; the module straight on the drive and udf26fs then read the
+same, and a second session through a packet device made by hand too. (About 1700 packets for
+the copy, 58 of them filled in from the disc.)
+
 Still to do:
-- optical stage 3, DVD-RW in restricted overwrite (aligned packets);
+- a CD-RW in fixed packets through pktwrite on a real drive;
+- verification and damaged zones in pktwrite;
 - write-once media and damaged zones in the module;
 - a separate metadata mirror (refused for writing today);
 - following an integrity sequence that continues in another extent.

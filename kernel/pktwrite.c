@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * pktwrite - packet writing for rewritable optical discs, part of udf26.ko.
+ *
+ * A DVD-RW in restricted overwrite or a CD-RW formatted in fixed packets
+ * takes writes of whole packets only (16 blocks on DVD, 32 on CD), aligned
+ * to the packet; the sr driver passes 2048-byte writes through, which the
+ * drive refuses. pktwrite puts a block device on top of the drive that
+ * takes writes of any 2048-byte block: it gathers them into whole packets in
+ * memory, reads from the disc the blocks of a packet that were not written,
+ * and writes each packet in one command, in ascending order. Reads go to the
+ * drive (after the packets they touch are written).
+ *
+ * udf26 uses it by itself: a read-write mount of a drive holding such a disc
+ * (mount -t udf26 /dev/sr0 /mnt) puts a packet device on top of the drive,
+ * mounts that, and removes it at unmount. By hand, for tests or another
+ * file system:
+ *
+ *   echo /dev/sr0 > /sys/class/pktwrite/add       # -> /dev/pktwrite0
+ *   mount -t udf26 /dev/pktwrite0 /mnt
+ *   umount /mnt
+ *   echo 0 > /sys/class/pktwrite/remove
+ *
+ * Writes are cached (at most PW_DIRTY_BYTES, written at the latest
+ * PW_DIRTY_AGE seconds after the first change); a flush or FUA request, the
+ * last close of the device and its removal write everything.
+ *
+ * Disc preparation (format, write speed) is done in userspace before
+ * (mkudf26, udf-drive). DVD+RW, DVD-RAM and BD-RE need none of this (the
+ * drive does its own read-modify-write), but pktwrite takes them too.
+ *
+ * Written for the udf26 project; the MMC behaviour follows the MMC-6
+ * specification. Linux 6.x block layer (6.9 or later: queue_limits at
+ * allocation, bdev_file_open_by_path).
+ */
+#include <linux/module.h>
+#include <linux/blkdev.h>
+#include <linux/blk-mq.h>
+#include <linux/bio.h>
+#include <linux/kthread.h>
+#include <linux/rbtree.h>
+#include <linux/slab.h>
+#include <linux/mutex.h>
+#include <linux/highmem.h>
+#include <linux/workqueue.h>
+#include <linux/major.h>
+#include <linux/wait.h>
+#include <linux/sched/mm.h>
+#include <scsi/scsi_cmnd.h>
+#include "pktwrite.h"
+
+#define PW_MAX_DEVS     8
+#define PW_BS           2048
+#define PW_MAX_PACKET   64                      /* blocks */
+#define PW_DIRTY_BYTES  (4u << 20)
+#define PW_DIRTY_AGE    5                       /* seconds */
+#define PW_READ_BLOCKS  64                      /* largest read sent on (some drives refuse 128) */
+
+struct pw_packet {
+	struct rb_node node;
+	u64 lba;                                /* first block of the packet */
+	u64 valid;                              /* blocks holding new data (bit per block) */
+	struct page *pages[PW_MAX_PACKET * PW_BS / PAGE_SIZE];
+};
+
+struct pw_dev {
+	int index;
+	bool automatic;                         /* made by a udf26 mount, removed at its unmount */
+	bool detaching;                         /* its unmount is done: remove once nobody holds it */
+	struct gendisk *disk;
+	struct file *lower_file;
+	struct block_device *lower;
+	char lower_name[BDEVNAME_SIZE];
+	u16 profile;
+	unsigned int packet;                    /* blocks per packet */
+	unsigned int offset;                    /* packets start at blocks = offset (mod packet) */
+	unsigned int npages;                    /* pages per packet */
+	unsigned int max_dirty;                 /* packets */
+
+	spinlock_t qlock;
+	struct bio_list queue;
+	wait_queue_head_t wq;
+	struct task_struct *thread;
+
+	struct mutex lock;                      /* the dirty packets and everything below */
+	struct rb_root dirty;
+	unsigned int ndirty;
+	unsigned long first_dirty;              /* jiffies */
+	bool need_sync;                         /* packets written since the drive's cache was flushed */
+	int error;                              /* a packet write failed: reported at the next flush */
+	struct page *scratch[PW_MAX_PACKET * PW_BS / PAGE_SIZE];
+
+	u64 packets_written, blocks_gathered, rmw_reads;
+};
+
+static int pw_major;
+static DEFINE_MUTEX(pw_ctl);
+static struct pw_dev *pw_devs[PW_MAX_DEVS];
+static struct bio_set pw_bs;
+
+/* ---------- MMC commands to the drive below ---------- */
+
+static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool out,
+		    void *buf, unsigned int len, unsigned int timeout)
+{
+	struct request_queue *q = bdev_get_queue(pw->lower);
+	struct request *rq;
+	struct scsi_cmnd *sc;
+	int err = 0;
+
+	rq = scsi_alloc_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
+	if (IS_ERR(rq))
+		return PTR_ERR(rq);
+	sc = blk_mq_rq_to_pdu(rq);
+	memcpy(sc->cmnd, cdb, cdb_len);
+	sc->cmd_len = cdb_len;
+	sc->allowed = 1;
+	rq->timeout = timeout;
+	if (len)
+		err = blk_rq_map_kern(q, rq, buf, len, GFP_KERNEL);
+	if (!err) {
+		blk_execute_rq(rq, false);
+		if (sc->result) {
+			const u8 *s = sc->sense_buffer;
+			pr_debug("pktwrite: command %02x: result %x sense %x/%02x/%02x\n",
+				 cdb[0], sc->result, s[2] & 0x0f, s[12], s[13]);
+			err = -EIO;
+		}
+	}
+	blk_mq_free_request(rq);
+	return err;
+}
+
+static int pw_mmc(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool out,
+		  void *buf, unsigned int len)
+{
+	return pw_mmc_t(pw, cdb, cdb_len, out, buf, len, 30 * HZ);
+}
+
+static u32 be32_at(const u8 *p)
+{
+	return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+}
+
+/* CD: incremental recording in fixed packets, or the drive will not take
+ * packet writes (DVD and BD need no write parameters) */
+static int pw_cd_fixed_packets(struct pw_dev *pw, u8 *buf)
+{
+	u8 sense[10] = { 0x5A, 0x08, 0x05, 0, 0, 0, 0, 0, 72, 0 };   /* MODE SENSE(10), DBD, page 05h */
+	u8 sel[10] = { 0x55, 0x10, 0, 0, 0, 0, 0, 0, 0, 0 };          /* MODE SELECT(10), PF */
+	unsigned int bd, plen;
+	u8 *p;
+	int err;
+
+	memset(buf, 0, 72);
+	err = pw_mmc(pw, sense, sizeof(sense), false, buf, 72);
+	if (err)
+		return err;
+	bd = buf[6] << 8 | buf[7];
+	p = buf + 8 + bd;
+	if (8 + bd + 16 > 72 || (p[0] & 0x3f) != 0x05)
+		return -EIO;
+	plen = 2 + p[1];
+	if (8 + bd + plen > 72)
+		return -EIO;
+	p[0] &= 0x7f;                           /* PS: reserved in MODE SELECT */
+	p[2] = (p[2] & 0x80) | 0x40;            /* BUFE, incremental */
+	p[3] = 0xc0 | 0x20 | 5;                 /* multi-session, fixed packets, data track */
+	p[4] = 8;                               /* Mode 1, 2048 bytes */
+	p[5] = 0;
+	p[8] = 0;
+	p[10] = pw->packet >> 24; p[11] = pw->packet >> 16;
+	p[12] = pw->packet >> 8;  p[13] = pw->packet;
+	memmove(buf + 8, p, plen);
+	memset(buf, 0, 8);
+	sel[7] = (8 + plen) >> 8;
+	sel[8] = 8 + plen;
+	return pw_mmc(pw, sel, sizeof(sel), true, buf, 8 + plen);
+}
+
+/* What is in the drive: profile, packet size, alignment */
+static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool automatic)
+{
+	u8 cfg[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };            /* GET CONFIGURATION */
+	u8 rti[10] = { 0x52, 0x01, 0, 0, 0, 1, 0, 0, 36, 0 };        /* READ TRACK INFORMATION, track 1 */
+	u8 *buf = kzalloc(72, GFP_KERNEL);
+	u32 start = 0, fixed = 0;
+	bool fp = false;
+	int err;
+
+	if (!buf)
+		return -ENOMEM;
+	err = pw_mmc(pw, cfg, sizeof(cfg), false, buf, 8);
+	if (err)
+		goto out;
+	pw->profile = buf[6] << 8 | buf[7];
+	memset(buf, 0, 36);
+	if (pw_mmc(pw, rti, sizeof(rti), false, buf, 36) == 0) {
+		fp = (buf[6] & 0x30) == 0x30;   /* packet, fixed */
+		start = be32_at(buf + 8);
+		fixed = be32_at(buf + 20);
+	}
+
+	err = -EMEDIUMTYPE;
+	if (automatic && pw->profile != 0x13 && pw->profile != 0x0a)
+		goto out;                       /* written in place by the drive, or not rewritable */
+	switch (pw->profile) {
+	case 0x13:                              /* DVD-RW, restricted overwrite */
+		pw->packet = fp && fixed ? fixed : 16;
+		break;
+	case 0x0a:                              /* CD-RW: formatted in fixed packets only */
+		if (!fp || !fixed) {
+			pr_err("pktwrite: %s: the CD-RW is not formatted in fixed packets (udf-drive --format)\n",
+			       pw->lower_name);
+			goto out;
+		}
+		pw->packet = fixed;
+		break;
+	case 0x12: case 0x1a:                   /* DVD-RAM, DVD+RW */
+		pw->packet = 16;
+		break;
+	case 0x43:                              /* BD-RE */
+		pw->packet = 32;
+		break;
+	default:
+		pr_err("pktwrite: %s: medium profile %04xh is not a rewritable disc pktwrite handles\n",
+		       pw->lower_name, pw->profile);
+		goto out;
+	}
+	if (want_packet)
+		pw->packet = want_packet;
+	if (pw->packet < 1 || pw->packet > PW_MAX_PACKET || (pw->packet * PW_BS) % PAGE_SIZE) {
+		pr_err("pktwrite: %s: packet of %u blocks not supported\n", pw->lower_name, pw->packet);
+		goto out;
+	}
+	pw->offset = start % pw->packet;
+	err = 0;
+	if (pw->profile == 0x0a) {
+		err = pw_cd_fixed_packets(pw, buf);
+		if (err)
+			pr_err("pktwrite: %s: the drive refused fixed-packet recording\n", pw->lower_name);
+	}
+out:
+	kfree(buf);
+	return err;
+}
+
+/* ---------- packets ---------- */
+
+static struct pw_packet *pw_find(struct pw_dev *pw, u64 lba)
+{
+	struct rb_node *n = pw->dirty.rb_node;
+
+	while (n) {
+		struct pw_packet *p = rb_entry(n, struct pw_packet, node);
+
+		if (lba < p->lba)
+			n = n->rb_left;
+		else if (lba > p->lba)
+			n = n->rb_right;
+		else
+			return p;
+	}
+	return NULL;
+}
+
+static void pw_free_packet(struct pw_dev *pw, struct pw_packet *p)
+{
+	unsigned int i;
+
+	for (i = 0; i < pw->npages; i++)
+		if (p->pages[i])
+			__free_page(p->pages[i]);
+	kfree(p);
+}
+
+static struct pw_packet *pw_get(struct pw_dev *pw, u64 lba)
+{
+	struct rb_node **link = &pw->dirty.rb_node, *parent = NULL;
+	struct pw_packet *p = pw_find(pw, lba);
+	unsigned int i;
+
+	if (p)
+		return p;
+	p = kzalloc(sizeof(*p), GFP_NOIO);
+	if (!p)
+		return NULL;
+	p->lba = lba;
+	for (i = 0; i < pw->npages; i++) {
+		p->pages[i] = alloc_page(GFP_NOIO);
+		if (!p->pages[i]) {
+			pw_free_packet(pw, p);
+			return NULL;
+		}
+	}
+	while (*link) {
+		struct pw_packet *q = rb_entry(*link, struct pw_packet, node);
+
+		parent = *link;
+		link = lba < q->lba ? &(*link)->rb_left : &(*link)->rb_right;
+	}
+	rb_link_node(&p->node, parent, link);
+	rb_insert_color(&p->node, &pw->dirty);
+	if (!pw->ndirty++)
+		pw->first_dirty = jiffies;
+	return p;
+}
+
+static void *pw_block_addr(struct page **pages, unsigned int b)
+{
+	return page_address(pages[b / (PAGE_SIZE / PW_BS)]) + (b % (PAGE_SIZE / PW_BS)) * PW_BS;
+}
+
+static u64 pw_packet_of(struct pw_dev *pw, u64 blk)
+{
+	return blk < pw->offset ? blk : (blk - pw->offset) / pw->packet * pw->packet + pw->offset;
+}
+
+static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **pages,
+		       unsigned int first, unsigned int nblocks)
+{
+	struct bio *bio = bio_alloc(pw->lower, pw->npages, opf, GFP_NOIO);
+	unsigned int b;
+	int err;
+
+	bio->bi_iter.bi_sector = (lba + first) * (PW_BS >> SECTOR_SHIFT);
+	for (b = first; b < first + nblocks; b++)
+		__bio_add_page(bio, pages[b / (PAGE_SIZE / PW_BS)], PW_BS,
+			       (b % (PAGE_SIZE / PW_BS)) * PW_BS);
+	err = submit_bio_wait(bio);
+	bio_put(bio);
+	return err;
+}
+
+/*
+ * SYNCHRONIZE CACHE, sent as an MMC command: sr declares no write cache, so
+ * the block layer completes flush requests to it without telling the drive.
+ * Until it gets one after packet writes, a DVD-RW drive answers reads of its
+ * table of contents with "long write in progress" (02/04/08), and the cdrom
+ * layer then refuses to open the drive: "no medium".
+ */
+static void pw_sync_lower(struct pw_dev *pw)
+{
+	static const u8 sync[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+	if (pw->need_sync) {
+		if (pw_mmc_t(pw, sync, sizeof(sync), false, NULL, 0, 300 * HZ))
+			pr_warn("pktwrite: %s: SYNCHRONIZE CACHE failed\n", pw->lower_name);
+		pw->need_sync = false;
+	}
+}
+
+/* Write one packet: fill in what was not written from the disc, then write it whole */
+static void pw_write_packet(struct pw_dev *pw, struct pw_packet *p)
+{
+	u64 full = pw->packet == 64 ? ~0ULL : (1ULL << pw->packet) - 1;
+	unsigned int b;
+	int err;
+
+	if ((p->valid & full) != full) {
+		pw_sync_lower(pw);
+		pw->rmw_reads++;
+		err = pw_rw_pages(pw, REQ_OP_READ, p->lba, pw->scratch, 0, pw->packet);
+		for (b = 0; b < pw->packet; b++) {
+			if (p->valid & (1ULL << b))
+				continue;
+			if (err && pw_rw_pages(pw, REQ_OP_READ, p->lba, pw->scratch, b, 1)) {
+				pr_warn("pktwrite: %s: block %llu unreadable: written as zeros with its packet\n",
+					pw->lower_name, p->lba + b);
+				memset(pw_block_addr(pw->scratch, b), 0, PW_BS);
+			}
+			memcpy(pw_block_addr(p->pages, b), pw_block_addr(pw->scratch, b), PW_BS);
+		}
+	}
+	err = pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet);
+	if (err) {
+		pr_err("pktwrite: %s: writing the packet at block %llu failed (%d)\n",
+		       pw->lower_name, p->lba, err);
+		pw->error = -EIO;
+	} else {
+		pw->packets_written++;
+	}
+	pw->need_sync = true;
+}
+
+/* Write every dirty packet, lowest first. Returns a write error since the last call. */
+static int pw_flush_all(struct pw_dev *pw)
+{
+	struct rb_node *n;
+	int err;
+
+	while ((n = rb_first(&pw->dirty))) {
+		struct pw_packet *p = rb_entry(n, struct pw_packet, node);
+
+		rb_erase(n, &pw->dirty);
+		pw->ndirty--;
+		pw_write_packet(pw, p);
+		pw_free_packet(pw, p);
+	}
+	pw_sync_lower(pw);
+	err = pw->error;
+	pw->error = 0;
+	return err;
+}
+
+static bool pw_overlaps_dirty(struct pw_dev *pw, u64 blk, u64 nblk)
+{
+	u64 lba;
+
+	if (!pw->ndirty)
+		return false;
+	for (lba = pw_packet_of(pw, blk); lba < blk + nblk; lba += pw->packet)
+		if (pw_find(pw, lba))
+			return true;
+	return false;
+}
+
+/* ---------- requests ---------- */
+
+static void pw_read_done(struct bio *clone)
+{
+	struct bio *orig = clone->bi_private;
+
+	orig->bi_status = clone->bi_status;
+	bio_put(clone);
+	bio_endio(orig);
+}
+
+static blk_status_t pw_write(struct pw_dev *pw, struct bio *bio)
+{
+	u64 pos = (u64)bio->bi_iter.bi_sector << SECTOR_SHIFT;
+	struct bvec_iter iter;
+	struct bio_vec bv;
+
+	bio_for_each_segment(bv, bio, iter) {
+		u8 *src = bvec_kmap_local(&bv);
+		unsigned int done = 0;
+
+		while (done < bv.bv_len) {
+			u64 blk = pos / PW_BS;
+			unsigned int in = pos % PW_BS, n = min(bv.bv_len - done, PW_BS - in);
+			struct pw_packet *p;
+
+			if (blk < pw->offset) {
+				kunmap_local(src);
+				return BLK_STS_IOERR;   /* before the first packet: not writable */
+			}
+			p = pw_get(pw, pw_packet_of(pw, blk));
+			if (!p) {
+				kunmap_local(src);
+				return BLK_STS_RESOURCE;
+			}
+			memcpy(pw_block_addr(p->pages, blk - p->lba) + in, src + done, n);
+			if (!(p->valid & (1ULL << (blk - p->lba))))
+				pw->blocks_gathered++;
+			p->valid |= 1ULL << (blk - p->lba);
+			done += n;
+			pos += n;
+		}
+		kunmap_local(src);
+	}
+	return BLK_STS_OK;
+}
+
+static void pw_handle(struct pw_dev *pw, struct bio *bio)
+{
+	u64 blk = bio->bi_iter.bi_sector / (PW_BS >> SECTOR_SHIFT);
+	u64 nblk = bio_sectors(bio) / (PW_BS >> SECTOR_SHIFT);
+	blk_status_t st = BLK_STS_OK;
+
+	if (bio->bi_opf & REQ_PREFLUSH && pw_flush_all(pw))
+		st = BLK_STS_IOERR;
+
+	switch (bio_op(bio)) {
+	case REQ_OP_READ: {
+		struct bio *clone;
+
+		if (pw_overlaps_dirty(pw, blk, nblk) && pw_flush_all(pw)) {
+			st = BLK_STS_IOERR;
+			break;
+		}
+		pw_sync_lower(pw);
+		clone = bio_alloc_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
+		if (!clone) {
+			st = BLK_STS_RESOURCE;
+			break;
+		}
+		clone->bi_end_io = pw_read_done;
+		clone->bi_private = bio;
+		submit_bio_noacct(clone);
+		return;
+	}
+	case REQ_OP_WRITE:
+		if (st == BLK_STS_OK)
+			st = pw_write(pw, bio);
+		if (st == BLK_STS_OK && (bio->bi_opf & REQ_FUA || pw->ndirty >= pw->max_dirty) &&
+		    pw_flush_all(pw))
+			st = BLK_STS_IOERR;
+		break;
+	case REQ_OP_FLUSH:
+		break;
+	default:
+		st = BLK_STS_NOTSUPP;
+	}
+	bio->bi_status = st;
+	bio_endio(bio);
+}
+
+static int pw_thread(void *arg)
+{
+	struct pw_dev *pw = arg;
+
+	memalloc_noio_save();                   /* this thread does the writeback: no reclaim I/O */
+
+	for (;;) {
+		struct bio_list list;
+		struct bio *bio;
+
+		wait_event_interruptible_timeout(pw->wq, !bio_list_empty(&pw->queue) ||
+						 kthread_should_stop(), HZ);
+		spin_lock_irq(&pw->qlock);
+		list = pw->queue;
+		bio_list_init(&pw->queue);
+		spin_unlock_irq(&pw->qlock);
+
+		mutex_lock(&pw->lock);
+		while ((bio = bio_list_pop(&list)))
+			pw_handle(pw, bio);
+		if (pw->ndirty && time_after(jiffies, pw->first_dirty + PW_DIRTY_AGE * HZ))
+			pw_flush_all(pw);
+		mutex_unlock(&pw->lock);
+
+		if (kthread_should_stop() && bio_list_empty(&pw->queue))
+			break;
+	}
+	mutex_lock(&pw->lock);
+	pw_flush_all(pw);
+	mutex_unlock(&pw->lock);
+	return 0;
+}
+
+static void pw_submit_bio(struct bio *bio)
+{
+	struct pw_dev *pw = bio->bi_bdev->bd_disk->private_data;
+
+	bio = bio_split_to_limits(bio);
+	if (!bio)
+		return;
+	spin_lock_irq(&pw->qlock);
+	bio_list_add(&pw->queue, bio);
+	spin_unlock_irq(&pw->qlock);
+	wake_up(&pw->wq);
+}
+
+/* last close (an unmount): everything to the disc */
+static void pw_release(struct gendisk *disk)
+{
+	struct pw_dev *pw = disk->private_data;
+
+	mutex_lock(&pw->lock);
+	if (pw_flush_all(pw))
+		pr_err("pktwrite: %s: some packets could not be written\n", pw->lower_name);
+	mutex_unlock(&pw->lock);
+}
+
+static const struct block_device_operations pw_fops = {
+	.owner          = THIS_MODULE,
+	.submit_bio     = pw_submit_bio,
+	.release        = pw_release,
+};
+
+/* ---------- devices ---------- */
+
+static void pw_free(struct pw_dev *pw)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(pw->scratch); i++)
+		if (pw->scratch[i])
+			__free_page(pw->scratch[i]);
+	if (pw->lower_file)
+		bdev_fput(pw->lower_file);      /* gives up the exclusive claim now, not later */
+	kfree(pw);
+}
+
+static int pw_add(const char *path, unsigned int want_packet, bool automatic, dev_t *devt)
+{
+	struct queue_limits lim = { 0 };
+	struct pw_dev *pw;
+	unsigned int i;
+	int idx, err;
+
+	for (idx = 0; idx < PW_MAX_DEVS && pw_devs[idx]; idx++)
+		;
+	if (idx == PW_MAX_DEVS)
+		return -EBUSY;
+	pw = kzalloc(sizeof(*pw), GFP_KERNEL);
+	if (!pw)
+		return -ENOMEM;
+	pw->index = idx;
+	pw->automatic = automatic;
+	spin_lock_init(&pw->qlock);
+	bio_list_init(&pw->queue);
+	init_waitqueue_head(&pw->wq);
+	mutex_init(&pw->lock);
+	pw->dirty = RB_ROOT;
+
+	/* NDELAY: the cdrom layer would refuse a write open of a DVD-RW or CD-RW
+	 * (it knows only discs the drive writes in place); this module is what
+	 * makes them writable */
+	pw->lower_file = bdev_file_open_by_path(path, BLK_OPEN_READ | BLK_OPEN_WRITE |
+						BLK_OPEN_NDELAY | BLK_OPEN_EXCL, pw, NULL);
+	if (IS_ERR(pw->lower_file)) {
+		err = PTR_ERR(pw->lower_file);
+		pw->lower_file = NULL;
+		goto fail;
+	}
+	pw->lower = file_bdev(pw->lower_file);
+	snprintf(pw->lower_name, sizeof(pw->lower_name), "%pg", pw->lower);
+	err = -ENOTTY;
+	if (MAJOR(pw->lower->bd_dev) != SCSI_CDROM_MAJOR) {
+		pr_err("pktwrite: %s is not an optical drive (sr)\n", pw->lower_name);
+		goto fail;
+	}
+	err = pw_probe_medium(pw, want_packet, automatic);
+	if (err)
+		goto fail;
+	pw->npages = pw->packet * PW_BS / PAGE_SIZE;
+	pw->max_dirty = max(PW_DIRTY_BYTES / (pw->packet * PW_BS), 1u);
+	err = -ENOMEM;
+	for (i = 0; i < pw->npages; i++)
+		if (!(pw->scratch[i] = alloc_page(GFP_KERNEL)))
+			goto fail;
+
+	lim.logical_block_size = PW_BS;
+	lim.physical_block_size = PW_BS;
+	lim.io_min = pw->packet * PW_BS;
+	lim.io_opt = pw->packet * PW_BS;
+	lim.max_hw_sectors = min_t(unsigned int, queue_max_hw_sectors(bdev_get_queue(pw->lower)),
+				   PW_READ_BLOCKS * (PW_BS >> SECTOR_SHIFT));
+	lim.features = BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
+	pw->disk = blk_alloc_disk(&lim, NUMA_NO_NODE);
+	if (IS_ERR(pw->disk)) {
+		err = PTR_ERR(pw->disk);
+		pw->disk = NULL;
+		goto fail;
+	}
+	pw->disk->major = pw_major;
+	pw->disk->first_minor = idx;
+	pw->disk->minors = 1;
+	pw->disk->fops = &pw_fops;
+	pw->disk->private_data = pw;
+	snprintf(pw->disk->disk_name, sizeof(pw->disk->disk_name), "pktwrite%d", idx);
+	set_capacity(pw->disk, bdev_nr_sectors(pw->lower));
+
+	pw->thread = kthread_run(pw_thread, pw, "pktwrite%d", idx);
+	if (IS_ERR(pw->thread)) {
+		err = PTR_ERR(pw->thread);
+		pw->thread = NULL;
+		goto fail_disk;
+	}
+	if (automatic)                          /* used by the mount only: no udev probing */
+		dev_set_uevent_suppress(disk_to_dev(pw->disk), 1);
+	err = add_disk(pw->disk);
+	if (err) {
+		kthread_stop(pw->thread);
+		goto fail_disk;
+	}
+	pw_devs[idx] = pw;
+	if (devt)
+		*devt = disk_devt(pw->disk);
+	pr_info("pktwrite%d: on %s, profile %04xh, packets of %u blocks from block %u, %llu blocks\n",
+		idx, pw->lower_name, pw->profile, pw->packet, pw->offset,
+		(unsigned long long)(bdev_nr_sectors(pw->lower) >> 2));
+	return 0;
+
+fail_disk:
+	put_disk(pw->disk);
+fail:
+	pw_free(pw);
+	return err;
+}
+
+static int pw_remove(int idx)
+{
+	struct pw_dev *pw;
+
+	if (idx < 0 || idx >= PW_MAX_DEVS || !(pw = pw_devs[idx]))
+		return -ENXIO;
+	if (atomic_read(&pw->disk->part0->bd_openers))
+		return -EBUSY;
+	del_gendisk(pw->disk);          /* waits for requests in flight to be queued */
+	kthread_stop(pw->thread);       /* the thread writes what is left */
+	pr_info("pktwrite%d: removed; %llu packets written, %llu blocks gathered, %llu packets read to fill in\n",
+		idx, pw->packets_written, pw->blocks_gathered, pw->rmw_reads);
+	put_disk(pw->disk);
+	pw_devs[idx] = NULL;
+	pw_free(pw);
+	return 0;
+}
+
+/* ---------- /sys/class/pktwrite ---------- */
+
+static ssize_t add_store(const struct class *c, const struct class_attribute *a,
+			 const char *buf, size_t count)
+{
+	char path[128];
+	unsigned int packet = 0;
+	int n, err;
+
+	n = sscanf(buf, "%127s %u", path, &packet);
+	if (n < 1)
+		return -EINVAL;
+	mutex_lock(&pw_ctl);
+	err = pw_add(path, packet, false, NULL);
+	mutex_unlock(&pw_ctl);
+	return err ? err : count;
+}
+
+static ssize_t remove_store(const struct class *c, const struct class_attribute *a,
+			    const char *buf, size_t count)
+{
+	int idx, err;
+
+	if (kstrtoint(buf, 10, &idx))
+		return -EINVAL;
+	mutex_lock(&pw_ctl);
+	err = pw_remove(idx);
+	mutex_unlock(&pw_ctl);
+	return err ? err : count;
+}
+
+static ssize_t devices_show(const struct class *c, const struct class_attribute *a, char *buf)
+{
+	int i, len = 0;
+
+	mutex_lock(&pw_ctl);
+	for (i = 0; i < PW_MAX_DEVS; i++) {
+		struct pw_dev *pw = pw_devs[i];
+
+		if (pw)
+			len += sysfs_emit_at(buf, len, "pktwrite%d %s profile %04x packet %u written %llu gathered %llu filled %llu\n",
+					     i, pw->lower_name, pw->profile, pw->packet,
+					     pw->packets_written, pw->blocks_gathered, pw->rmw_reads);
+	}
+	mutex_unlock(&pw_ctl);
+	return len;
+}
+
+static CLASS_ATTR_WO(add);
+static CLASS_ATTR_WO(remove);
+static CLASS_ATTR_RO(devices);
+
+static struct attribute *pw_class_attrs[] = {
+	&class_attr_add.attr,
+	&class_attr_remove.attr,
+	&class_attr_devices.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(pw_class);
+
+static struct class pw_class = {
+	.name = "pktwrite",
+	.class_groups = pw_class_groups,
+};
+
+/* ---------- for udf26 ---------- */
+
+/*
+ * Packet devices whose mount went away are removed here, not in kill_sb:
+ * the unmount's last close of the device is deferred until kill_sb returns.
+ */
+static void pw_reap(struct work_struct *w);
+static DECLARE_DELAYED_WORK(pw_reaper, pw_reap);
+
+static void pw_reap(struct work_struct *w)
+{
+	static unsigned int tries;
+	bool again = false;
+	int i;
+
+	mutex_lock(&pw_ctl);
+	for (i = 0; i < PW_MAX_DEVS; i++)
+		if (pw_devs[i] && pw_devs[i]->detaching && pw_remove(i) == -EBUSY)
+			again = true;
+	mutex_unlock(&pw_ctl);
+	if (!again) {
+		tries = 0;
+	} else if (++tries == 600) {
+		pr_err("pktwrite: a packet device is still open a minute after its unmount; see /sys/class/pktwrite/devices\n");
+	} else if (tries < 600) {
+		schedule_delayed_work(&pw_reaper, HZ / 10);
+	}
+}
+
+int udf26_pkt_attach(const char *path, dev_t *devt)
+{
+	dev_t d;
+	int err;
+
+	if (lookup_bdev(path, &d) || MAJOR(d) != SCSI_CDROM_MAJOR)
+		return -ENODEV;
+	flush_delayed_work(&pw_reaper);         /* the last unmount's packet device, gone */
+	mutex_lock(&pw_ctl);
+	err = pw_add(path, 0, true, devt);
+	mutex_unlock(&pw_ctl);
+	return err;
+}
+
+bool udf26_pkt_detach(dev_t devt)
+{
+	bool ours = false;
+	int i;
+
+	if (MAJOR(devt) != pw_major)
+		return false;
+	mutex_lock(&pw_ctl);
+	for (i = 0; i < PW_MAX_DEVS; i++)
+		if (pw_devs[i] && pw_devs[i]->automatic && disk_devt(pw_devs[i]->disk) == devt)
+			ours = pw_devs[i]->detaching = true;
+	mutex_unlock(&pw_ctl);
+	if (ours)
+		schedule_delayed_work(&pw_reaper, 0);
+	return ours;
+}
+
+int udf26_pkt_init(void)
+{
+	int err = bioset_init(&pw_bs, BIO_POOL_SIZE, 0, 0);
+
+	if (err)
+		return err;
+	pw_major = register_blkdev(0, "pktwrite");
+	if (pw_major < 0) {
+		bioset_exit(&pw_bs);
+		return pw_major;
+	}
+	err = class_register(&pw_class);
+	if (err) {
+		unregister_blkdev(pw_major, "pktwrite");
+		bioset_exit(&pw_bs);
+	}
+	return err;
+}
+
+void udf26_pkt_exit(void)
+{
+	int i;
+
+	cancel_delayed_work_sync(&pw_reaper);
+	mutex_lock(&pw_ctl);
+	for (i = 0; i < PW_MAX_DEVS; i++)
+		if (pw_devs[i])
+			pw_remove(i);
+	mutex_unlock(&pw_ctl);
+	class_unregister(&pw_class);
+	unregister_blkdev(pw_major, "pktwrite");
+	bioset_exit(&pw_bs);
+}
