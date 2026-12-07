@@ -542,13 +542,14 @@ static int pw_thread(void *arg)
 static void pw_submit_bio(struct bio *bio)
 {
 	struct pw_dev *pw = bio->bi_bdev->bd_disk->private_data;
+	unsigned long flags;
 
 	bio = bio_split_to_limits(bio);
 	if (!bio)
 		return;
-	spin_lock_irq(&pw->qlock);
+	spin_lock_irqsave(&pw->qlock, flags);  /* callers may run with interrupts off */
 	bio_list_add(&pw->queue, bio);
-	spin_unlock_irq(&pw->qlock);
+	spin_unlock_irqrestore(&pw->qlock, flags);
 	wake_up(&pw->wq);
 }
 
