@@ -319,7 +319,7 @@ static u64 pw_packet_of(struct pw_dev *pw, u64 blk)
 static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **pages,
 		       unsigned int first, unsigned int nblocks)
 {
-	struct bio *bio = bio_alloc(pw->lower, pw->npages, opf, GFP_NOIO);
+	struct bio *bio = bio_alloc(pw->lower, nblocks, opf, GFP_NOIO);	/* one vec per block */
 	unsigned int b;
 	int err;
 
