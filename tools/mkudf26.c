@@ -30,7 +30,7 @@
 #include "udf_vol.h"
 
 #ifndef UDF_VERSION
-#define UDF_VERSION "0.3.0-dev"
+#define UDF_VERSION "0.4.0"
 #endif
 
 static void usage(FILE *f)

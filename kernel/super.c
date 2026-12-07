@@ -698,3 +698,4 @@ module_init(udf26_init);
 module_exit(udf26_exit);
 MODULE_DESCRIPTION("UDF 2.01/2.50/2.60 file system");
 MODULE_LICENSE("GPL");
+MODULE_VERSION("0.4.0");

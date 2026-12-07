@@ -1,0 +1,65 @@
+# Changes
+
+## 0.4.0 (December 2026)
+
+The `udf26` kernel module, damaged areas on rewritable discs, and every kind
+of optical disc tested on real drives.
+
+**Kernel module `udf26`** (experimental; GPL-2.0-or-later, see `kernel/COPYING`)
+
+- Registers its own file system type, `mount -t udf26`, next to the in-tree
+  `udf`.
+- Reads UDF 2.01, 2.50 and 2.60: metadata partitions and their mirror,
+  write-once volumes (VAT), multi-session discs, sparable partitions.
+- Writes disks, USB sticks, image files and DVD+RW, BD-RE and DVD-RAM:
+  files (holes, files of any size with allocation extent descriptors),
+  directories, hard and symbolic links, renames, truncation, permissions and
+  times; the metadata partition grows on demand; the volume is marked open
+  while mounted and closed on unmount.
+- Mounts read-only, and says why, what it cannot write yet: write-once
+  volumes, sparable partitions, a duplicate metadata mirror, a volume left
+  open by a crash, DVD-RW in restricted overwrite.
+- A portable C89 core (`kernel/core/`, no kernel API) and per-kernel glue,
+  so that it can be carried back to old kernels (2.4, 2.6).
+- Tested on Linux 6.12 (Debian 13): what it writes is read the same by the
+  module, by `udf26fs` and by the in-tree `udf`; `udfinfo` finds the volume
+  closed with the free space `df` showed.
+
+**Optical discs**
+
+- Tested on real drives: BD-RE, BD-R, DVD-RW, DVD-R, DVD+RW, DVD+R,
+  DVD-RAM, CD-R, CD-RW (written once, or formatted in fixed packets).
+- CD-R and CD-RW written in fixed packets of 32 blocks; `udf-drive --blank`,
+  `udf-drive --format`.
+- Sparable partitions (`mkudf26 --sparable`), with spare packets for writes
+  that fail.
+- Real free space on write-once discs; a third anchor on optical media.
+- Write speed: the slowest the drive offers for the disc, never above 4x on
+  DVD and BD unless told (`-o speed=N`, `-o improve`).
+- Files read at the same time take turns at the drive, so that the head
+  does not jump between them.
+
+**Damaged areas**
+
+- Writes are verified (FUA) on optical discs; data written to an area that
+  fails is moved elsewhere, and the area is recorded in the volume's
+  Non-Allocatable Space Stream, so no driver sends the drive back there.
+- `mkudf26` tests the surface of a rewritable disc and sets damaged
+  stretches aside; it keeps room to relocate.
+- A read that fails with a medium error is tried again block by block at
+  the disc's base speed; blocks that never come back are not tried again
+  during the mount.
+- `udf-drive --format-full` for a DVD-RW whose quick format cannot step
+  around damage.
+
+**Fixes**
+
+- Concurrent reads of the same block wait for each other instead of
+  reading twice.
+- An unreadable block that completes a write unit is treated as damage, not
+  as a failed commit.
+
+## 0.3.0 (December 2026)
+
+First public release: `udf26fs` (FUSE, UDF 2.01/2.50/2.60 read-write),
+`mkudf26`, `udf-inspect`, `udf-drive`.

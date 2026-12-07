@@ -36,7 +36,10 @@
 #include "udf_dev.h"
 #include "udf_fs.h"
 
-#define UDF26FS_VERSION "0.2.0"
+#ifndef UDF_VERSION
+#define UDF_VERSION "0.4.0"
+#endif
+#define UDF26FS_VERSION UDF_VERSION
 #define TIMEOUT 3600.0          /* we are the only writer: the kernel may cache long */
 #define MAX_IO  (1u << 20)
 

@@ -1,6 +1,7 @@
 # udf26fs — UDF 2.01 / 2.50 / 2.60 read-write for Linux (FUSE)
 
 [![License](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](LICENSE)
+[![Kernel module](https://img.shields.io/badge/kernel%20module-GPL%202.0--or--later-blue.svg)](kernel/COPYING)
 
 The Linux kernel reads every UDF revision but writes only up to UDF 2.01;
 UDF 2.50 and 2.60 volumes (the ones Windows formats on disks and USB sticks,
@@ -12,6 +13,7 @@ and the format of Blu-ray data discs) mount read-only. This project provides:
 | `mkudf26` | Formatter for UDF 2.01, 2.50 and 2.60 (volumes Windows `chkdsk` accepts) |
 | `udf-inspect` | Prints a volume's structure and space counts (debugging, tests) |
 | `udf-drive` | Shows what the driver learns from an optical drive (medium, formatting, write unit) |
+| `udf26.ko` | Linux kernel module (experimental): `mount -t udf26`, reads every volume above, writes disks, images and DVD+RW/BD-RE/DVD-RAM |
 
 The names are chosen so they never collide with `mkudffs`/udftools or with
 other UDF drivers.
@@ -110,8 +112,12 @@ Panasonic UJ260 (USB).
 
 "Drive's": tested before the speed limit existed.
 
-In progress: **damaged areas** (blocks that fail to write are avoided and
-reported).
+Damaged areas: `mkudf26` tests the surface of a rewritable disc and sets
+damaged stretches aside; a write that fails is verified, moved elsewhere and
+its area recorded in the volume (the Non-Allocatable Space Stream, which
+Windows and the kernel respect), so the drive is never sent back there. A
+read that fails with a medium error is tried again block by block at the
+disc's base speed. Details: [docs/DAMAGED_ZONES.md](docs/DAMAGED_ZONES.md).
 
 Not supported: device nodes, extended attributes and named streams are not
 created (existing ones are preserved).
@@ -126,6 +132,35 @@ volume. Writers never wait for the medium unless more than `-o cache=` MB of
 changes are pending. Blocks freed by a change are reused only after the
 commit that frees them is on the medium. Details:
 [docs/WRITE_ENGINE.md](docs/WRITE_ENGINE.md).
+
+## The udf26 kernel module (experimental)
+
+`kernel/` holds a kernel module that registers its own file system type,
+`udf26`, next to the in-tree `udf`. It is split into a portable C89 core
+(`kernel/core/`, no kernel API) and a thin glue layer per kernel version,
+so that it can be carried back to old kernels where FUSE is not an option.
+
+- reads UDF 2.01, 2.50 and 2.60: metadata partitions (and their mirror),
+  write-once volumes (VAT) and multi-session discs, sparable partitions
+- writes disks, USB sticks, image files and DVD+RW, BD-RE and DVD-RAM:
+  files, holes, directories, links, renames, truncation, metadata partition
+  growth; the volume is marked open while mounted and closed on unmount
+- mounts read-only, saying why, what it cannot write yet: write-once
+  volumes, sparable partitions, a duplicate metadata mirror, a volume left
+  open, DVD-RW in restricted overwrite
+
+Tested on Debian 13 (Linux 6.12): what the module writes is read the same by
+the module after a remount, by `udf26fs` and by the in-tree `udf`, and
+`udfinfo` finds the volume closed with the free space `df` showed.
+
+```bash
+make -C kernel                       # needs the headers of the running kernel
+sudo insmod kernel/udf26.ko          # (modprobe crc-itu-t first if needed)
+sudo mount -t udf26 /dev/sdX1 /mnt/stick
+```
+
+Design: [docs/KERNEL_MODULE.md](docs/KERNEL_MODULE.md),
+[docs/KERNEL_WRITE.md](docs/KERNEL_WRITE.md).
 
 ## Building
 
@@ -192,4 +227,9 @@ See [tests/README.md](tests/README.md).
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE).
+The programs (`udf26fs`, `mkudf26`, `udf-inspect`, `udf-drive`) are
+GPL-3.0: see [LICENSE](LICENSE).
+
+The kernel module (`kernel/`) is GPL-2.0-or-later, as the Linux kernel
+requires of its modules: see [kernel/COPYING](kernel/COPYING). It is written
+apart from the programs and shares no code with them.
