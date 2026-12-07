@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.0 (December 2026)
 
 - The `udf26` module writes a DVD-RW in restricted overwrite: its own packet
   layer (`kernel/pktwrite.c`, inside `udf26.ko`, written for this project)

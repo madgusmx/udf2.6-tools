@@ -1,0 +1,31 @@
+Source: udf26
+Section: otherosfs
+Priority: optional
+Maintainer: madgusmx <madgusmx@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), dh-sequence-dkms
+Standards-Version: 4.6.2
+Homepage: https://github.com/madgusmx/udf2.6-tools
+Vcs-Git: https://github.com/madgusmx/udf2.6-tools.git
+Vcs-Browser: https://github.com/madgusmx/udf2.6-tools
+Rules-Requires-Root: no
+
+Package: udf26
+Architecture: all
+Depends: ${misc:Depends}, gcc, make, libc6-dev, dpkg-dev, libfuse3-dev,
+ pkgconf | pkg-config, fuse3
+Recommends: linux-headers-amd64 | linux-headers-generic, cryptsetup
+Description: UDF 2.01/2.50/2.60 read-write for disks and optical discs (built on install)
+ The source of udf2.6-tools, built on this machine when the package is
+ installed: the programs (into /usr/lib/udf26) and the udf26 kernel module
+ (by DKMS, for every installed kernel and again for new ones).
+ .
+ udf26fs mounts UDF 2.01, 2.50 and 2.60 volumes read-write (FUSE), with
+ metadata partitions, write-once discs (VAT), damaged zones and LUKS2
+ compatible encryption; it drives optical drives itself (packets, verified
+ writes, slow speeds). mkudf26 formats (and encrypts) disks and every
+ optical disc; udf-drive and udf-inspect show what the driver sees.
+ .
+ The udf26 module (mount -t udf26) reads every UDF revision and writes
+ disks, images and rewritable discs, DVD-RW and CD-RW through its own
+ packet layer; /usr/sbin/mount.udf26 asks for the passphrase of an
+ encrypted medium, so one mount opens it.

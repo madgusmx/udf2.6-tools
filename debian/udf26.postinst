@@ -1,0 +1,60 @@
+#!/bin/sh
+# Build the programs from /usr/src/udf26-VERSION into /usr/lib/udf26/bin
+# (the links in /usr/bin and /usr/sbin point there); DKMS builds the module.
+set -e
+
+build_programs() {
+    ver=$(ls -d /usr/src/udf26-* | sed 's|.*/udf26-||' | sort -V | tail -1)
+    work=/var/lib/udf26/build
+    echo "udf26: building the programs (udf26-$ver)..."
+    rm -rf "$work"; mkdir -p "$work"
+    export DEB_BUILD_MAINT_OPTIONS=hardening=+all
+    if ! make -s -C "/usr/src/udf26-$ver" PACKAGE=1 BUILD_DIR="$work" -j"$(nproc)" \
+            EXTRA_CFLAGS="$(dpkg-buildflags --get CPPFLAGS) $(dpkg-buildflags --get CFLAGS)" \
+            EXTRA_LDFLAGS="$(dpkg-buildflags --get LDFLAGS)" all >"$work/build.log" 2>&1; then
+        tail -20 "$work/build.log"
+        echo "udf26: the programs did not build (log: $work/build.log)"
+        exit 1
+    fi
+    mkdir -p /usr/lib/udf26/bin
+    for p in udf26fs tools/mkudf26 tools/udf-drive tools/udf-inspect tools/udf26-unlock; do
+        install -m 755 -s "$work/bin/$p" /usr/lib/udf26/bin/
+    done
+    rm -rf "$work/obj"
+    echo "udf26: programs built: udf26fs, mkudf26, udf-drive, udf-inspect, udf26-unlock (mount.udf26)"
+}
+
+# The package's own apt repository (as browsers' packages do), for updates:
+# http://debian.cdrecord.net/, signed with the key in /usr/share/keyrings.
+# Written at the first installation only (the marker in /var/lib/udf26): a
+# file the administrator later changes or removes is left that way.
+add_repository() {
+    list=/etc/apt/sources.list.d/cdrecord-net.sources
+    mark=/var/lib/udf26/repository-added
+    [ -e "$mark" ] && return 0
+    codename=$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}")
+    case "$codename" in
+        bookworm|trixie) ;;
+        *) echo "udf26: no package repository for '${codename:-this system}' yet"; return 0 ;;
+    esac
+    if [ ! -e "$list" ]; then
+        cat > "$list" <<SRC
+# udf2.6-tools (cdrecord.net): updates of the udf26 package
+Types: deb
+URIs: http://debian.cdrecord.net/
+Suites: $codename
+Components: main
+Signed-By: /usr/share/keyrings/cdrecord-net-archive-keyring.gpg
+SRC
+        echo "udf26: repository added ($list); updates come with apt upgrade"
+    fi
+    mkdir -p /var/lib/udf26; touch "$mark"
+}
+
+case "$1" in
+    configure) build_programs; add_repository ;;
+esac
+
+#DEBHELPER#
+
+exit 0

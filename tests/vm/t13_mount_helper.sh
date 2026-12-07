@@ -28,7 +28,8 @@ printf 'correct horse battery' > key
 printf 'wrong' > badkey
 modprobe crc-itu-t 2>/dev/null
 make -C "$KSRC" >build.log 2>&1 && insmod "$KSRC/udf26.ko" && ok "udf26 loads" || { bad "module build/load"; exit 1; }
-ln -sf "$BIN/udf26-unlock" /sbin/mount.udf26 && ok "mount.udf26 installed"
+old_helper=$(readlink /sbin/mount.udf26 2>/dev/null || true)   # the udf26 package's, if installed
+ln -sf "$BIN/udf26-unlock" /sbin/mount.udf26 && ok "mount.udf26 installed (the build under test)"
 
 hashes() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum); }
 mounted() { grep -q " $WORK/k udf26 $1" /proc/mounts; }
@@ -102,6 +103,7 @@ else
 fi
 
 rm -f /sbin/mount.udf26 a.img p.img
+[ -n "$old_helper" ] && ln -s "$old_helper" /sbin/mount.udf26
 rmmod udf26 && ok "module unloads"
 echo "== t13 mount helper: $pass passed, $fail failed =="
 [ "$fail" -eq 0 ]
