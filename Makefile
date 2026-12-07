@@ -197,7 +197,7 @@ install: all
 		$(INSTALL) -m 755 $$tool $(BINDIR)/$$(basename $$tool); \
 	done
 	$(Q)$(INSTALL) -d $(PREFIX)/share/man/man8
-	$(Q)$(INSTALL) -m 644 man/mkudf26.8 man/udf26fs.8 $(PREFIX)/share/man/man8/
+	$(Q)$(INSTALL) -m 644 man/mkudf26.8 man/udf26fs.8 man/udf26-unlock.8 $(PREFIX)/share/man/man8/
 	$(Q)$(INSTALL) -d $(DOCDIR)
 	$(Q)$(INSTALL) -m 644 README.md $(DOCDIR)/
 	$(Q)$(INSTALL) -m 644 docs/*.md $(DOCDIR)/

@@ -772,7 +772,7 @@ static int write_once_volume(mk_t *m)
         err = udf_dev_sync(&m->dev);
     free(all);
     /* an image ends with its VAT, where a reader looks for it */
-    if (!err && m->dev.kind == UDF_DEV_IMAGE && ftruncate(m->dev.fd, (off_t)(L->written * bs)) < 0)
+    if (!err && m->dev.kind == UDF_DEV_IMAGE && ftruncate(m->dev.fd, (off_t)((L->written + m->dev.crypt_off) * bs)) < 0)
         err = -errno;
     return err;
 }

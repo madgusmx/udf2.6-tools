@@ -1,0 +1,42 @@
+.TH UDF26-UNLOCK 8 "December 2026" "udf2.6-tools" "System Administration"
+.SH NAME
+udf26-unlock \- mount an encrypted UDF medium with the udf26 kernel module
+.SH SYNOPSIS
+.B udf26-unlock
+[\fB\-\-key\-file\fR \fIFILE\fR] [\fB\-o\fR \fIOPTIONS\fR] \fIDEVICE\fR \fIMOUNTPOINT\fR
+.SH DESCRIPTION
+Opens the LUKS2 header of an encrypted medium (made by
+.B mkudf26 \-\-encrypt
+or
+.BR "cryptsetup luksFormat" )
+with a passphrase, hands the volume key to the kernel in a logon key (which
+no process can read back), and mounts the UDF volume inside with the
+.B udf26
+module, which decrypts it below its own handling of the drive (packets,
+verification). The key is invalidated in the keyring once the mount holds
+it. Unmount with
+.BR umount .
+.PP
+An image file: attach it to a loop device first
+.RB ( "losetup \-f \-\-show" ).
+.SH OPTIONS
+.TP
+.BI \-\-key\-file " FILE"
+The passphrase is the whole contents of
+.I FILE
+("\-": standard input). Without it, it is asked at the terminal.
+.TP
+.BI \-o " OPTIONS"
+.B ro
+for a read-only mount; other options go to the module.
+.SH LIMITS
+The module maps 2048-byte blocks: a UDF volume with 512-byte blocks inside a
+cryptsetup container mounts with
+.B udf26fs
+only.
+.SH SEE ALSO
+.BR mkudf26 (8),
+.BR udf26fs (8),
+.BR cryptsetup (8)
+.SH LICENSE
+GPL-3.0 (the udf26 module: GPL-2.0-or-later).

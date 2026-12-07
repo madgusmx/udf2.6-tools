@@ -1107,10 +1107,6 @@ static int dev_bytes(udf_dev_t *dev, bool write, uint64_t off, void *buf, size_t
 }
 
 static int luks_read(void *arg, uint64_t off, void *buf, size_t len) { return dev_bytes(arg, false, off, buf, len); }
-static int luks_write(void *arg, uint64_t off, const void *buf, size_t len)
-{
-    return dev_bytes(arg, true, off, (void *)buf, len);
-}
 
 static void cache_put(const char *rp, const udf_luks2_t *l)
 {
@@ -1157,10 +1153,6 @@ static int crypt_attach(udf_dev_t *dev, const char *path)
     }
     pthread_mutex_unlock(&crypt_lock);
 
-    if (!err && dev->write_once) {
-        snprintf(crypt_why, sizeof(crypt_why), "encrypted write-once discs are not handled yet");
-        err = -ENOTSUP;
-    }
     if (!err && (l.data_offset % bs || l.sector_size > bs || bs % l.sector_size)) {
         snprintf(crypt_why, sizeof(crypt_why),
                  "the encryption unit (%u bytes) or the data offset does not fit blocks of %u bytes",
@@ -1192,6 +1184,9 @@ static int crypt_attach(udf_dev_t *dev, const char *path)
         SHIFT(dev->write_end);
     if (dev->mmc.cd_leadout)
         SHIFT(dev->mmc.cd_leadout);
+    if (dev->last_recorded)
+        SHIFT(dev->last_recorded);
+    SHIFT(dev->session_start);
 #undef SHIFT
     uint64_t se = atomic_load(&dev->seq_end);
     atomic_store(&dev->seq_end, se > off ? se - off : 0);
@@ -1253,6 +1248,23 @@ static int key_cached(const char *path)
     return r;
 }
 
+int udf_dev_volume_key(const char *path, udf_luks2_t *out)
+{
+    char rp[4096];
+    unsigned i;
+    int err = -ENOKEY;
+    if (!realpath(path, rp))
+        snprintf(rp, sizeof(rp), "%s", path);
+    pthread_mutex_lock(&crypt_lock);
+    for (i = 0; i < key_cache_n && err; i++)
+        if (!strcmp(key_cache[i].path, rp)) {
+            *out = key_cache[i].l;
+            err = 0;
+        }
+    pthread_mutex_unlock(&crypt_lock);
+    return err;
+}
+
 int udf_dev_unlock(const char *path, const char *keyfile)
 {
     static const uint32_t sizes[] = { 2048, 4096, 512 };   /* a drive takes 2048 only */
@@ -1272,6 +1284,19 @@ int udf_dev_unlock(const char *path, const char *keyfile)
     if (!crypt_why[0])
         snprintf(crypt_why, sizeof(crypt_why), "cannot open the medium: %s", strerror(-err));
     return err ? err : -EIO;
+}
+
+/* the header area is built in memory and written once, in order: a
+ * write-once disc takes nothing else */
+struct hdr_buf { uint8_t *p; size_t len; };
+
+static int hdr_write(void *arg, uint64_t off, const void *buf, size_t len)
+{
+    struct hdr_buf *h = arg;
+    if (off + len > h->len)
+        return -ENOSPC;
+    memcpy(h->p + off, buf, len);
+    return 0;
 }
 
 int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_params_t *prm, uint64_t *data_off)
@@ -1295,10 +1320,10 @@ int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_param
                  err == -EROFS && d.mmc.why_not ? d.mmc.why_not : strerror(-err));
         return err;
     }
-    if (d.write_once) {
+    if (d.write_once && atomic_load(&d.seq_end) != 0) {
         udf_dev_close(&d);
-        snprintf(crypt_why, sizeof(crypt_why), "encrypted write-once discs are not handled yet");
-        return -ENOTSUP;
+        snprintf(crypt_why, sizeof(crypt_why), "the write-once disc is already recorded");
+        return -EROFS;
     }
     if (!p.sector_size)
         p.sector_size = block_size < 4096 ? block_size : 4096;
@@ -1315,17 +1340,22 @@ int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_param
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         p.argon_lanes = n >= 4 ? 4 : (n > 0 ? (uint32_t)n : 1);
     }
+    struct hdr_buf hb = { calloc(1, UDF_LUKS2_DATA_OFF), UDF_LUKS2_DATA_OFF };
+    if (!hb.p) {
+        udf_dev_close(&d);
+        return -ENOMEM;
+    }
     pthread_mutex_lock(&crypt_lock);
-    err = udf_luks2_format(luks_write, &d, d.total_blocks * block_size, &p, crypt_pass, crypt_pass_len, &l,
+    err = udf_luks2_format(hdr_write, &hb, d.total_blocks * block_size, &p, crypt_pass, crypt_pass_len, &l,
                            crypt_why, sizeof(crypt_why));
     pthread_mutex_unlock(&crypt_lock);
-    /* a disc written in order (quick-formatted DVD-RW): record up to the
-     * encrypted area, or the volume would start past a gap */
-    if (!err && d.seq_grow && atomic_load(&d.seq_end) < l.data_offset / block_size) {
-        uint8_t *z = calloc(1, block_size);
-        err = z ? udf_dev_write(&d, l.data_offset / block_size - 1, 1, z) : -ENOMEM;
-        free(z);
-    }
+    /* the whole area before the encrypted data, in one ordered write: also
+     * what a disc written in order needs before the volume, and old headers
+     * there are gone */
+    if (!err)
+        err = udf_dev_write(&d, 0, (uint32_t)(l.data_offset / block_size), hb.p);
+    udf_crypt_wipe(hb.p, hb.len);
+    free(hb.p);
     if (!err)
         err = udf_dev_sync(&d);
     udf_dev_close(&d);

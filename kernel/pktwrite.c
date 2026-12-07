@@ -29,6 +29,15 @@
  * (mkudf26, udf-drive). DVD+RW, DVD-RAM and BD-RE need none of this (the
  * drive does its own read-modify-write), but pktwrite takes them too.
  *
+ * Encrypted media (LUKS2, made by mkudf26 --encrypt or cryptsetup): with
+ * the volume key that udf26-unlock found in userspace (passed to the mount
+ * in a logon key), the device shows the encrypted area decrypted, with
+ * aes-xts-plain64 from the kernel's crypto API, the same IVs as dm-crypt.
+ * Packets hold encrypted data: what is written, filled in and verified is
+ * what is on the disc. For that it also goes on DVD+RW and BD-RE (whole ECC
+ * blocks), on disks and loop devices (no packets to speak of), and
+ * read-only on discs it cannot write.
+ *
  * Written for the udf26 project; the MMC behaviour follows the MMC-6
  * specification. Linux 6.x block layer (6.9 or later: queue_limits at
  * allocation, bdev_file_open_by_path).
@@ -47,6 +56,9 @@
 #include <linux/wait.h>
 #include <linux/sched/mm.h>
 #include <scsi/scsi_cmnd.h>
+#include <crypto/skcipher.h>
+#include <linux/scatterlist.h>
+#include <linux/bvec.h>
 #include "pktwrite.h"
 
 #define PW_MAX_DEVS     8
@@ -100,6 +112,14 @@ struct pw_dev {
 
 	u64 packets_written, blocks_gathered, rmw_reads;
 	u64 packets_verified, rewrites;
+
+	bool ro;                                /* reads only */
+	bool plain;                             /* not an optical drive: no MMC commands */
+	struct crypto_sync_skcipher *tfm;       /* encrypted medium; NULL: plain */
+	u64 coff;                               /* blocks before the encrypted area */
+	u32 cunit;                              /* encryption unit, bytes */
+	u64 ctweak;
+	u8 *cbuf;                               /* one read, decrypted here */
 };
 
 static int pw_major;
@@ -193,7 +213,7 @@ static int pw_cd_fixed_packets(struct pw_dev *pw, u8 *buf)
 }
 
 /* What is in the drive: profile, packet size, alignment */
-static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool automatic)
+static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool automatic, bool crypt)
 {
 	u8 cfg[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };            /* GET CONFIGURATION */
 	u8 rti[10] = { 0x52, 0x01, 0, 0, 0, 1, 0, 0, 36, 0 };        /* READ TRACK INFORMATION, track 1 */
@@ -216,8 +236,13 @@ static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool aut
 	}
 
 	err = -EMEDIUMTYPE;
-	if (automatic && pw->profile != 0x13 && pw->profile != 0x0a)
+	if (automatic && !crypt && pw->profile != 0x13 && pw->profile != 0x0a)
 		goto out;                       /* written in place by the drive, or not rewritable */
+	if (pw->ro && crypt) {
+		pw->packet = 16;                /* reads only: packets do not matter */
+		err = 0;
+		goto out;
+	}
 	switch (pw->profile) {
 	case 0x13:                              /* DVD-RW, restricted overwrite */
 		pw->packet = fp && fixed ? fixed : 16;
@@ -230,13 +255,19 @@ static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool aut
 		}
 		pw->packet = fixed;
 		break;
-	case 0x12: case 0x1a:                   /* DVD-RAM, DVD+RW */
+	case 0x12: case 0x1a: case 0x2a:        /* DVD-RAM, DVD+RW, DVD+RW DL */
 		pw->packet = 16;
 		break;
 	case 0x43:                              /* BD-RE */
 		pw->packet = 32;
 		break;
 	default:
+		if (crypt) {                    /* write-once and others: decrypted for reading */
+			pw->ro = true;
+			pw->packet = 16;
+			err = 0;
+			goto out;
+		}
 		pr_err("pktwrite: %s: medium profile %04xh is not a rewritable disc pktwrite handles\n",
 		       pw->lower_name, pw->profile);
 		goto out;
@@ -357,7 +388,10 @@ static void pw_sync_lower(struct pw_dev *pw)
 {
 	static const u8 sync[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
-	if (pw->need_sync) {
+	if (pw->need_sync && pw->plain) {
+		blkdev_issue_flush(pw->lower);
+		pw->need_sync = false;
+	} else if (pw->need_sync) {
 		if (pw_mmc_t(pw, sync, sizeof(sync), false, NULL, 0, 300 * HZ))
 			pr_warn("pktwrite: %s: SYNCHRONIZE CACHE failed\n", pw->lower_name);
 		pw->need_sync = false;
@@ -499,6 +533,85 @@ static bool pw_overlaps_dirty(struct pw_dev *pw, u64 blk, u64 nblk)
 	return false;
 }
 
+/* ---------- encryption ---------- */
+
+/* En/decrypt nblocks blocks at buf (linear, not vmalloc'd), the first
+ * being block blk of the encrypted area; dm-crypt's plain64 IV: the 512-byte
+ * sector number in the area, plus iv_tweak */
+static int pw_crypt(struct pw_dev *pw, bool enc, u64 blk, u8 *buf, unsigned int nblocks)
+{
+	SYNC_SKCIPHER_REQUEST_ON_STACK(req, pw->tfm);
+	unsigned int off, len = nblocks * PW_BS;
+	struct scatterlist sg;
+	int err = 0;
+
+	skcipher_request_set_sync_tfm(req, pw->tfm);
+	skcipher_request_set_callback(req, 0, NULL, NULL);
+	for (off = 0; off < len && !err; off += pw->cunit) {
+		u8 iv[16] = { 0 };
+		__le64 sec = cpu_to_le64(blk * (PW_BS >> SECTOR_SHIFT) + (off >> SECTOR_SHIFT) + pw->ctweak);
+
+		memcpy(iv, &sec, sizeof(sec));
+		sg_init_one(&sg, buf + off, pw->cunit);
+		skcipher_request_set_crypt(req, &sg, &sg, pw->cunit, iv);
+		err = enc ? crypto_skcipher_encrypt(req) : crypto_skcipher_decrypt(req);
+	}
+	skcipher_request_zero(req);
+	return err;
+}
+
+/* the blocks a write put in its packets, still in clear: encrypt them there */
+static blk_status_t pw_encrypt_written(struct pw_dev *pw, u64 blk, u64 nblk)
+{
+	u64 b;
+
+	for (b = blk; b < blk + nblk; b++) {
+		u64 at = b + pw->coff;
+		struct pw_packet *p = pw_find(pw, pw_packet_of(pw, at));
+
+		if (!p || pw_crypt(pw, true, b, pw_block_addr(p->pages, at - p->lba), 1))
+			return BLK_STS_IOERR;
+	}
+	return BLK_STS_OK;
+}
+
+/* a read of the encrypted area: from the disc, decrypted into the bio */
+static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u64 nblk)
+{
+	struct bio *clone = bio_alloc_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
+	struct bvec_iter iter;
+	struct bio_vec bv;
+	unsigned int at = 0;
+	int err;
+
+	if (!clone)
+		return BLK_STS_RESOURCE;
+	if (nblk > PW_READ_BLOCKS) {
+		bio_put(clone);
+		return BLK_STS_IOERR;
+	}
+	clone->bi_iter.bi_sector += pw->coff * (PW_BS >> SECTOR_SHIFT);
+	err = submit_bio_wait(clone);
+	bio_put(clone);
+	if (err)
+		return errno_to_blk_status(err);
+	if (!pw->tfm)
+		return BLK_STS_OK;
+	bio_for_each_segment(bv, bio, iter) {
+		memcpy_from_bvec(pw->cbuf + at, &bv);
+		at += bv.bv_len;
+	}
+	if (pw_crypt(pw, false, blk, pw->cbuf, (unsigned int)nblk))
+		return BLK_STS_IOERR;
+	at = 0;
+	bio_for_each_segment(bv, bio, iter) {
+		memcpy_to_bvec(&bv, pw->cbuf + at);
+		at += bv.bv_len;
+	}
+	memzero_explicit(pw->cbuf, nblk * PW_BS);
+	return BLK_STS_OK;
+}
+
 /* ---------- requests ---------- */
 
 static void pw_read_done(struct bio *clone)
@@ -521,7 +634,7 @@ static blk_status_t pw_write(struct pw_dev *pw, struct bio *bio)
 		unsigned int done = 0;
 
 		while (done < bv.bv_len) {
-			u64 blk = pos / PW_BS;
+			u64 blk = pos / PW_BS + pw->coff;
 			unsigned int in = pos % PW_BS, n = min(bv.bv_len - done, PW_BS - in);
 			struct pw_packet *p;
 
@@ -559,11 +672,15 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 	case REQ_OP_READ: {
 		struct bio *clone;
 
-		if (pw_overlaps_dirty(pw, blk, nblk) && pw_flush_all(pw)) {
+		if (pw_overlaps_dirty(pw, blk + pw->coff, nblk) && pw_flush_all(pw)) {
 			st = BLK_STS_IOERR;
 			break;
 		}
 		pw_sync_lower(pw);
+		if (pw->tfm || pw->coff) {
+			st = pw_read_crypt(pw, bio, blk, nblk);
+			break;
+		}
 		clone = bio_alloc_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
 		if (!clone) {
 			st = BLK_STS_RESOURCE;
@@ -575,8 +692,12 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 		return;
 	}
 	case REQ_OP_WRITE:
+		if (pw->ro)
+			st = BLK_STS_IOERR;
 		if (st == BLK_STS_OK)
 			st = pw_write(pw, bio);
+		if (st == BLK_STS_OK && pw->tfm)
+			st = pw_encrypt_written(pw, blk, nblk);
 		if (st == BLK_STS_OK && (bio->bi_opf & REQ_FUA || pw->ndirty >= pw->max_dirty) &&
 		    pw_flush_all(pw))
 			st = BLK_STS_IOERR;
@@ -664,15 +785,20 @@ static void pw_free(struct pw_dev *pw)
 		if (pw->scratch[i])
 			__free_page(pw->scratch[i]);
 	kvfree(pw->vbuf);
+	kfree_sensitive(pw->cbuf);
+	if (pw->tfm)
+		crypto_free_sync_skcipher(pw->tfm);
 	if (pw->lower_file)
 		bdev_fput(pw->lower_file);      /* gives up the exclusive claim now, not later */
 	kfree(pw);
 }
 
-static int pw_add(const char *path, unsigned int want_packet, bool automatic, dev_t *devt)
+static int pw_add(const char *path, unsigned int want_packet, bool automatic,
+		  const struct udf26_crypt *crypt, bool ro, dev_t *devt)
 {
 	struct queue_limits lim = { 0 };
 	struct pw_dev *pw;
+	u64 blocks;
 	unsigned int i;
 	int idx, err;
 
@@ -690,11 +816,12 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic, de
 	init_waitqueue_head(&pw->wq);
 	mutex_init(&pw->lock);
 	pw->dirty = RB_ROOT;
+	pw->ro = ro;
 
 	/* NDELAY: the cdrom layer would refuse a write open of a DVD-RW or CD-RW
 	 * (it knows only discs the drive writes in place); this module is what
 	 * makes them writable */
-	pw->lower_file = bdev_file_open_by_path(path, BLK_OPEN_READ | BLK_OPEN_WRITE |
+	pw->lower_file = bdev_file_open_by_path(path, BLK_OPEN_READ | (ro ? 0 : BLK_OPEN_WRITE) |
 						BLK_OPEN_NDELAY | BLK_OPEN_EXCL, pw, NULL);
 	if (IS_ERR(pw->lower_file)) {
 		err = PTR_ERR(pw->lower_file);
@@ -705,12 +832,52 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic, de
 	snprintf(pw->lower_name, sizeof(pw->lower_name), "%pg", pw->lower);
 	err = -ENOTTY;
 	if (MAJOR(pw->lower->bd_dev) != SCSI_CDROM_MAJOR) {
-		pr_err("pktwrite: %s is not an optical drive (sr)\n", pw->lower_name);
-		goto fail;
+		if (!crypt) {
+			pr_err("pktwrite: %s is not an optical drive (sr)\n", pw->lower_name);
+			goto fail;
+		}
+		if (bdev_logical_block_size(pw->lower) > PW_BS) {
+			pr_err("pktwrite: %s: sectors larger than %u bytes\n", pw->lower_name, PW_BS);
+			goto fail;
+		}
+		pw->plain = true;               /* a disk or loop device: written in place */
+		pw->no_verify = true;
+		pw->packet = PAGE_SIZE / PW_BS;
+	} else {
+		err = pw_probe_medium(pw, want_packet, automatic, crypt != NULL);
+		if (err)
+			goto fail;
 	}
-	err = pw_probe_medium(pw, want_packet, automatic);
-	if (err)
-		goto fail;
+	blocks = bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT);
+	if (crypt) {
+		err = -EINVAL;
+		if (crypt->data_offset % PW_BS || crypt->sector_size < 512 || crypt->sector_size > PW_BS ||
+		    PW_BS % crypt->sector_size || (crypt->key_size != 32 && crypt->key_size != 64) ||
+		    crypt->data_offset / PW_BS >= blocks) {
+			pr_err("pktwrite: %s: an encrypted area this module cannot map (offset %llu, unit %u)\n",
+			       pw->lower_name, crypt->data_offset, crypt->sector_size);
+			goto fail;
+		}
+		pw->tfm = crypto_alloc_sync_skcipher("xts(aes)", 0, 0);
+		if (IS_ERR(pw->tfm)) {
+			err = PTR_ERR(pw->tfm);
+			pw->tfm = NULL;
+			pr_err("pktwrite: xts(aes) is not available (%d)\n", err);
+			goto fail;
+		}
+		err = crypto_sync_skcipher_setkey(pw->tfm, crypt->key, crypt->key_size);
+		if (err)
+			goto fail;
+		pw->coff = crypt->data_offset / PW_BS;
+		pw->cunit = crypt->sector_size;
+		pw->ctweak = crypt->iv_tweak;
+		blocks -= pw->coff;
+		if (crypt->data_size && crypt->data_size / PW_BS < blocks)
+			blocks = crypt->data_size / PW_BS;
+		err = -ENOMEM;
+		if (!(pw->cbuf = kmalloc(PW_READ_BLOCKS * PW_BS, GFP_KERNEL)))
+			goto fail;
+	}
 	pw->npages = pw->packet * PW_BS / PAGE_SIZE;
 	pw->max_dirty = max(PW_DIRTY_BYTES / (pw->packet * PW_BS), 1u);
 	err = -ENOMEM;
@@ -726,7 +893,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic, de
 	lim.io_opt = pw->packet * PW_BS;
 	lim.max_hw_sectors = min_t(unsigned int, queue_max_hw_sectors(bdev_get_queue(pw->lower)),
 				   PW_READ_BLOCKS * (PW_BS >> SECTOR_SHIFT));
-	lim.features = BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
+	lim.features = pw->ro ? 0 : BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
 	pw->disk = blk_alloc_disk(&lim, NUMA_NO_NODE);
 	if (IS_ERR(pw->disk)) {
 		err = PTR_ERR(pw->disk);
@@ -739,7 +906,9 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic, de
 	pw->disk->fops = &pw_fops;
 	pw->disk->private_data = pw;
 	snprintf(pw->disk->disk_name, sizeof(pw->disk->disk_name), "pktwrite%d", idx);
-	set_capacity(pw->disk, bdev_nr_sectors(pw->lower));
+	set_capacity(pw->disk, blocks * (PW_BS >> SECTOR_SHIFT));
+	if (pw->ro)
+		set_disk_ro(pw->disk, true);
 
 	pw->thread = kthread_run(pw_thread, pw, "pktwrite%d", idx);
 	if (IS_ERR(pw->thread)) {
@@ -757,9 +926,9 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic, de
 	pw_devs[idx] = pw;
 	if (devt)
 		*devt = disk_devt(pw->disk);
-	pr_info("pktwrite%d: on %s, profile %04xh, packets of %u blocks from block %u, %llu blocks\n",
-		idx, pw->lower_name, pw->profile, pw->packet, pw->offset,
-		(unsigned long long)(bdev_nr_sectors(pw->lower) >> 2));
+	pr_info("pktwrite%d: on %s, profile %04xh, packets of %u blocks from block %u, %llu blocks%s%s\n",
+		idx, pw->lower_name, pw->profile, pw->packet, pw->offset, (unsigned long long)blocks,
+		pw->tfm ? ", encrypted" : "", pw->ro ? ", read-only" : "");
 	return 0;
 
 fail_disk:
@@ -800,7 +969,7 @@ static ssize_t add_store(const struct class *c, const struct class_attribute *a,
 	if (n < 1)
 		return -EINVAL;
 	mutex_lock(&pw_ctl);
-	err = pw_add(path, packet, false, NULL);
+	err = pw_add(path, packet, false, NULL, false, NULL);
 	mutex_unlock(&pw_ctl);
 	return err ? err : count;
 }
@@ -882,16 +1051,16 @@ static void pw_reap(struct work_struct *w)
 	}
 }
 
-int udf26_pkt_attach(const char *path, dev_t *devt)
+int udf26_pkt_attach(const char *path, dev_t *devt, const struct udf26_crypt *crypt, bool ro)
 {
 	dev_t d;
 	int err;
 
-	if (lookup_bdev(path, &d) || MAJOR(d) != SCSI_CDROM_MAJOR)
+	if (lookup_bdev(path, &d) || (!crypt && MAJOR(d) != SCSI_CDROM_MAJOR))
 		return -ENODEV;
 	flush_delayed_work(&pw_reaper);         /* the last unmount's packet device, gone */
 	mutex_lock(&pw_ctl);
-	err = pw_add(path, 0, true, devt);
+	err = pw_add(path, 0, true, crypt, ro, devt);
 	mutex_unlock(&pw_ctl);
 	return err;
 }

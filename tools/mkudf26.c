@@ -358,8 +358,8 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (encrypt && (o.write_once || o.dry_run)) {
-        fprintf(stderr, "mkudf26: --encrypt does not go with %s yet\n", o.write_once ? "--write-once" : "--dry-run");
+    if (encrypt && o.dry_run) {
+        fprintf(stderr, "mkudf26: --encrypt does not go with --dry-run\n");
         return 2;
     }
     char pass[1024];

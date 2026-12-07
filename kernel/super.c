@@ -10,6 +10,9 @@
 #include <linux/buffer_head.h>
 #include <linux/cdrom.h>
 #include <linux/fs_context.h>
+#include <linux/fs_parser.h>
+#include <linux/key.h>
+#include <keys/user-type.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
@@ -654,14 +657,107 @@ static int get_tree_on(struct fs_context *fc, dev_t dev)
 	return 0;
 }
 
+/*
+ * An encrypted medium: udf26-unlock opened the LUKS2 header in userspace
+ * (passphrase, Argon2id) and put the volume key in a logon key, which no
+ * process can read back; the mount names it: -o key=udf26:UUID.
+ */
+struct udf26_keyblob {
+	char   magic[8];                /* "UDF26KEY" */
+	__le32 version;                 /* 1 */
+	__le32 key_size;
+	__le32 sector_size;
+	__le32 reserved;
+	__le64 data_offset;
+	__le64 data_size;
+	__le64 iv_tweak;
+	u8     key[64];
+};
+
+static int udf26_load_key(struct fs_context *fc, const char *desc, struct udf26_crypt *c)
+{
+	const struct user_key_payload *up;
+	const struct udf26_keyblob *kb;
+	struct key *key;
+	int err = -EINVAL;
+
+	key = request_key(&key_type_logon, desc, NULL);
+	if (IS_ERR(key))
+		return invalfc(fc, "no key '%s' (made by udf26-unlock): %ld", desc, PTR_ERR(key));
+	down_read(&key->sem);
+	up = user_key_payload_locked(key);
+	if (up && up->datalen == sizeof(*kb)) {
+		kb = (const struct udf26_keyblob *)up->data;
+		if (!memcmp(kb->magic, "UDF26KEY", 8) && le32_to_cpu(kb->version) == 1 &&
+		    le32_to_cpu(kb->key_size) <= sizeof(c->key)) {
+			memcpy(c->key, kb->key, sizeof(c->key));
+			c->key_size = le32_to_cpu(kb->key_size);
+			c->sector_size = le32_to_cpu(kb->sector_size);
+			c->data_offset = le64_to_cpu(kb->data_offset);
+			c->data_size = le64_to_cpu(kb->data_size);
+			c->iv_tweak = le64_to_cpu(kb->iv_tweak);
+			err = 0;
+		}
+	}
+	up_read(&key->sem);
+	key_put(key);
+	if (err)
+		return invalfc(fc, "key '%s' is not a udf26 volume key", desc);
+	return 0;
+}
+
 static int udf26_get_tree(struct fs_context *fc)
 {
+	const char *keydesc = fc->fs_private;
+	bool ro = fc->sb_flags & SB_RDONLY;
 	dev_t pkt;
 
+	if (keydesc) {
+		struct udf26_crypt c;
+		int err;
+
+		if (!fc->source)
+			return invalfc(fc, "no device");
+		err = udf26_load_key(fc, keydesc, &c);
+		if (!err)
+			err = udf26_pkt_attach(fc->source, &pkt, &c, ro);
+		memzero_explicit(&c, sizeof(c));
+		if (err)
+			return err == -EINVAL || err == -ENODEV ? invalfc(fc, "cannot open the encrypted medium (%d)", err)
+								 : err;
+		return get_tree_on(fc, pkt);
+	}
 	/* a DVD-RW or CD-RW that takes whole packets only: through pktwrite */
-	if (!(fc->sb_flags & SB_RDONLY) && fc->source && udf26_pkt_attach(fc->source, &pkt) == 0)
+	if (!ro && fc->source && udf26_pkt_attach(fc->source, &pkt, NULL, false) == 0)
 		return get_tree_on(fc, pkt);
 	return get_tree_bdev(fc, udf26_fill_super);
+}
+
+enum { Opt_key };
+
+static const struct fs_parameter_spec udf26_params[] = {
+	fsparam_string("key", Opt_key),
+	{}
+};
+
+static int udf26_parse_param(struct fs_context *fc, struct fs_parameter *param)
+{
+	struct fs_parse_result r;
+	int opt = fs_parse(fc, udf26_params, param, &r);
+
+	if (opt < 0)
+		return opt;
+	if (opt == Opt_key) {
+		kfree(fc->fs_private);
+		fc->fs_private = param->string;
+		param->string = NULL;
+	}
+	return 0;
+}
+
+static void udf26_free_fc(struct fs_context *fc)
+{
+	kfree(fc->fs_private);
 }
 
 static void udf26_kill_sb(struct super_block *sb)
@@ -690,6 +786,8 @@ static int udf26_reconfigure(struct fs_context *fc)
 static const struct fs_context_operations udf26_ctx_ops = {
 	.get_tree    = udf26_get_tree,
 	.reconfigure = udf26_reconfigure,
+	.parse_param = udf26_parse_param,
+	.free        = udf26_free_fc,
 };
 
 static int udf26_init_fs_context(struct fs_context *fc)
@@ -703,6 +801,7 @@ static struct file_system_type udf26_fs_type = {
 	.name            = "udf26",
 	.init_fs_context = udf26_init_fs_context,
 	.kill_sb         = udf26_kill_sb,
+	.parameters      = udf26_params,
 	.fs_flags        = FS_REQUIRES_DEV,
 };
 MODULE_ALIAS_FS("udf26");
