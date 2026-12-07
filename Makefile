@@ -7,7 +7,7 @@
 
 # Project information
 PROJECT_NAME := udf2.6-tools
-VERSION := 0.3.0
+VERSION := 0.4.0
 
 # Compiler and tools
 CC := gcc
@@ -46,6 +46,7 @@ INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
 # Base compiler flags
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
 CFLAGS += $(INCLUDES)
+CFLAGS += -DUDF_VERSION='"$(VERSION)"'
 
 # Linker flags
 LDFLAGS := $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread
