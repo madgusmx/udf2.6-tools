@@ -1,0 +1,27 @@
+.TH UDF-INSPECT 8 "December 2026" "udf2.6-tools" "System Administration"
+.SH NAME
+udf-inspect \- print the structure and space counts of a UDF volume
+.SH SYNOPSIS
+.B udf-inspect
+[\fB\-\-key\-file\fR \fIFILE\fR] [\fB\-\-rw\fR] \fIDEVICE\fR|\fIIMAGE\fR
+.SH DESCRIPTION
+Prints what the udf2.6-tools volume layer reads from a UDF volume, as
+key=value lines: revision, block size, blocks, used and free blocks, number
+of files, damaged zones, and whether the medium is encrypted. The keys it
+shares with
+.BR udfinfo (1)
+have the same names and formats.
+.SH OPTIONS
+.TP
+.BI \-\-key\-file " FILE"
+The passphrase of an encrypted medium (LUKS2): the whole contents of FILE.
+Without it, it is asked at the terminal.
+.TP
+.B \-\-rw
+Also tell whether the volume could be mounted read-write.
+.SH SEE ALSO
+.BR udf26fs (8),
+.BR mkudf26 (8),
+.BR udf-drive (8)
+.SH LICENSE
+GPL-3.0.

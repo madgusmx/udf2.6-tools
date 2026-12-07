@@ -207,7 +207,7 @@ install: all
 	$(Q)$(INSTALL) -d $(DESTDIR)/sbin
 	$(Q)ln -sf $(BINDIR)/udf26-unlock $(DESTDIR)/sbin/mount.udf26
 	$(Q)$(INSTALL) -d $(PREFIX)/share/man/man8
-	$(Q)$(INSTALL) -m 644 man/mkudf26.8 man/udf26fs.8 man/udf26-unlock.8 $(PREFIX)/share/man/man8/
+	$(Q)$(INSTALL) -m 644 man/*.8 $(PREFIX)/share/man/man8/
 	$(Q)$(INSTALL) -d $(DOCDIR)
 	$(Q)$(INSTALL) -m 644 README.md $(DOCDIR)/
 	$(Q)$(INSTALL) -m 644 docs/*.md $(DOCDIR)/
