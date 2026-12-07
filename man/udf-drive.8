@@ -1,0 +1,44 @@
+.TH UDF-DRIVE 8 "December 2026" "udf2.6-tools" "System Administration"
+.SH NAME
+udf-drive \- show and prepare an optical drive and its disc for udf2.6-tools
+.SH SYNOPSIS
+.B udf-drive
+[\fB\-\-improve\fR \fIN\fR] [\fB\-\-speed\fR \fIN\fR]
+[\fB\-\-close\fR|\fB\-\-reopen\fR|\fB\-\-blank\fR|\fB\-\-format\fR|\fB\-\-format\-full\fR]
+\fIDEVICE\fR
+.SH DESCRIPTION
+Without an action, prints what the driver learns from the drive: the
+medium (profile), its formatting, track 1, its capacity and the write unit
+the driver will use, and whether it can write the disc.
+.SH ACTIONS
+.TP
+.B \-\-close
+Close the session of a disc written in order (quick-formatted DVD-RW,
+write-once discs), so that every system reads it. A short DVD-RW is padded
+to the minimum size (about 127 MB).
+.TP
+.B \-\-reopen
+Make a closed DVD-RW writable again (quick grow, seconds); udf26fs does it
+by itself when it mounts a closed disc read-write. Nothing is lost.
+.TP
+.B \-\-blank
+CD-RW: erase the disc (seconds). ERASES the disc.
+.TP
+.B \-\-format
+CD-RW: format in fixed packets (about 20 minutes), to be written in place
+like a DVD-RW. ERASES the disc.
+.TP
+.B \-\-format\-full
+DVD-RW: full format to restricted overwrite (15\(en30 minutes): afterwards
+every block can be rewritten in any order, so damaged areas found later
+can be stepped over. ERASES the disc.
+.TP
+.BI \-\-speed " N"
+Write speed for the action, in x (default: the slowest the drive offers,
+at most 4x on DVD and BD).
+.SH SEE ALSO
+.BR mkudf26 (8),
+.BR udf26fs (8),
+.BR udf-inspect (8)
+.SH LICENSE
+GPL-3.0.
