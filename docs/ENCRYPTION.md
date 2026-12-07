@@ -116,10 +116,12 @@ and a real CD-RW: the module writes a tree, then cryptsetup + the in-tree
 udf, udf26fs and the module read-only read the same; a wrong passphrase is
 refused; 37/37.
 
-Limit: the module maps 2048-byte blocks; a volume made with 512-byte
-blocks inside a cryptsetup container (mkudf26 on a 512-byte dm device
-chooses 512) mounts with udf26fs only. `mkudf26 --encrypt` uses 2048 on
-optical discs and image files.
+Block size: encrypted media always get 2048-byte blocks and a 2048-byte
+encryption unit, as a disc has, also on a hard disk with 512-byte sectors
+and inside a cryptsetup mapping (mkudf26 chooses it by itself); only a disk
+with 4096-byte sectors gets 4096. The module maps 2048-byte blocks; a
+volume someone made with 512-byte blocks inside a container mounts with
+udf26fs only.
 
 Still to do:
 

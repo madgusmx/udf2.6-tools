@@ -105,13 +105,24 @@ check_medium "mkudf26 image" "$loop" "$loop"
     ok "a wrong passphrase is refused: $(tail -1 unlock.err)"
 losetup -d "$loop"
 
+echo "== mkudf26 --encrypt on a block device with 512-byte sectors (as a hard disk)"
+rm -f h.img; truncate -s 120M h.img
+loop=$(losetup -f --show h.img)
+if "$BIN/mkudf26" -q --encrypt --key-file key -r 2.60 -l kdisk "$loop" 2>mk.err; then
+    cryptsetup luksDump "$loop" | grep -q "sector: 2048" && ok "512-byte disk: encryption unit 2048" || bad "512-byte disk: $(cryptsetup luksDump "$loop" | grep sector)"
+    check_medium "512-byte disk" "$loop" "$loop"
+else
+    bad "512-byte disk: mkudf26 --encrypt: $(cat mk.err)"
+fi
+losetup -d "$loop"; rm -f h.img
+
 for variant in "argon2id 2048" "pbkdf2 512"; do
     set -- $variant
     echo "== image by cryptsetup ($1, sector $2), loop device"
     rm -f b.img; truncate -s 120M b.img
     cryptsetup luksFormat -q --type luks2 --pbkdf "$1" --pbkdf-memory 262144 --sector-size "$2" --key-file key b.img 2>cs.err ||
         cryptsetup luksFormat -q --type luks2 --pbkdf "$1" --sector-size "$2" --key-file key b.img 2>cs.err
-    cryptsetup open --key-file key b.img $MAP && "$BIN/mkudf26" -q -b 2048 -r 2.60 /dev/mapper/$MAP 2>mk.err; r=$?   # the module maps 2048-byte blocks
+    cryptsetup open --key-file key b.img $MAP && "$BIN/mkudf26" -q -r 2.60 /dev/mapper/$MAP 2>mk.err; r=$?   # 2048-byte blocks chosen by itself
     udevadm settle; cryptsetup close $MAP
     [ $r -eq 0 ] || bad "mkudf26 through dm-crypt: $(cat mk.err)"
     loop=$(losetup -f --show b.img)
