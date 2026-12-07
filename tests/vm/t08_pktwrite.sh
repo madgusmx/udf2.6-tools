@@ -69,7 +69,7 @@ for dev in "$@"; do
     d=$(readlink -f "$dev"); n=$(basename "$d")
     echo "== $dev ($d)"
     dmesg -C
-    "$BIN/mkudf26" -q --no-check -r 2.60 -l "pktwrite $n" "$d" >mkfs.out 2>&1 &&
+    "$BIN/mkudf26" -q --plain --no-check -r 2.60 -l "pktwrite $n" "$d" >mkfs.out 2>&1 &&
         ok "$n: mkudf26 --no-check" || { bad "$n: mkudf26: $(tail -2 mkfs.out)"; continue; }
 
     t0=$(date +%s)

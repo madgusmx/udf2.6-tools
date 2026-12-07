@@ -56,7 +56,7 @@ cryptsetup open --key-file "$KEY" "$pw" $MAP && ok "$n: opened" || { bad "$n: op
 off=$(cryptsetup luksDump "$pw" | sed -n 's/^\s*offset:\s*\([0-9]*\) \[bytes\].*/\1/p' | head -1)
 echo "        data offset $off bytes, mapped device $(blockdev --getss /dev/mapper/$MAP)-byte sectors, $(( $(blockdev --getsize64 /dev/mapper/$MAP) / 1048576 )) MiB"
 
-"$BIN/mkudf26" -q --no-check -r 2.60 -l "luks $n" /dev/mapper/$MAP >mkfs.out 2>&1 &&
+"$BIN/mkudf26" -q --plain --no-check -r 2.60 -l "luks $n" /dev/mapper/$MAP >mkfs.out 2>&1 &&
     ok "$n: mkudf26 inside" || bad "$n: mkudf26: $(tail -2 mkfs.out)"
 
 t1=$(date +%s)

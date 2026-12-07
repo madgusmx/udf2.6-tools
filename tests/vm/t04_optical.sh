@@ -59,7 +59,7 @@ verify() {   # dir label
 }
 
 t=$(now)
-check "mkudf26 (quick)" "$BIN/mkudf26" -q $MKSPD -r 2.60 -l "t04 $1" "$DEV"
+check "mkudf26 (quick)" "$BIN/mkudf26" -q --plain $MKSPD -r 2.60 -l "t04 $1" "$DEV"
 echo "        ($(secs "$t") s)"
 
 t=$(now)

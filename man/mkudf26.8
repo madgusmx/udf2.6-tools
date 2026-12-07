@@ -113,6 +113,10 @@ Not with
 .B \-\-write\-once
 yet.
 .TP
+.B \-\-plain
+Format without encryption even if the medium is encrypted: its LUKS2 header
+is erased, and with it everything in the encrypted area.
+.TP
 .BI \-\-key\-file " FILE"
 The passphrase is the whole contents of
 .I FILE
