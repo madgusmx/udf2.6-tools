@@ -59,6 +59,7 @@ media.dvdplusrw|media optical driver udf260|media|real DVD+RW: same (ERASES the 
 media.dvdram|media optical driver udf260|media|real DVD-RAM: same (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh dvdram
 media.cdrw|media optical driver udf260|media|real CD-RW formatted in fixed packets: same (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh cdrw
 media.pktwrite|media optical kmod kernel udf260|media|udf26 module writing a real DVD-RW (restricted overwrite) through its packet layer, mounted straight from the drive; read back by the module and udf26fs (ERASES the disc)|tests/run-in-vm.sh tests/vm/t08_pktwrite.sh
+media.pktluks|media optical kmod kernel udf260 crypt|media|LUKS2 on the packet device of a real DVD-RW with a UDF volume inside, written by udf26; cryptsetup opens the drive itself and the module, udf26fs and the in-tree udf read the same (ERASES the disc; needs cryptsetup in the VM)|tests/run-in-vm.sh tests/vm/t09_pktwrite_luks.sh
 EOF
 )
 

@@ -11,8 +11,10 @@
   fixed packets.
 - A CD-RW formatted in fixed packets selects fixed-packet recording each
   time it is opened for writing (drives forget it after a reset).
-- Plan: encryption, LUKS2-compatible with a UDF volume inside
-  (`docs/ENCRYPTION.md`).
+- Encryption, step 1: LUKS2 on the module's packet device, a UDF volume
+  inside; tested on a real DVD-RW, any Linux opens the disc with
+  `cryptsetup` and reads it with the in-tree `udf` (`docs/ENCRYPTION.md`).
+  Native encryption planned.
 
 ## 0.4.0 (December 2026)
 

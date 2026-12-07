@@ -1,4 +1,4 @@
-# Encryption (planned)
+# Encryption
 
 Goal: an encrypted disc, USB stick or image that is still a UDF volume
 inside, written and read by `udf26fs` and the `udf26` module on every medium
@@ -13,13 +13,45 @@ and on a BD-RE every scattered 4 KB write makes the drive read and rewrite a
 64 KB cluster (slow). People encrypt discs today by building a LUKS image in
 a loop device and burning the image.
 
-## Step 1: LUKS on the module's packet device (no new code)
+## Step 1: LUKS on the module's packet device (works today, no new code)
 
 The packet layer (`kernel/pktwrite.c`) is a plain block device on top of
-the drive that takes writes of any block and writes whole packets. LUKS on
-it (`cryptsetup luksFormat --sector-size 4096 /dev/pktwrite0`, then
-`mkudf26` on the mapped device) should make DVD-RW and CD-RW encryptable and
-BD-RE fast. To do: test it on the real DVD-RW, measure, document.
+the drive that takes writes of any block and writes whole packets, so
+standard LUKS2 goes on it:
+
+```sh
+insmod udf26.ko
+echo /dev/sr0 > /sys/class/pktwrite/add            # gives /dev/pktwrite0
+cryptsetup luksFormat --type luks2 --sector-size 2048 /dev/pktwrite0
+cryptsetup open /dev/pktwrite0 disc
+mkudf26 -r 2.60 /dev/mapper/disc
+mount -t udf26 /dev/mapper/disc /mnt               # write
+umount /mnt; cryptsetup close disc; echo 0 > /sys/class/pktwrite/remove
+```
+
+To read it, nothing of ours is needed: `cryptsetup open --readonly
+/dev/sr0 disc` on any Linux, then the in-tree `udf` (or `udf26`, or
+`udf26fs`) mounts `/dev/mapper/disc`.
+
+Tested by `tests/vm/t09_pktwrite_luks.sh` (media.pktluks) on a real DVD-RW
+(AES-256-XTS, Argon2id): a tree, a 50 MB file and 600 small files written
+by the module, then cryptsetup on the drive itself and the module, udf26fs
+and the in-tree udf read the same; a second session too.
+
+| LUKS sector size | luksFormat | copy + unmount | packets written |
+|---|---|---|---|
+| 2048 | 45 s | 110 s | 2947 |
+| 4096 | 44 s | 164 s | 3126 |
+| (no LUKS, t08) | | 114 s | 1726 |
+
+Use `--sector-size 2048` on optical discs: it matches the disc's block,
+and the encrypted copy takes the time of a plain one. (The packet counts
+include the 16 MiB LUKS2 header area that luksFormat writes.) `luksFormat`
+writes only the header, not the whole disc.
+
+Still missing in step 1: the module does not set this up by itself
+(`mount` on an encrypted disc), and write-once discs (VAT needs our own
+layer under UDF, step 2).
 
 ## Step 2: native encryption (after K3/K4)
 
