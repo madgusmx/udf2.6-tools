@@ -18,6 +18,14 @@
   inside; tested on a real DVD-RW, any Linux opens the disc with
   `cryptsetup` and reads it with the in-tree `udf` (`docs/ENCRYPTION.md`).
   Native encryption planned.
+- **Native encryption, LUKS2-compatible**: `mkudf26 --encrypt` and
+  `udf26fs` (passphrase at the terminal or `-o keyfile=`). The UDF volume
+  goes inside a LUKS2 container (AES-256-XTS, Argon2id); decryption sits at
+  the bottom of the device layer, so optical discs keep packets,
+  verification, damaged zones and read turns. cryptsetup opens our discs
+  and udf26fs opens cryptsetup's; tested on images and a real DVD-RW.
+  SHA-256, PBKDF2, BLAKE2b, Argon2id and the LUKS2 header are our own
+  portable C; AES-XTS comes from the kernel (AF_ALG).
 
 ## 0.4.0 (December 2026)
 

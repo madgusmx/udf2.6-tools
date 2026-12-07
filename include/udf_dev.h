@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include "udf_mmc.h"
+#include "udf_crypt.h"
 
 typedef enum udf_dev_kind {
     UDF_DEV_IMAGE = 0,      /* regular file */
@@ -88,6 +89,13 @@ typedef struct udf_dev {
     atomic_uint_fast64_t verify_errors;   /* blocks read back different from what was written */
     void          (*trace)(void *arg, int op, uint64_t lba, uint32_t count, const void *buf);
     void           *trace_arg;
+
+    /* Encrypted medium (LUKS2): the device shows the decrypted area, from
+     * crypt_off on, as blocks 0..total_blocks-1; NULL xts: a plain medium */
+    udf_xts_t      *xts;
+    uint64_t        crypt_off;      /* blocks of the medium before the encrypted area */
+    uint32_t        crypt_unit;     /* encryption unit (LUKS2 sector size), bytes */
+    uint64_t        crypt_tweak;    /* the segment's iv_tweak */
 
     /* Statistics */
     atomic_uint_fast64_t reads, writes, blocks_read, blocks_written, errors, syncs;
@@ -174,6 +182,32 @@ uint64_t udf_dev_unit_start(const udf_dev_t *dev, uint64_t lba);
  * whether [lba, lba+count) touches one. */
 int  udf_dev_add_zone(udf_dev_t *dev, uint64_t start, uint64_t len);
 bool udf_dev_in_zone(const udf_dev_t *dev, uint64_t lba, uint64_t count);
+
+/*
+ * Encrypted media (LUKS2, see udf_crypt.h). udf_dev_open finds a LUKS2
+ * header at the start of the medium and opens it with the passphrase set
+ * here, or with a volume key it already found for the same medium in this
+ * process; without either it fails with -ENOKEY, with a wrong passphrase
+ * -EACCES (udf_dev_crypt_why() says more).
+ */
+void udf_dev_set_passphrase(const char *pass, size_t len);
+const char *udf_dev_crypt_why(void);
+/* udf_dev_open with the passphrase asked for when the medium needs one:
+ * from keyfile (whole contents; "-" standard input) or the terminal, three
+ * tries at the terminal. */
+int udf_dev_open_ask(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size, const char *keyfile);
+/* Opens on this thread show the medium as it is, header and all (no unlocking). */
+void udf_dev_set_raw(bool raw);
+/* Find the volume key of the encrypted medium at path (asking for the
+ * passphrase as udf_dev_open_ask) and keep it for later opens in this
+ * process. 0 (also for a plain medium), or -errno with udf_dev_crypt_why(). */
+int udf_dev_unlock(const char *path, const char *keyfile);
+/* Is the medium at path encrypted (LUKS)? 1, 0, or -errno. */
+int udf_dev_is_encrypted(const char *path);
+/* Write a new LUKS2 header on the medium at path (erasing it) with the
+ * passphrase set by udf_dev_set_passphrase; later opens in this process use
+ * the new volume key. *data_off gets the blocks before the encrypted area. */
+int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_params_t *prm, uint64_t *data_off);
 
 /* One line of I/O statistics (counts, blocks, time) into buf. */
 void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len);

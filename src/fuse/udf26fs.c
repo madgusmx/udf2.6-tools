@@ -410,6 +410,7 @@ typedef struct opts {
     unsigned read_slice, read_idle, read_ahead_mb, read_near_mb;
     char    *spill;
     char    *log;
+    char    *keyfile;
 } opts_t;
 
 #define OPT(t, p) { t, offsetof(opts_t, p), 1 }
@@ -435,6 +436,7 @@ static const struct fuse_opt OPT_SPEC[] = {
     OPT("read_near=%u", read_near_mb),
     OPT("spill=%s", spill),
     OPT("log=%s", log),
+    OPT("keyfile=%s", keyfile),
     OPT("-h", show_help),
     OPT("--help", show_help),
     OPT("-V", show_version),
@@ -498,6 +500,8 @@ static void usage(void)
            "  -o read_ahead=MB   read ahead by the stream holding the drive (default 4)\n"
            "  -o read_near=MB    a read this close to where a stream ended continues it (default 2)\n"
            "  -o log=FILE      append messages to FILE (they are discarded in the background)\n"
+           "  -o keyfile=FILE  an encrypted medium (LUKS2): the passphrase is FILE's whole contents\n"
+           "                   (default: asked at the terminal)\n"
            "  -o allow_other   let other users access the mount (see fuse(8))\n"
            "  -f               stay in the foreground\n"
            "  -d               debug: foreground, print every FUSE request\n"
@@ -544,6 +548,16 @@ int main(int argc, char **argv)
         udf_dev_write_speed_x = (unsigned)o.speed, udf_dev_write_speed_auto = false;
     if (o.improve > 0)
         udf_dev_write_speed_improve = (unsigned)o.improve;
+
+    /*
+     * An encrypted medium: the passphrase is asked for here, at the terminal
+     * (the background process has none); the volume key found stays in this
+     * process for the mount below.
+     */
+    if (udf_dev_unlock(o.device, o.keyfile)) {
+        fprintf(stderr, "udf26fs: cannot open %s: %s\n", o.device, udf_dev_crypt_why());
+        return 1;
+    }
 
     /*
      * The block cache starts a writer thread, which a fork would lose: go to
@@ -603,7 +617,8 @@ int main(int argc, char **argv)
     int rc = 1;
     int err = udf_fs_mount(o.device, &fo, &g_fs);
     if (err) {
-        fprintf(stderr, "udf26fs: cannot mount %s: %s\n", o.device, strerror(-err));
+        fprintf(stderr, "udf26fs: cannot mount %s: %s\n", o.device,
+                udf_dev_crypt_why()[0] ? udf_dev_crypt_why() : strerror(-err));
         goto report;
     }
     if (!o.ro && !udf_fs_writable(g_fs))

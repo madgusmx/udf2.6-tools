@@ -124,6 +124,13 @@ Stay in the foreground.
 .B \-d
 Debug: stay in the foreground and print every FUSE request.
 .TP
+.BI "\-o keyfile=" FILE
+An encrypted medium (LUKS2): the passphrase is the whole contents of
+.I FILE
+(as
+.B cryptsetup \-\-key\-file
+takes it). Without it the passphrase is asked at the terminal.
+.TP
 .B \-s
 Single-threaded.
 .TP

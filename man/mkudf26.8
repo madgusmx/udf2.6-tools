@@ -98,6 +98,34 @@ there.
 .B \-\-no\-check
 Do not test the surface.
 .TP
+.BR \-e ", " \-\-encrypt
+Encrypt the whole medium: a LUKS2 header (AES-256-XTS, the key derived from a
+passphrase with Argon2id) and the UDF volume inside the encrypted area. The
+passphrase is asked twice at the terminal. udf26fs opens the medium with it;
+without our tools
+.B cryptsetup open
+does, on any Linux. On a medium already encrypted,
+.B mkudf26
+without
+.B \-\-encrypt
+asks for its passphrase and makes the volume again inside the same encryption.
+Not with
+.B \-\-write\-once
+yet.
+.TP
+.BI \-\-key\-file " FILE"
+The passphrase is the whole contents of
+.I FILE
+("\-": standard input).
+.TP
+.BI \-\-luks\-sector " N"
+Encryption unit in bytes: 512, 1024, 2048 or 4096 (default: the block size,
+at most 4096; 2048 on optical discs).
+.TP
+.BI \-\-argon\-memory " MB"
+Memory used to derive the key from the passphrase (default 1024, at most half
+of the machine's memory: a medium needs as much to be opened).
+.TP
 .BR \-n ", " \-\-dry\-run
 Print the layout, write nothing.
 .TP

@@ -1,0 +1,207 @@
+/*
+ * xts_linux.c - AES-XTS from the Linux kernel (AF_ALG), random bytes,
+ * passphrase input
+ *
+ * The kernel's xts(aes) uses the CPU's AES instructions where there are
+ * some; no library is needed. One AF_ALG operation per encryption unit:
+ * each unit has its own tweak.
+ *
+ * Part of udf2.6-tools. License: GPL-3.0.
+ */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/if_alg.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/random.h>
+#include <sys/socket.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "udf_crypt.h"
+
+#ifndef SOL_ALG
+#define SOL_ALG 279
+#endif
+
+struct udf_xts {
+    int tfm, op;
+    pthread_mutex_t lock;
+};
+
+void udf_crypt_wipe(void *p, size_t n)
+{
+    volatile uint8_t *q = p;
+    while (n--)
+        *q++ = 0;
+}
+
+udf_xts_t *udf_xts_new(const uint8_t *key, size_t keylen, int *err)
+{
+    struct sockaddr_alg sa;
+    udf_xts_t *x;
+
+    *err = 0;
+    if (keylen != 32 && keylen != 64) {
+        *err = -EINVAL;
+        return NULL;
+    }
+    x = calloc(1, sizeof(*x));
+    if (!x) {
+        *err = -ENOMEM;
+        return NULL;
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.salg_family = AF_ALG;
+    strcpy((char *)sa.salg_type, "skcipher");
+    strcpy((char *)sa.salg_name, "xts(aes)");
+    x->tfm = socket(AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (x->tfm < 0 || bind(x->tfm, (struct sockaddr *)&sa, sizeof(sa)) < 0 ||
+        setsockopt(x->tfm, SOL_ALG, ALG_SET_KEY, key, (socklen_t)keylen) < 0 ||
+        (x->op = accept4(x->tfm, NULL, NULL, SOCK_CLOEXEC)) < 0) {
+        *err = -errno;
+        if (x->tfm >= 0)
+            close(x->tfm);
+        free(x);
+        return NULL;
+    }
+    pthread_mutex_init(&x->lock, NULL);
+    return x;
+}
+
+void udf_xts_free(udf_xts_t *x)
+{
+    if (!x)
+        return;
+    close(x->op);
+    close(x->tfm);
+    pthread_mutex_destroy(&x->lock);
+    free(x);
+}
+
+static int one_unit(udf_xts_t *x, int encrypt, uint64_t tweak, uint8_t *p, unsigned n)
+{
+    char cbuf[CMSG_SPACE(sizeof(uint32_t)) + CMSG_SPACE(sizeof(struct af_alg_iv) + 16)];
+    struct msghdr msg;
+    struct cmsghdr *cm;
+    struct af_alg_iv *iv;
+    struct iovec io = { p, n };
+    ssize_t r;
+    int i;
+
+    memset(cbuf, 0, sizeof(cbuf));
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_control = cbuf;
+    msg.msg_controllen = sizeof(cbuf);
+    msg.msg_iov = &io;
+    msg.msg_iovlen = 1;
+    cm = CMSG_FIRSTHDR(&msg);
+    cm->cmsg_level = SOL_ALG;
+    cm->cmsg_type = ALG_SET_OP;
+    cm->cmsg_len = CMSG_LEN(sizeof(uint32_t));
+    *(uint32_t *)(void *)CMSG_DATA(cm) = encrypt ? ALG_OP_ENCRYPT : ALG_OP_DECRYPT;
+    cm = CMSG_NXTHDR(&msg, cm);
+    cm->cmsg_level = SOL_ALG;
+    cm->cmsg_type = ALG_SET_IV;
+    cm->cmsg_len = CMSG_LEN(sizeof(struct af_alg_iv) + 16);
+    iv = (struct af_alg_iv *)(void *)CMSG_DATA(cm);
+    iv->ivlen = 16;
+    for (i = 0; i < 16; i++)                /* plain64: the sector number, little endian */
+        iv->iv[i] = i < 8 ? (uint8_t)(tweak >> (8 * i)) : 0;
+    if (sendmsg(x->op, &msg, 0) != (ssize_t)n)
+        return -errno ? -errno : -EIO;
+    r = read(x->op, p, n);
+    return r == (ssize_t)n ? 0 : (r < 0 ? -errno : -EIO);
+}
+
+int udf_xts_crypt(udf_xts_t *x, int encrypt, uint64_t sector, unsigned unit, uint8_t *buf, size_t len)
+{
+    size_t off;
+    int err = 0;
+
+    if (unit < 512 || unit % 512 || len % unit)
+        return -EINVAL;
+    pthread_mutex_lock(&x->lock);
+    for (off = 0; off < len && !err; off += unit)
+        err = one_unit(x, encrypt, sector + off / 512, buf + off, unit);
+    pthread_mutex_unlock(&x->lock);
+    return err;
+}
+
+int udf_crypt_random(void *buf, size_t n)
+{
+    uint8_t *p = buf;
+    while (n) {
+        ssize_t r = getrandom(p, n, 0);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            return -errno;
+        }
+        p += r;
+        n -= (size_t)r;
+    }
+    return 0;
+}
+
+static int tty_line(const char *prompt, char *buf, size_t size)
+{
+    struct termios old, quiet;
+    int fd = open("/dev/tty", O_RDWR | O_CLOEXEC), n = 0, echo_off;
+    char ch;
+
+    if (fd < 0)
+        return -ENOTTY;
+    if (write(fd, prompt, strlen(prompt)) < 0) { /* best effort */ }
+    echo_off = tcgetattr(fd, &old) == 0;
+    if (echo_off) {
+        quiet = old;
+        quiet.c_lflag &= ~(tcflag_t)(ECHO | ECHONL);
+        tcsetattr(fd, TCSAFLUSH, &quiet);
+    }
+    while (read(fd, &ch, 1) == 1 && ch != '\n' && ch != '\r')
+        if ((size_t)n < size - 1)
+            buf[n++] = ch;
+    buf[n] = 0;
+    if (echo_off)
+        tcsetattr(fd, TCSAFLUSH, &old);
+    if (write(fd, "\n", 1) < 0) { /* best effort */ }
+    close(fd);
+    return n;
+}
+
+int udf_crypt_read_pass(const char *keyfile, const char *prompt, int confirm, char *buf, size_t size)
+{
+    int n;
+
+    if (keyfile) {
+        int fd = strcmp(keyfile, "-") ? open(keyfile, O_RDONLY | O_CLOEXEC) : 0;
+        ssize_t r;
+        size_t got = 0;
+        if (fd < 0)
+            return -errno;
+        while (got < size && (r = read(fd, buf + got, size - got)) > 0)
+            got += (size_t)r;
+        if (fd)
+            close(fd);
+        if (got == size)
+            return -E2BIG;
+        return (int)got;
+    }
+    n = tty_line(prompt, buf, size);
+    if (n >= 0 && confirm) {
+        char *again = malloc(size);
+        int m;
+        if (!again)
+            return -ENOMEM;
+        m = tty_line("Same passphrase again: ", again, size);
+        if (m != n || memcmp(again, buf, (size_t)n))
+            n = -EAGAIN;
+        udf_crypt_wipe(again, size);
+        free(again);
+    }
+    return n;
+}

@@ -80,7 +80,7 @@ endif
 
 # New core (docs/WRITE_ENGINE.md): volume layer, space management, formatter,
 # block cache, device layer. The tools (mkudf26, udf-inspect) use only this.
-CORE_SRCS := $(wildcard $(SRC_DIR)/core/*.c) $(SRC_DIR)/io/dev.c $(SRC_DIR)/io/bcache.c $(SRC_DIR)/io/mmc.c
+CORE_SRCS := $(wildcard $(SRC_DIR)/core/*.c) $(SRC_DIR)/io/dev.c $(SRC_DIR)/io/bcache.c $(SRC_DIR)/io/mmc.c $(wildcard $(SRC_DIR)/crypt/*.c)
 CORE_OBJS := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(CORE_SRCS))
 
 # File system layer on top of the core (src/fs/) and the FUSE front end
@@ -113,6 +113,9 @@ $(UDF26FS): $(OBJ_DIR)/fuse/udf26fs.o $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)
 # ============================================================================
 # Compilation Rules
 # ============================================================================
+
+# Key derivation (Argon2id over 1 GiB) is 4x slower unoptimized: always -O2
+$(OBJ_DIR)/crypt/%.o: CFLAGS += -O2
 
 # Compile source files
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)

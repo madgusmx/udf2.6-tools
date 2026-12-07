@@ -13,6 +13,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -39,12 +40,25 @@ int main(int argc, char **argv)
 {
     /* --rw: open read-write (changing nothing) to report whether the volume
      * layer would accept writes; x-writable then says yes or why not. */
+    /* --key-file FILE: an encrypted medium's passphrase (else asked at the terminal) */
+    const char *keyfile = NULL;
+    if (argc >= 4 && !strcmp(argv[1], "--key-file")) {
+        keyfile = argv[2];
+        argv += 2;
+        argc -= 2;
+    }
     bool rw = argc == 3 && !strcmp(argv[1], "--rw");
     if (argc != 2 && !rw) {
-        fprintf(stderr, "usage: %s [--rw] DEVICE|IMAGE\n", argv[0]);
+        fprintf(stderr, "usage: %s [--key-file FILE] [--rw] DEVICE|IMAGE\n", argv[0]);
         return 2;
     }
     const char *path = argv[argc - 1];
+    if (udf_dev_unlock(path, keyfile)) {
+        fprintf(stderr, "udf-inspect: %s: %s\n", path, udf_dev_crypt_why());
+        return 1;
+    }
+    if (udf_dev_is_encrypted(path) == 1)
+        printf("encrypted=luks2\n");
     udf_vol_options_t opt = { .read_only = !rw };
     udf_vol_t *v;
     int err = udf_vol_open(path, &opt, &v);
