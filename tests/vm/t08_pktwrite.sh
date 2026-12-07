@@ -22,7 +22,7 @@ bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
 
 mkdir -p "$WORK" && cd "$WORK" || exit 1
 umount -q k 2>/dev/null; fusermount3 -uq f 2>/dev/null
-for i in 0 1 2 3; do echo $i > /sys/class/pktwrite/remove 2>/dev/null; done
+for i in 0 1 2 3; do echo $i 2>/dev/null > /sys/class/pktwrite/remove; done
 rmmod udf26 2>/dev/null
 mkdir -p f k
 
