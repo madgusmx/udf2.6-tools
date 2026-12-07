@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
@@ -34,6 +36,45 @@
 #ifndef UDF_VERSION
 #define UDF_VERSION "0.4.0"
 #endif
+
+/*
+ * Encrypted media get 2048-byte blocks, as a disc has: the encryption unit
+ * and the UDF block then agree, the kernel module (which maps 2048-byte
+ * blocks) mounts them, and a disk loses nothing by it. Only a disk whose
+ * sectors are larger (4096) gets its own size. Also a cryptsetup mapping
+ * (dm-crypt), whose sectors are often 512.
+ */
+static uint32_t crypt_block_size(const char *path)
+{
+    struct stat st;
+    int ss = 0, fd;
+    if (stat(path, &st) || !S_ISBLK(st.st_mode))
+        return 2048;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        if (ioctl(fd, BLKSSZGET, &ss) < 0)
+            ss = 0;
+        close(fd);
+    }
+    return ss > 2048 ? (uint32_t)ss : 2048;
+}
+
+static bool is_dm_crypt(const char *path)
+{
+    struct stat st;
+    char sys[96], uuid[128] = "";
+    FILE *f;
+    if (stat(path, &st) || !S_ISBLK(st.st_mode))
+        return false;
+    snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u/dm/uuid", major(st.st_rdev), minor(st.st_rdev));
+    f = fopen(sys, "r");
+    if (!f)
+        return false;
+    if (!fgets(uuid, sizeof(uuid), f))
+        uuid[0] = 0;
+    fclose(f);
+    return !strncmp(uuid, "CRYPT-", 6);
+}
 
 static void usage(FILE *f)
 {
@@ -68,7 +109,8 @@ static void usage(FILE *f)
         "      --plain            format without encryption even if the medium is encrypted:\n"
         "                         its encryption (and everything in it) is erased\n"
         "      --key-file FILE    the passphrase is the whole contents of FILE (- for standard input)\n"
-        "      --luks-sector N    encryption unit in bytes (default: the block size, at most 4096)\n"
+        "      --luks-sector N    encryption unit in bytes (default 2048, as the blocks of an encrypted\n"
+        "                         medium; 4096 on a disk with 4096-byte sectors)\n"
         "      --argon-memory MB  memory of the passphrase derivation (default 1024, at most half\n"
         "                         of this machine's memory)\n"
         "  -n, --dry-run          show the layout, write nothing\n"
@@ -361,6 +403,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (!o.block_size && !plain && !o.dry_run &&
+        (encrypt || is_dm_crypt(path) || (!o.create && udf_dev_is_encrypted(path) == 1)))
+        o.block_size = crypt_block_size(path);
     if (plain && !encrypt && !o.dry_run && !o.create && udf_dev_is_encrypted(path) == 1) {
         /* both LUKS2 header copies live in the first 32 KiB: zeros there */
         udf_dev_t d;

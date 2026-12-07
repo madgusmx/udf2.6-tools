@@ -113,6 +113,11 @@ Not with
 .B \-\-write\-once
 yet.
 .TP
+.B \-\-encrypt
+note: an encrypted medium always gets 2048-byte blocks (4096 on a disk with
+4096-byte sectors), on a hard disk too, so the encryption unit and the UDF
+block agree and the kernel module mounts it.
+.TP
 .B \-\-plain
 Format without encryption even if the medium is encrypted: its LUKS2 header
 is erased, and with it everything in the encrypted area.
