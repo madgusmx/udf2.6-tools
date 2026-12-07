@@ -65,6 +65,8 @@ static void usage(FILE *f)
         "                         volume goes inside; asks for a passphrase. Opens with udf26fs,\n"
         "                         and with cryptsetup on any Linux. On an encrypted medium without\n"
         "                         --encrypt the volume is made again inside the same encryption\n"
+        "      --plain            format without encryption even if the medium is encrypted:\n"
+        "                         its encryption (and everything in it) is erased\n"
         "      --key-file FILE    the passphrase is the whole contents of FILE (- for standard input)\n"
         "      --luks-sector N    encryption unit in bytes (default: the block size, at most 4096)\n"
         "      --argon-memory MB  memory of the passphrase derivation (default 1024, at most half\n"
@@ -240,13 +242,13 @@ int main(int argc, char **argv)
         { "improve", optional_argument, 0, 'I' },
         { "sparable", no_argument, 0, 'S' }, { "spare-blocks", required_argument, 0, 'P' },
         { "check", no_argument, 0, 'C' }, { "no-check", no_argument, 0, 'N' },
-        { "encrypt", no_argument, 0, 'e' }, { "key-file", required_argument, 0, 'K' },
+        { "encrypt", no_argument, 0, 'e' }, { "plain", no_argument, 0, 'p' }, { "key-file", required_argument, 0, 'K' },
         { "luks-sector", required_argument, 0, 'L' }, { "argon-memory", required_argument, 0, 'M' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
     udf_mkfs_opts_t o = { .udf_rev = 0x0260, .uid = UINT32_MAX, .gid = UINT32_MAX };
-    bool force = false, quiet = false, encrypt = false;
+    bool force = false, quiet = false, encrypt = false, plain = false;
     const char *keyfile = NULL;
     udf_luks2_params_t lp = { 0 };
     int check = -1;                             /* -1: on optical discs written in any order */
@@ -311,6 +313,7 @@ int main(int argc, char **argv)
             udf_dev_write_speed_improve = optarg ? (unsigned)v : 1;
             break;
         case 'e': encrypt = true; break;
+        case 'p': plain = true; break;
         case 'K': keyfile = optarg; break;
         case 'L':
             if (parse_u64(optarg, &v) < 0 || v < 512 || v > 4096 || (v & (v - 1))) {
@@ -358,6 +361,28 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (plain && !encrypt && !o.dry_run && !o.create && udf_dev_is_encrypted(path) == 1) {
+        /* both LUKS2 header copies live in the first 32 KiB: zeros there */
+        udf_dev_t d;
+        uint32_t bs = o.block_size ? o.block_size : 2048;
+        udf_dev_set_raw(true);
+        int e = udf_dev_open(&d, path, false, bs);
+        udf_dev_set_raw(false);
+        uint8_t *z = calloc(32768 / bs ? 32768 / bs : 1, bs);
+        if (!e && z)
+            e = udf_dev_write(&d, 0, 32768 / bs ? 32768 / bs : 1, z);
+        if (!e)
+            e = udf_dev_sync(&d);
+        free(z);
+        if (d.fd >= 0)
+            udf_dev_close(&d);
+        if (e) {
+            fprintf(stderr, "mkudf26: cannot erase the encryption of %s: %s\n", path, strerror(-e));
+            return 1;
+        }
+        if (!quiet)
+            fprintf(stderr, "mkudf26: %s: encryption erased\n", path);
+    }
     if (encrypt && o.dry_run) {
         fprintf(stderr, "mkudf26: --encrypt does not go with --dry-run\n");
         return 2;
