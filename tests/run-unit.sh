@@ -35,13 +35,14 @@ done
 
 # Each suite: name and sources (all of them run in every variant)
 declare -A SUITES=(
-    [test_bcache]="tests/unit/test_bcache.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
-    [test_space]="tests/unit/test_space.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
+    [test_bcache]="tests/unit/test_bcache.c src/io/dev.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c src/io/mmc.c src/io/bcache.c"
+    [test_space]="tests/unit/test_space.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c src/io/mmc.c src/io/bcache.c"
 )
-SUITES[test_fs]="tests/unit/test_fs.c src/fs/inode.c src/fs/dir.c src/fs/file.c src/fs/fs.c src/fs/relocate.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
+SUITES[test_fs]="tests/unit/test_fs.c src/fs/inode.c src/fs/dir.c src/fs/file.c src/fs/fs.c src/fs/relocate.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c src/io/mmc.c src/io/bcache.c"
+SUITES[test_crypt]="tests/unit/test_crypt.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c"
 SUITES[test_kcore]="-Itests/unit/kcore -Ikernel/core tests/unit/test_kcore.c kernel/core/udf26_core.c src/core/ondisk.c"
-SUITES[test_kwrite]="-Itests/unit/kcore -Ikernel/core tests/unit/test_kwrite.c kernel/core/udf26_core.c src/fs/inode.c src/fs/dir.c src/fs/file.c src/fs/fs.c src/fs/relocate.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c"
-SUITE_ORDER=(test_bcache test_space test_fs test_kcore test_kwrite)
+SUITES[test_kwrite]="-Itests/unit/kcore -Ikernel/core tests/unit/test_kwrite.c kernel/core/udf26_core.c src/fs/inode.c src/fs/dir.c src/fs/file.c src/fs/fs.c src/fs/relocate.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c src/io/mmc.c src/io/bcache.c"
+SUITE_ORDER=(test_crypt test_bcache test_space test_fs test_kcore test_kwrite)
 stage() { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; }
 BASE="-std=c11 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Iinclude -pthread"
 
@@ -85,7 +86,7 @@ done
 # formatter stage needs this udf-inspect too
 if stage crosscheck || stage mkfs; then
 echo "-- [crosscheck] build udf-inspect" | tee -a "$LOG"
-gcc $BASE ${FLAGS[asan]} tools/udf-inspect.c src/core/vol.c src/core/space.c src/core/zones.c src/core/ondisk.c src/io/dev.c src/io/mmc.c src/io/bcache.c \
+gcc $BASE ${FLAGS[asan]} tools/udf-inspect.c src/core/vol.c src/core/space.c src/core/zones.c src/core/ondisk.c src/io/dev.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c src/io/mmc.c src/io/bcache.c \
     -o build/udf-inspect >"$OUT/build-inspect.txt" 2>&1
 b=$?
 tee -a "$LOG" <"$OUT/build-inspect.txt"
@@ -101,7 +102,7 @@ fi
 # Formatter: mkudf26 images checked with udfinfo and our volume layer (ASan + UBSan)
 if stage mkfs; then
 echo "-- [mkfs] build mkudf26" | tee -a "$LOG"
-gcc $BASE ${FLAGS[asan]} tools/mkudf26.c src/core/mkfs.c src/core/ondisk.c src/core/surface.c src/core/vol.c src/core/space.c src/core/zones.c src/io/dev.c src/io/mmc.c src/io/bcache.c \
+gcc $BASE ${FLAGS[asan]} tools/mkudf26.c src/core/mkfs.c src/core/ondisk.c src/core/surface.c src/core/vol.c src/core/space.c src/core/zones.c src/io/dev.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c src/io/mmc.c src/io/bcache.c \
     -o build/mkudf26 >"$OUT/build-mkudf26.txt" 2>&1
 b=$?
 tee -a "$LOG" <"$OUT/build-mkudf26.txt"

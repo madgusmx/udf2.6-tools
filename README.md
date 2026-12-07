@@ -199,6 +199,22 @@ Options: `-o ro`, `-o force`, `-o uid=N,gid=N` (owner shown for files with
 no owner), `-o commit=SEC`, `-o cache=MB`, `-o spill=DIR`, `-o log=FILE`,
 `-f` (foreground), `-d` (debug). See `man udf26fs` and `man mkudf26`.
 
+### Encrypted discs (LUKS2)
+
+```bash
+mkudf26 --encrypt -r 2.60 /dev/sr0          # asks for a new passphrase
+udf26fs /dev/sr0 /mnt/disc                  # asks for it; or -o keyfile=FILE
+```
+
+The whole medium is a LUKS2 container (AES-256-XTS, Argon2id) with the UDF
+volume inside. `udf26fs` decrypts below its own drive handling, so an
+encrypted disc keeps everything a plain one has: whole packets, writes read
+back and checked, damaged zones, read turns, the 4x speed limit. Any Linux
+opens it without our tools (`cryptsetup open /dev/sr0 disc`, then the
+in-tree `udf`), and KDE or GNOME ask for the passphrase when the disc goes
+in. `udf26fs` also opens media formatted by `cryptsetup luksFormat`. See
+`docs/ENCRYPTION.md` (write-once discs and the kernel module: not yet).
+
 ### Optical drives that refuse large reads
 
 Some drives (or the bridge in front of them) refuse a READ of 128 blocks

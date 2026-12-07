@@ -53,26 +53,54 @@ Still missing in step 1: the module does not set this up by itself
 (`mount` on an encrypted disc), and write-once discs (VAT needs our own
 layer under UDF, step 2).
 
-## Step 2: native encryption (after K3/K4)
+## Step 2: native encryption (done in udf26fs and mkudf26)
 
-- Layout: a LUKS2 header at the start of the medium, then a UDF volume
-  inside the encrypted area. `mkudf26 --encrypt` makes both in one step; a
-  mount asks for the password and mounts the UDF inside. The container is
-  never formatted as anything else.
-- LUKS2-compatible on purpose: without our driver, `cryptsetup` opens the
-  disc on any Linux and the UDF volume inside is the same. No closed format.
-- Standard constructions only, no invented cryptography: AES-XTS for the
-  data (AES-128-XTS, AES-256-XTS; "512-bit" keys are AES-256 in XTS mode,
-  two 256-bit keys), Argon2id to derive the key from a password, several
-  key slots (change the password without rewriting the data).
-- No library dependency: the kernel's crypto API in the module, the same
-  through AF_ALG in `udf26fs`.
-- Below UDF, above the packet layer: works on every medium. XTS encrypts
-  each block by its position, which suits write-once discs (VAT, appended
-  sessions): no squashfs image needed for BD-R/DVD±R.
-- Cost: a system without the password sees a LUKS disc, not UDF, as with
-  any whole-disc encryption. Encryption is optional; plain discs stay plain
-  UDF.
+`mkudf26 --encrypt` writes a LUKS2 header and makes the UDF volume inside;
+`udf26fs` asks for the passphrase (or `-o keyfile=FILE`) and mounts it.
+
+- Layout: as cryptsetup makes it. Two header copies (16 KiB each, JSON
+  metadata, SHA-256 checksums), one key slot at 32 KiB, the encrypted area
+  from 16 MiB to the end of the medium. aes-xts-plain64 with a 512-bit key
+  (AES-256-XTS), encryption unit = the UDF block (2048 on optical discs);
+  the key slot's key is derived with Argon2id (1 GiB, 4 passes, 4 lanes; at
+  most half the machine's memory); a PBKDF2-SHA256 digest checks the volume
+  key.
+- Where: in the device layer (`src/io/dev.c`), at the very bottom, just
+  above the commands sent to the drive. Everything above it sees the
+  decrypted area as the medium, so an encrypted disc keeps whole packets,
+  write verification (FUA read-back, compared after decryption), damaged
+  zones, read turns, the speed limit and the read rescue: what LUKS on top
+  of `/dev/srN` (step 1) loses.
+- Compatible both ways (`tests/vm/t10_crypt.sh`, vm.t10.crypt and
+  media.crypt): cryptsetup accepts what mkudf26 writes and opens it, the
+  in-tree `udf` reads what udf26fs wrote; udf26fs opens media formatted by
+  `cryptsetup luksFormat` (argon2id or pbkdf2, sectors of 512 to the block
+  size) with the UDF volume made through dm-crypt. Tested on image files
+  and on a real DVD-RW (udf26fs writing at 2x with verification).
+- Code: `src/crypt/` - SHA-256, HMAC, PBKDF2, BLAKE2b, Argon2id, the
+  LUKS2 header and JSON, the anti-forensic splitter, written for this
+  project in portable C with no library (for the Windows driver later);
+  AES-XTS from the kernel through AF_ALG (`xts_linux.c`). Known-answer tests
+  against hashlib, OpenSSL and python-cryptography: `tests/unit/test_crypt.c`
+  (unit.crypt).
+- Handled: LUKS2, aes-xts-plain64, key slots with argon2id or pbkdf2-sha256,
+  luks1 AF with sha256, one data segment. Refused with the reason: LUKS1,
+  other ciphers, integrity, a reencryption in progress, an encryption unit
+  larger than the UDF block.
+- The volume key stays in the memory of the process using it, never on disk;
+  key files are read whole, as `cryptsetup --key-file`.
+
+Still to do:
+
+- write-once discs (BD-R, DVD±R): the VAT and sessions inside the
+  encrypted area;
+- the `udf26` kernel module: the passphrase and key derivation stay in
+  userspace (a mount helper), the volume key goes to the module, which uses
+  the kernel's xts(aes) below its packet layer;
+- adding and removing key slots ourselves. Today cryptsetup does it on our
+  discs: after `cryptsetup luksAddKey` udf26fs opens with the new passphrase,
+  and after `cryptsetup luksKillSlot` of the first one, no longer with it
+  (checked in the VM).
 
 ## Later: LUKS2 on Windows
 

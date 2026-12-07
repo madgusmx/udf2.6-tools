@@ -36,6 +36,7 @@ CATALOG=$(cat <<EOF
 unit.bcache|unit fast engine cache|host|block cache: epochs, commit order, spill, throttle, errors|tests/run-unit.sh --only test_bcache $UV
 unit.space|unit fast engine space metadata-growth udf201 udf250|host|space bitmaps, integrity descriptor, metadata partition growth|tests/run-unit.sh --only test_space $UV
 unit.fs|unit fs driver udf201 udf250 udf260|host|file system layer: files, directories, links, holes, random ops vs model|tests/run-unit.sh --only test_fs $UV
+unit.crypt|unit fast crypt|host|encryption: SHA-256, PBKDF2, BLAKE2b, Argon2id, AES-XTS known answers; LUKS2 header written and opened|tests/run-unit.sh --only test_crypt $UV
 unit.kcore|unit fast kernel udf201 udf250 udf260|host|kernel module core: descriptor encoders, bitmaps, extents vs the K1 decoders|tests/run-unit.sh --only test_kcore $UV
 unit.kwrite|unit kernel driver udf201 udf250 udf260|host|kernel module core writes mkudf26 images; userspace driver and udfinfo check them|tests/run-unit.sh --only test_kwrite $UV
 unit.crosscheck|unit fast volume interop|host|volume layer vs udfinfo on reference images (incl. Windows)|tests/run-unit.sh --only crosscheck
@@ -60,6 +61,8 @@ media.dvdram|media optical driver udf260|media|real DVD-RAM: same (ERASES the di
 media.cdrw|media optical driver udf260|media|real CD-RW formatted in fixed packets: same (ERASES the disc)|tests/run-in-vm.sh tests/vm/t04_optical.sh cdrw
 media.pktwrite|media optical kmod kernel udf260|media|udf26 module writing a real DVD-RW (restricted overwrite) through its packet layer, mounted straight from the drive; read back by the module and udf26fs (ERASES the disc)|tests/run-in-vm.sh tests/vm/t08_pktwrite.sh
 media.pktluks|media optical kmod kernel udf260 crypt|media|LUKS2 on the packet device of a real DVD-RW with a UDF volume inside, written by udf26; cryptsetup opens the drive itself and the module, udf26fs and the in-tree udf read the same (ERASES the disc; needs cryptsetup in the VM)|tests/run-in-vm.sh tests/vm/t09_pktwrite_luks.sh
+vm.t10.crypt|vm crypt udf260|vm|native encryption: mkudf26 --encrypt and udf26fs against cryptsetup both ways (image files)|tests/run-in-vm.sh tests/vm/t10_crypt.sh
+media.crypt|media optical crypt udf260|media|native encryption on a real DVD-RW: mkudf26 --encrypt, udf26fs writes, cryptsetup + the in-tree udf read it (ERASES the disc)|tests/run-in-vm.sh tests/vm/t10_crypt.sh /dev/disk/by-id/ata-ASUS_DRW-24F1ST_c_GAD0CL000203
 EOF
 )
 

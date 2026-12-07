@@ -132,6 +132,7 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
 }
 
 static void faults_from_env(udf_dev_t *dev);
+static int crypt_attach(udf_dev_t *dev, const char *path);
 
 int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size)
 {
@@ -326,7 +327,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         }
     }
     faults_from_env(dev);
-    return 0;
+    return crypt_attach(dev, path);
 }
 
 int udf_dev_close_disc(udf_dev_t *dev)
@@ -354,6 +355,8 @@ void udf_dev_close(udf_dev_t *dev)
         dev->fd = -1;
     }
     if (dev) {
+        udf_xts_free(dev->xts);
+        dev->xts = NULL;
         free(dev->zones);
         dev->zones = NULL;
         dev->nzones = dev->zones_cap = 0;
@@ -594,6 +597,38 @@ static uint64_t fault_hit(const udf_dev_t *dev, uint64_t lba, uint32_t count, ui
     return first;
 }
 
+/*
+ * The medium itself. On an encrypted medium the block number moves past the
+ * LUKS2 header and the data is encrypted on the way out (into a copy: the
+ * caller's buffer stays as it is) and decrypted on the way in. Everything
+ * above sees the decrypted area as the medium.
+ */
+static int medium_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
+{
+    if (!dev->xts)
+        return dev->have_mmc ? mmc_xfer_raw(dev, write, lba, count, p) : file_xfer_raw(dev, write, lba, count, p);
+    size_t len = (size_t)count * dev->block_size;
+    uint64_t sector = lba * (dev->block_size / 512) + dev->crypt_tweak;
+    uint64_t at = lba + dev->crypt_off;
+    int err;
+    if (write) {
+        uint8_t *q = malloc(len);
+        if (!q)
+            return -ENOMEM;
+        memcpy(q, p, len);
+        err = udf_xts_crypt(dev->xts, 1, sector, dev->crypt_unit, q, len);
+        if (!err)
+            err = dev->have_mmc ? mmc_xfer_raw(dev, true, at, count, q) : file_xfer_raw(dev, true, at, count, q);
+        udf_crypt_wipe(q, len);
+        free(q);
+        return err;
+    }
+    err = dev->have_mmc ? mmc_xfer_raw(dev, false, at, count, p) : file_xfer_raw(dev, false, at, count, p);
+    if (!err)
+        err = udf_xts_crypt(dev->xts, 0, sector, dev->crypt_unit, p, len);
+    return err;
+}
+
 static int raw_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
 {
     if (dev->nfaults) {
@@ -617,12 +652,12 @@ static int raw_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
                     for (size_t b = 0; b < bs; b += 64)
                         q[(size_t)i * bs + b] ^= 0x5A;
             atomic_fetch_add(&dev->fault_hits, 1);
-            int err = dev->have_mmc ? mmc_xfer_raw(dev, true, lba, count, q) : file_xfer_raw(dev, true, lba, count, q);
+            int err = medium_xfer(dev, true, lba, count, q);
             free(q);
             return err;
         }
     }
-    return dev->have_mmc ? mmc_xfer_raw(dev, write, lba, count, p) : file_xfer_raw(dev, write, lba, count, p);
+    return medium_xfer(dev, write, lba, count, p);
 }
 
 /*
@@ -1012,4 +1047,300 @@ void udf_dev_set_write_once(udf_dev_t *dev, uint64_t written, uint64_t total_blo
     atomic_store(&dev->seq_end, written);
     if (total_blocks > dev->total_blocks)
         dev->total_blocks = total_blocks;
+}
+
+/* ---------- encrypted media (LUKS2) ---------- */
+
+static pthread_mutex_t crypt_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *crypt_pass;
+static size_t crypt_pass_len;
+static char crypt_why[256];
+static __thread bool tls_raw_open;      /* udf_dev_open without unlocking (writing a header) */
+
+/* volume keys found in this process, by medium */
+#define KEY_CACHE 4
+static struct key_cache { char path[4096]; udf_luks2_t l; } key_cache[KEY_CACHE];
+static unsigned key_cache_n;
+
+void udf_dev_set_passphrase(const char *pass, size_t len)
+{
+    pthread_mutex_lock(&crypt_lock);
+    if (crypt_pass) {
+        udf_crypt_wipe(crypt_pass, crypt_pass_len);
+        free(crypt_pass);
+    }
+    crypt_pass = NULL;
+    crypt_pass_len = 0;
+    if (pass && (crypt_pass = malloc(len + 1))) {
+        memcpy(crypt_pass, pass, len);
+        crypt_pass_len = len;
+    }
+    pthread_mutex_unlock(&crypt_lock);
+}
+
+const char *udf_dev_crypt_why(void) { return crypt_why; }
+
+void udf_dev_set_raw(bool raw) { tls_raw_open = raw; }
+
+/* bytes of the medium as it is (no decryption), through the usual transfers */
+static int dev_bytes(udf_dev_t *dev, bool write, uint64_t off, void *buf, size_t len)
+{
+    uint32_t bs = dev->block_size;
+    uint64_t first = off / bs, last = (off + len + bs - 1) / bs;
+    uint32_t n = (uint32_t)(last - first);
+    uint8_t *t = malloc((size_t)n * bs);
+    int err = 0;
+    if (!t)
+        return -ENOMEM;
+    if (!write || off % bs || len % bs)
+        err = udf_dev_read(dev, first, n, t);
+    if (!err) {
+        if (write) {
+            memcpy(t + (off - first * bs), buf, len);
+            err = udf_dev_write(dev, first, n, t);     /* whole packets on packet media */
+        } else {
+            memcpy(buf, t + (off - first * bs), len);
+        }
+    }
+    free(t);
+    return err;
+}
+
+static int luks_read(void *arg, uint64_t off, void *buf, size_t len) { return dev_bytes(arg, false, off, buf, len); }
+static int luks_write(void *arg, uint64_t off, const void *buf, size_t len)
+{
+    return dev_bytes(arg, true, off, (void *)buf, len);
+}
+
+static void cache_put(const char *rp, const udf_luks2_t *l)
+{
+    unsigned i;
+    for (i = 0; i < key_cache_n && strcmp(key_cache[i].path, rp); i++)
+        ;
+    if (i == KEY_CACHE)
+        i = KEY_CACHE - 1;
+    else if (i == key_cache_n)
+        key_cache_n++;
+    snprintf(key_cache[i].path, sizeof(key_cache[i].path), "%s", rp);
+    key_cache[i].l = *l;
+}
+
+/* the medium is a LUKS2 container: open it and show its encrypted area */
+static int crypt_attach(udf_dev_t *dev, const char *path)
+{
+    char rp[4096];
+    udf_luks2_t l;
+    uint32_t bs = dev->block_size;
+    unsigned i;
+    int err = 0, found = 0;
+
+    if (tls_raw_open || !udf_luks2_probe(luks_read, dev))
+        return 0;
+    if (!realpath(path, rp))
+        snprintf(rp, sizeof(rp), "%s", path);
+    pthread_mutex_lock(&crypt_lock);
+    crypt_why[0] = 0;
+    for (i = 0; i < key_cache_n && !found; i++)
+        if (!strcmp(key_cache[i].path, rp)) {
+            l = key_cache[i].l;
+            found = 1;
+        }
+    if (!found) {
+        if (!crypt_pass) {
+            snprintf(crypt_why, sizeof(crypt_why), "the medium is encrypted (LUKS2): a passphrase is needed");
+            err = -ENOKEY;
+        } else {
+            err = udf_luks2_open(luks_read, dev, crypt_pass, crypt_pass_len, &l, crypt_why, sizeof(crypt_why));
+            if (!err)
+                cache_put(rp, &l);
+        }
+    }
+    pthread_mutex_unlock(&crypt_lock);
+
+    if (!err && dev->write_once) {
+        snprintf(crypt_why, sizeof(crypt_why), "encrypted write-once discs are not handled yet");
+        err = -ENOTSUP;
+    }
+    if (!err && (l.data_offset % bs || l.sector_size > bs || bs % l.sector_size)) {
+        snprintf(crypt_why, sizeof(crypt_why),
+                 "the encryption unit (%u bytes) or the data offset does not fit blocks of %u bytes",
+                 l.sector_size, bs);
+        err = -ENOTSUP;
+    }
+    if (!err && l.data_offset / bs >= dev->total_blocks) {
+        snprintf(crypt_why, sizeof(crypt_why), "the encrypted area starts past the end of the medium");
+        err = -EINVAL;
+    }
+    if (!err && !(dev->xts = udf_xts_new(l.key, l.key_size, &err)))
+        snprintf(crypt_why, sizeof(crypt_why), "AES-XTS is not available from the system: %s", strerror(-err));
+    if (err) {
+        udf_crypt_wipe(&l, sizeof(l));
+        close(dev->fd);
+        dev->fd = -1;
+        return err;
+    }
+
+    uint64_t off = l.data_offset / bs;
+    dev->crypt_off = off;
+    dev->crypt_unit = l.sector_size;
+    dev->crypt_tweak = l.iv_tweak;
+    dev->total_blocks -= off;
+    if (l.data_size && l.data_size / bs < dev->total_blocks)
+        dev->total_blocks = l.data_size / bs;
+#define SHIFT(x) ((x) = (x) > off ? (x) - off : 0)
+    if (dev->write_end)
+        SHIFT(dev->write_end);
+    if (dev->mmc.cd_leadout)
+        SHIFT(dev->mmc.cd_leadout);
+#undef SHIFT
+    uint64_t se = atomic_load(&dev->seq_end);
+    atomic_store(&dev->seq_end, se > off ? se - off : 0);
+    if (dev->write_unit > 1)
+        dev->align_shift = (uint32_t)((dev->align_shift + off) % dev->write_unit);
+    udf_crypt_wipe(&l, sizeof(l));
+    return 0;
+}
+
+int udf_dev_is_encrypted(const char *path)
+{
+    udf_dev_t d;
+    int err, r;
+    tls_raw_open = true;
+    err = udf_dev_open(&d, path, true, 2048);
+    tls_raw_open = false;
+    if (err)
+        return err;
+    r = udf_luks2_probe(luks_read, &d);
+    udf_dev_close(&d);
+    return r;
+}
+
+int udf_dev_open_ask(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size, const char *keyfile)
+{
+    int err = udf_dev_open(dev, path, read_only, block_size), tries = 0;
+    while ((err == -ENOKEY || (err == -EACCES && !keyfile && tries > 0)) && tries < 3) {
+        char pass[1024];
+        int n;
+        if (err == -EACCES)
+            fprintf(stderr, "No key slot opens with this passphrase.\n");
+        n = udf_crypt_read_pass(keyfile, "Passphrase for the encrypted medium: ", 0, pass, sizeof(pass));
+        if (n < 0) {
+            snprintf(crypt_why, sizeof(crypt_why), "the medium is encrypted and no passphrase could be read (%s)",
+                     strerror(-n));
+            return -ENOKEY;
+        }
+        udf_dev_set_passphrase(pass, (size_t)n);
+        udf_crypt_wipe(pass, sizeof(pass));
+        err = udf_dev_open(dev, path, read_only, block_size);
+        tries++;
+        if (keyfile)
+            break;
+    }
+    return err;
+}
+
+static int key_cached(const char *path)
+{
+    char rp[4096];
+    unsigned i;
+    int r = 0;
+    if (!realpath(path, rp))
+        snprintf(rp, sizeof(rp), "%s", path);
+    pthread_mutex_lock(&crypt_lock);
+    for (i = 0; i < key_cache_n && !r; i++)
+        r = !strcmp(key_cache[i].path, rp);
+    pthread_mutex_unlock(&crypt_lock);
+    return r;
+}
+
+int udf_dev_unlock(const char *path, const char *keyfile)
+{
+    static const uint32_t sizes[] = { 2048, 4096, 512 };   /* a drive takes 2048 only */
+    int enc = udf_dev_is_encrypted(path), err = 0;
+    if (enc <= 0)
+        return enc;
+    for (unsigned i = 0; i < 3 && !key_cached(path); i++) {
+        udf_dev_t d;
+        err = udf_dev_open_ask(&d, path, true, sizes[i], keyfile);
+        if (err == 0)
+            udf_dev_close(&d);
+        if (err == -ENOKEY || err == -EACCES)
+            return err;             /* the passphrase, not the block size */
+    }
+    if (key_cached(path))
+        return 0;
+    if (!crypt_why[0])
+        snprintf(crypt_why, sizeof(crypt_why), "cannot open the medium: %s", strerror(-err));
+    return err ? err : -EIO;
+}
+
+int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_params_t *prm, uint64_t *data_off)
+{
+    udf_dev_t d;
+    udf_luks2_t l;
+    udf_luks2_params_t p = *prm;
+    char rp[4096];
+    int err;
+
+    crypt_why[0] = 0;
+    if (!crypt_pass) {
+        snprintf(crypt_why, sizeof(crypt_why), "no passphrase given");
+        return -ENOKEY;
+    }
+    tls_raw_open = true;
+    err = udf_dev_open(&d, path, false, block_size);
+    tls_raw_open = false;
+    if (err) {
+        snprintf(crypt_why, sizeof(crypt_why), "cannot open the medium: %s",
+                 err == -EROFS && d.mmc.why_not ? d.mmc.why_not : strerror(-err));
+        return err;
+    }
+    if (d.write_once) {
+        udf_dev_close(&d);
+        snprintf(crypt_why, sizeof(crypt_why), "encrypted write-once discs are not handled yet");
+        return -ENOTSUP;
+    }
+    if (!p.sector_size)
+        p.sector_size = block_size < 4096 ? block_size : 4096;
+    if (!p.argon_memory_kib) {
+        /* 1 GiB as cryptsetup, but at most half the memory: the medium must
+         * open on the machine that made it */
+        long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
+        uint64_t half = pages > 0 && psz > 0 ? (uint64_t)pages * (uint64_t)psz / 2 / 1024 : 1048576;
+        p.argon_memory_kib = half < 1048576 ? (uint32_t)half : 1048576;
+        if (p.argon_memory_kib < 65536)
+            p.argon_memory_kib = 65536;
+    }
+    if (!p.argon_lanes) {
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        p.argon_lanes = n >= 4 ? 4 : (n > 0 ? (uint32_t)n : 1);
+    }
+    pthread_mutex_lock(&crypt_lock);
+    err = udf_luks2_format(luks_write, &d, d.total_blocks * block_size, &p, crypt_pass, crypt_pass_len, &l,
+                           crypt_why, sizeof(crypt_why));
+    pthread_mutex_unlock(&crypt_lock);
+    /* a disc written in order (quick-formatted DVD-RW): record up to the
+     * encrypted area, or the volume would start past a gap */
+    if (!err && d.seq_grow && atomic_load(&d.seq_end) < l.data_offset / block_size) {
+        uint8_t *z = calloc(1, block_size);
+        err = z ? udf_dev_write(&d, l.data_offset / block_size - 1, 1, z) : -ENOMEM;
+        free(z);
+    }
+    if (!err)
+        err = udf_dev_sync(&d);
+    udf_dev_close(&d);
+    if (err) {
+        if (!crypt_why[0])
+            snprintf(crypt_why, sizeof(crypt_why), "writing the LUKS2 header failed: %s", strerror(-err));
+        udf_crypt_wipe(&l, sizeof(l));
+        return err;
+    }
+    if (!realpath(path, rp))
+        snprintf(rp, sizeof(rp), "%s", path);
+    pthread_mutex_lock(&crypt_lock);
+    cache_put(rp, &l);
+    pthread_mutex_unlock(&crypt_lock);
+    *data_off = l.data_offset / block_size;
+    udf_crypt_wipe(&l, sizeof(l));
+    return 0;
 }

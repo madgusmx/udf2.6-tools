@@ -14,6 +14,7 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <limits.h>
 #include <mntent.h>
@@ -22,6 +23,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <unistd.h>
 
 #include "udf_bcache.h"
 #include "udf_dev.h"
@@ -59,6 +61,14 @@ static void usage(FILE *f)
         "                         (default on rewritable optical discs written in any order;\n"
         "                         a damaged end shortens the volume)\n"
         "      --no-check         do not test the surface\n"
+        "  -e, --encrypt          encrypt the whole medium (LUKS2, AES-256-XTS, Argon2id); the UDF\n"
+        "                         volume goes inside; asks for a passphrase. Opens with udf26fs,\n"
+        "                         and with cryptsetup on any Linux. On an encrypted medium without\n"
+        "                         --encrypt the volume is made again inside the same encryption\n"
+        "      --key-file FILE    the passphrase is the whole contents of FILE (- for standard input)\n"
+        "      --luks-sector N    encryption unit in bytes (default: the block size, at most 4096)\n"
+        "      --argon-memory MB  memory of the passphrase derivation (default 1024, at most half\n"
+        "                         of this machine's memory)\n"
         "  -n, --dry-run          show the layout, write nothing\n"
         "  -f, --force            format even if the device is mounted (dangerous)\n"
         "  -q, --quiet            print nothing but errors\n"
@@ -230,15 +240,19 @@ int main(int argc, char **argv)
         { "improve", optional_argument, 0, 'I' },
         { "sparable", no_argument, 0, 'S' }, { "spare-blocks", required_argument, 0, 'P' },
         { "check", no_argument, 0, 'C' }, { "no-check", no_argument, 0, 'N' },
+        { "encrypt", no_argument, 0, 'e' }, { "key-file", required_argument, 0, 'K' },
+        { "luks-sector", required_argument, 0, 'L' }, { "argon-memory", required_argument, 0, 'M' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
     udf_mkfs_opts_t o = { .udf_rev = 0x0260, .uid = UINT32_MAX, .gid = UINT32_MAX };
-    bool force = false, quiet = false;
+    bool force = false, quiet = false, encrypt = false;
+    const char *keyfile = NULL;
+    udf_luks2_params_t lp = { 0 };
     int check = -1;                             /* -1: on optical discs written in any order */
     uint64_t v;
     int c;
-    while ((c = getopt_long(argc, argv, "r:b:l:dm:u:g:nws:SfqVh", lo, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "r:b:l:dm:u:g:nws:SfqVhe", lo, NULL)) != -1) {
         switch (c) {
         case 'r':
             if (parse_rev(optarg, &o.udf_rev) < 0) {
@@ -296,6 +310,22 @@ int main(int argc, char **argv)
             }
             udf_dev_write_speed_improve = optarg ? (unsigned)v : 1;
             break;
+        case 'e': encrypt = true; break;
+        case 'K': keyfile = optarg; break;
+        case 'L':
+            if (parse_u64(optarg, &v) < 0 || v < 512 || v > 4096 || (v & (v - 1))) {
+                fprintf(stderr, "mkudf26: bad encryption unit '%s' (512, 1024, 2048 or 4096)\n", optarg);
+                return 2;
+            }
+            lp.sector_size = (uint32_t)v;
+            break;
+        case 'M':
+            if (parse_u64(optarg, &v) < 0 || v < 64 || v > 4096) {
+                fprintf(stderr, "mkudf26: bad memory '%s' (64 to 4096 MB)\n", optarg);
+                return 2;
+            }
+            lp.argon_memory_kib = (uint32_t)(v * 1024);
+            break;
         case 'C': check = 1; break;
         case 'N': check = 0; break;
         case 'f': force = true; break;
@@ -328,16 +358,81 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (encrypt && (o.write_once || o.dry_run)) {
+        fprintf(stderr, "mkudf26: --encrypt does not go with %s yet\n", o.write_once ? "--write-once" : "--dry-run");
+        return 2;
+    }
+    char pass[1024];
+    int plen = -1;
+    if (encrypt) {
+        plen = udf_crypt_read_pass(keyfile, "New passphrase for the medium: ", 1, pass, sizeof(pass));
+        if (plen == -EAGAIN) {
+            fprintf(stderr, "mkudf26: the passphrases differ\n");
+            return 1;
+        }
+        if (plen <= 0) {
+            fprintf(stderr, "mkudf26: no passphrase%s%s\n", plen < 0 ? ": " : " (empty)", plen < 0 ? strerror(-plen) : "");
+            return 1;
+        }
+        udf_dev_set_passphrase(pass, (size_t)plen);
+        udf_crypt_wipe(pass, sizeof(pass));
+        if (o.create) {                 /* an image to make: BLOCKS is its whole size, header included */
+            uint32_t bs = o.block_size ? o.block_size : 2048;
+            int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+            if (fd < 0 || ftruncate(fd, (off_t)(o.blocks * bs)) < 0) {
+                fprintf(stderr, "mkudf26: %s: cannot make the image: %s\n", path, strerror(errno));
+                return 1;
+            }
+            close(fd);
+            o.create = false;
+            o.blocks = 0;
+        }
+    }
+
     udf_surface_range_t dmg[64];
     size_t ndmg = 0;
     uint64_t full = 0;
+    udf_dev_set_raw(encrypt);           /* a new encryption: test the bare disc */
     if (check && !o.dry_run && !o.create && !o.write_once && surface(path, &o, check > 0, quiet, dmg, 64, &ndmg, &full))
         return 1;
+    udf_dev_set_raw(false);
+
+    if (encrypt) {
+        uint64_t off = 0;
+        uint32_t bs = o.block_size ? o.block_size : 2048;
+        if (!quiet)
+            fprintf(stderr, "mkudf26: writing the encryption header (deriving the key takes a few seconds)\n");
+        if (udf_dev_encrypt(path, bs, &lp, &off)) {
+            fprintf(stderr, "mkudf26: cannot encrypt %s: %s\n", path, udf_dev_crypt_why());
+            return 1;
+        }
+        /* the surface check counted blocks of the bare disc */
+        for (size_t i = 0; i < ndmg; i++) {
+            if (dmg[i].start < off) {
+                fprintf(stderr, "mkudf26: the disc is damaged in its first %llu blocks, where the encryption"
+                        " header goes: it cannot be encrypted\n", (unsigned long long)off);
+                return 1;
+            }
+            dmg[i].start -= off;
+        }
+        if (o.blocks)
+            o.blocks = o.blocks > off ? o.blocks - off : 0;
+    } else if (!o.create && !o.dry_run && udf_dev_is_encrypted(path) == 1) {
+        if (udf_dev_unlock(path, keyfile)) {
+            fprintf(stderr, "mkudf26: %s: %s\n", path, udf_dev_crypt_why());
+            return 1;
+        }
+        if (!quiet)
+            fprintf(stderr, "mkudf26: %s is encrypted: the volume is made inside the same encryption\n", path);
+    }
 
     udf_mkfs_layout_t L;
     int err = udf_mkfs(path, &o, &L);
-    if (err)
+    if (err) {
+        if (udf_dev_crypt_why()[0])
+            fprintf(stderr, "mkudf26: %s\n", udf_dev_crypt_why());
         return 1;
+    }
     if (ndmg && set_aside(path, &L, dmg, ndmg))
         return 1;
     if (!quiet) {
@@ -345,6 +440,9 @@ int main(int argc, char **argv)
         printf("%s UDF %x.%02x on %s: %llu blocks of %u bytes (%.1f MiB)\n",
                o.dry_run ? "Would create" : "Created", o.udf_rev >> 8, o.udf_rev & 0xFF, path,
                (unsigned long long)L.blocks, L.bs, (double)L.blocks * L.bs / 1048576.0);
+        if (encrypt)
+            printf("  encrypted           LUKS2 (aes-xts-plain64, Argon2id): the volume above is inside it;\n"
+                   "                      also opens with cryptsetup open %s NAME\n", path);
         if (L.write_once) {
             printf("  volume descriptors  main %u, reserve %u, integrity %u, anchor 256\n", L.mvds, L.rvds,
                    L.lvid);
