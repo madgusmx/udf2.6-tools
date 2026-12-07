@@ -2,6 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](LICENSE)
 [![Kernel module](https://img.shields.io/badge/kernel%20module-GPL%202.0--or--later-blue.svg)](kernel/COPYING)
+[![Donate](https://img.shields.io/badge/Donate-PayPal-00457C.svg?logo=paypal)](https://www.paypal.com/donate/?hosted_button_id=2X4CGCHJP4EWS)
 
 The Linux kernel reads every UDF revision but writes only up to UDF 2.01;
 UDF 2.50 and 2.60 volumes (the ones Windows formats on disks and USB sticks,
@@ -13,7 +14,8 @@ and the format of Blu-ray data discs) mount read-only. This project provides:
 | `mkudf26` | Formatter for UDF 2.01, 2.50 and 2.60 (volumes Windows `chkdsk` accepts) |
 | `udf-inspect` | Prints a volume's structure and space counts (debugging, tests) |
 | `udf-drive` | Shows what the driver learns from an optical drive (medium, formatting, write unit) |
-| `udf26.ko` | Linux kernel module (experimental): `mount -t udf26`, reads every volume above, writes disks, images and DVD+RW/BD-RE/DVD-RAM |
+| `udf26.ko` | Linux kernel module (experimental): `mount -t udf26`, reads every volume above, writes disks, images and every rewritable disc (DVD-RW and CD-RW through its own packet layer) |
+| `udf26-unlock` | Mounts an encrypted medium (LUKS2) with the kernel module |
 
 The names are chosen so they never collide with `mkudffs`/udftools or with
 other UDF drivers.
@@ -250,6 +252,19 @@ tests/run-windows.sh                            # Windows VM: chkdsk and file ha
 ```
 
 See [tests/README.md](tests/README.md).
+
+## Donations
+
+udf2.6-tools is free software, written in spare time and tested on real
+drives and discs. If it saved a disc of yours, a donation pays for media,
+burners to test on and the time to bring it to vintage distributions and to
+Windows.
+
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C.svg?logo=paypal&style=for-the-badge)](https://www.paypal.com/donate/?hosted_button_id=2X4CGCHJP4EWS)
+
+<img src="docs/images/paypal-donate-qr.png" alt="PayPal donation QR code" width="128">
+
+In memory of Jörg Schilling, who taught us to burn discs on any Unix.
 
 ## License
 
