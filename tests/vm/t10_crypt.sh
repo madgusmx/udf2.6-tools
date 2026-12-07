@@ -93,6 +93,25 @@ else
     bad "mkudf26 --encrypt: $(cat mk.err)"
 fi
 
+echo "== write-once image by mkudf26 -w --encrypt (VAT inside the encryption)"
+rm -f w.img
+if "$BIN/mkudf26" -q -w --encrypt --key-file key -r 2.60 -l crypt-w w.img 120000 2>mk.err; then
+    ok "mkudf26 -w --encrypt on an image ($(stat -c %s w.img) bytes written)"
+    udf26fs_write "write-once image" w.img 8000000
+    if "$BIN/udf26fs" -o keyfile=key w.img f 2>fuse.err; then
+        printf 'second session\n' > f/second.txt; rm -f f/many/entry-5; mv f/big.bin f/big-moved.bin
+        hashes f > fuse.sha; fusermount3 -u f; fusewait
+        "$BIN/udf26fs" -o ro,keyfile=key w.img f && { hashes f > again.sha; fusermount3 -u f; fusewait; }
+        diff -q fuse.sha again.sha >/dev/null && ok "write-once image: appended again, read back" || bad "write-once image: second append"
+    else
+        bad "write-once image: second mount: $(tail -1 fuse.err)"
+    fi
+    kernel_reads "write-once image" w.img
+else
+    bad "mkudf26 -w --encrypt: $(cat mk.err)"
+fi
+rm -f w.img
+
 for variant in "argon2id 2048" "pbkdf2 512"; do
     set -- $variant
     echo "== image made by cryptsetup luksFormat --pbkdf $1 --sector-size $2"

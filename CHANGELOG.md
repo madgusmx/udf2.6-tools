@@ -26,6 +26,13 @@
   and udf26fs opens cryptsetup's; tested on images and a real DVD-RW.
   SHA-256, PBKDF2, BLAKE2b, Argon2id and the LUKS2 header are our own
   portable C; AES-XTS comes from the kernel (AF_ALG).
+- Encrypted media in the kernel module: `udf26-unlock` opens the header in
+  userspace and hands the volume key to the module in a logon key; the
+  module decrypts with the kernel's xts(aes) above its packet layer
+  (DVD-RW and CD-RW verified packet by packet, DVD+RW/BD-RE in ECC blocks,
+  disks and loop devices in place). Tested on images, a DVD-RW and a CD-RW.
+- Encrypted write-once volumes (`mkudf26 -w --encrypt`, VAT inside the
+  encryption) in udf26fs; tested on images.
 
 ## 0.4.0 (December 2026)
 

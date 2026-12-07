@@ -202,6 +202,9 @@ void udf_dev_set_raw(bool raw);
  * passphrase as udf_dev_open_ask) and keep it for later opens in this
  * process. 0 (also for a plain medium), or -errno with udf_dev_crypt_why(). */
 int udf_dev_unlock(const char *path, const char *keyfile);
+/* After udf_dev_unlock: the volume key and layout found for path (for
+ * handing them to the kernel module). 0, or -ENOKEY. Wipe *out after use. */
+int udf_dev_volume_key(const char *path, udf_luks2_t *out);
 /* Is the medium at path encrypted (LUKS)? 1, 0, or -errno. */
 int udf_dev_is_encrypted(const char *path);
 /* Write a new LUKS2 header on the medium at path (erasing it) with the

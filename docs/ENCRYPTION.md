@@ -90,14 +90,43 @@ layer under UDF, step 2).
 - The volume key stays in the memory of the process using it, never on disk;
   key files are read whole, as `cryptsetup --key-file`.
 
+- Write-once discs (BD-R, DVD±R) and their images: `mkudf26 -w --encrypt`;
+  the 16 MiB before the encrypted area are written in one ordered pass
+  (header, key slot, zeros), then the volume with its VAT inside the
+  encrypted area; udf26fs appends sessions as on a plain disc. Tested on
+  images (t10); a real disc is still to test.
+
+## The kernel module (done)
+
+`udf26-unlock [--key-file FILE] [-o OPTIONS] DEVICE MOUNTPOINT` opens the
+header in userspace (passphrase, Argon2id), puts the volume key and the
+layout in a *logon* key (the kernel keeps it; no process can read it back,
+as cryptsetup does with dm-crypt), and mounts with `-o key=udf26:UUID`. The
+module takes the key, puts its block layer (`kernel/pktwrite.c`) on top of
+the medium with aes-xts-plain64 from the kernel's crypto API (the IVs of
+dm-crypt), and mounts that; the key is invalidated in the keyring once the
+mount has it. Packets hold encrypted data, so on DVD-RW and CD-RW what is
+gathered, filled in and verified (FUA read-back) is what is on the disc; on
+DVD+RW and BD-RE writes are gathered in whole ECC blocks; disks and loop
+devices are written in place; discs it cannot write are mounted read-only.
+
+Tested by `tests/vm/t11_kmod_crypt.sh` (media.kcrypt): images by mkudf26
+and by cryptsetup (argon2id/2048, pbkdf2/512) on loop devices, a real DVD-RW
+and a real CD-RW: the module writes a tree, then cryptsetup + the in-tree
+udf, udf26fs and the module read-only read the same; a wrong passphrase is
+refused; 37/37.
+
+Limit: the module maps 2048-byte blocks; a volume made with 512-byte
+blocks inside a cryptsetup container (mkudf26 on a 512-byte dm device
+chooses 512) mounts with udf26fs only. `mkudf26 --encrypt` uses 2048 on
+optical discs and image files.
+
 Still to do:
 
-- write-once discs (BD-R, DVD±R): the VAT and sessions inside the
-  encrypted area;
-- the `udf26` kernel module: the passphrase and key derivation stay in
-  userspace (a mount helper), the volume key goes to the module, which uses
-  the kernel's xts(aes) below its packet layer;
-- adding and removing key slots ourselves. Today cryptsetup does it on our
+- a real write-once disc, encrypted (udf26fs; the module reads write-once
+  volumes only);
+- one `mount` for an encrypted disc (a mount helper calling udf26-unlock);
+- adding and removing key slots ourselves (cryptsetup does it today). Today cryptsetup does it on our
   discs: after `cryptsetup luksAddKey` udf26fs opens with the new passphrase,
   and after `cryptsetup luksKillSlot` of the first one, no longer with it
   (checked in the VM).

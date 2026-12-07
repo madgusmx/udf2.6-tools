@@ -30,7 +30,8 @@ for b in "$ROOT/build/bin/udf26fs" "$ROOT"/build/bin/tools/*; do
         { echo "cannot install $n in the VM" >&2; exit 2; }
 done
 want=$(cd "$ROOT/build/bin" && md5sum udf26fs tools/* | sed 's|tools/||' | sort)
-have=$(ssh "$VM" 'cd /opt/udf-test/bin && md5sum udf26fs mkudf26 udf-drive udf-inspect' | sort)
+names="udf26fs $(cd "$ROOT/build/bin/tools" && ls | tr '\n' ' ')"
+have=$(ssh "$VM" "cd /opt/udf-test/bin && md5sum $names" | sort)
 [ "$want" = "$have" ] || { echo "binaries in the VM differ from build/bin after copying" >&2; exit 2; }
 scp -q "$ROOT"/tests/vm/*.sh "$ROOT"/tests/vm/*.py "$VM:/opt/udf-test/vm/"
 # kernel module sources (built in the VM against its own kernel)

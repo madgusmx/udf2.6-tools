@@ -63,6 +63,8 @@ media.pktwrite|media optical kmod kernel udf260|media|udf26 module writing a rea
 media.pktluks|media optical kmod kernel udf260 crypt|media|LUKS2 on the packet device of a real DVD-RW with a UDF volume inside, written by udf26; cryptsetup opens the drive itself and the module, udf26fs and the in-tree udf read the same (ERASES the disc; needs cryptsetup in the VM)|tests/run-in-vm.sh tests/vm/t09_pktwrite_luks.sh
 vm.t10.crypt|vm crypt udf260|vm|native encryption: mkudf26 --encrypt and udf26fs against cryptsetup both ways (image files)|tests/run-in-vm.sh tests/vm/t10_crypt.sh
 media.crypt|media optical crypt udf260|media|native encryption on a real DVD-RW: mkudf26 --encrypt, udf26fs writes, cryptsetup + the in-tree udf read it (ERASES the disc)|tests/run-in-vm.sh tests/vm/t10_crypt.sh /dev/disk/by-id/ata-ASUS_DRW-24F1ST_c_GAD0CL000203
+vm.t11.kcrypt|vm kmod kernel crypt udf260|vm|udf26 module on encrypted images (udf26-unlock, loop devices) against cryptsetup and udf26fs|tests/run-in-vm.sh tests/vm/t11_kmod_crypt.sh
+media.kcrypt|media optical kmod kernel crypt udf260|media|udf26 module on an encrypted real DVD-RW and CD-RW through its packet layer (ERASES both discs)|tests/run-in-vm.sh tests/vm/t11_kmod_crypt.sh /dev/disk/by-id/ata-ASUS_DRW-24F1ST_c_GAD0CL000203 /dev/sr2
 EOF
 )
 
