@@ -32,7 +32,14 @@
   (DVD-RW and CD-RW verified packet by packet, DVD+RW/BD-RE in ECC blocks,
   disks and loop devices in place). Tested on images, a DVD-RW and a CD-RW.
 - Encrypted write-once volumes (`mkudf26 -w --encrypt`, VAT inside the
-  encryption) in udf26fs; tested on images.
+  encryption) in udf26fs; tested on images, a real BD-R and a DVD-R, read
+  back by cryptsetup + the in-tree udf and the module once closed.
+- One mount: `/sbin/mount.udf26` (a link to udf26-unlock) is what
+  `mount -t udf26` runs: asks for the passphrase of an encrypted medium
+  (terminal, or systemd-ask-password at boot), attaches image files to a
+  loop device, and mounts anything else directly; fstab lines work.
+- Encrypted media always get 2048-byte blocks (hard disks too).
+- `mkudf26 --plain`: format without encryption a medium that is encrypted.
 
 ## 0.4.0 (December 2026)
 

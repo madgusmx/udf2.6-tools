@@ -29,6 +29,28 @@ The passphrase is the whole contents of
 .BI \-o " OPTIONS"
 .B ro
 for a read-only mount; other options go to the module.
+.SH ONE MOUNT
+.B make install
+links
+.B /sbin/mount.udf26
+to this program, which
+.BR mount (8)
+runs for
+.BR "\-t udf26" :
+.PP
+.nf
+mount \-t udf26 /dev/sr0 /mnt/disc
+mount \-t udf26 \-o keyfile=/root/k disc.img /mnt/disc
+/dev/sr0 /mnt/disc udf26 noauto,noatime 0 0      (fstab)
+.fi
+.PP
+An encrypted medium asks for its passphrase (at the terminal, or through
+.B systemd\-ask\-password
+when there is none, as at boot); any other is mounted directly. An image
+file is attached to a loop device that goes away at unmount. Generic options
+(ro, noexec, noatime...) become mount flags,
+.BI keyfile= FILE
+is the helper's, the rest goes to the module.
 .SH LIMITS
 The module maps 2048-byte blocks: a UDF volume with 512-byte blocks inside a
 cryptsetup container mounts with

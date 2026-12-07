@@ -215,9 +215,10 @@ back and checked, damaged zones, read turns, the 4x speed limit. Any Linux
 opens it without our tools (`cryptsetup open /dev/sr0 disc`, then the
 in-tree `udf`), and KDE or GNOME ask for the passphrase when the disc goes
 in. `udf26fs` also opens media formatted by `cryptsetup luksFormat`. See
-`docs/ENCRYPTION.md`. With the kernel module:
-`udf26-unlock /dev/sr0 /mnt/disc` (asks for the passphrase, hands the key
-to the module, mounts).
+`docs/ENCRYPTION.md`. With the kernel module, one mount (after
+`make install`, which adds `/sbin/mount.udf26`):
+`mount -t udf26 /dev/sr0 /mnt/disc` asks for the passphrase of an encrypted
+disc and mounts any other directly; fstab lines work too.
 
 ### Optical drives that refuse large reads
 

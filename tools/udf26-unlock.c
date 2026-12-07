@@ -10,12 +10,26 @@
  *
  *   udf26-unlock [--key-file FILE] [-o OPTIONS] DEVICE MOUNTPOINT
  *
- * An image file: attach it first (losetup -f --show disc.img).
+ * Installed as /sbin/mount.udf26 it is what mount(8) runs for -t udf26:
+ * one `mount -t udf26 /dev/sr0 /mnt` (or an fstab line) asks for the
+ * passphrase of an encrypted medium and mounts any other directly.
+ *
+ *   mount.udf26 DEVICE MOUNTPOINT [-sfnv] [-o OPTIONS] [-t udf26]
+ *
+ * Options it takes itself: keyfile=FILE, and the generic mount flags (ro,
+ * noexec, noatime...); the rest goes to the module. Without a terminal
+ * (at boot) the passphrase is asked through systemd-ask-password. An image
+ * file is attached to a loop device that goes away at unmount.
  *
  * Part of udf2.6-tools. License: GPL-3.0.
  */
 
 #include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
+#include <linux/loop.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,53 +66,174 @@ static void le64(uint64_t *d, uint64_t v)
         p[i] = (uint8_t)(v >> (8 * i));
 }
 
+/* the generic options mount(8) turns into flags; NULL flag: dropped
+ * (mount(8)'s own, fstab's) */
+static const struct { const char *name; unsigned long set, clear; int drop; } generic[] = {
+    { "ro", MS_RDONLY, 0, 0 },          { "rw", 0, MS_RDONLY, 0 },
+    { "nosuid", MS_NOSUID, 0, 0 },      { "suid", 0, MS_NOSUID, 0 },
+    { "nodev", MS_NODEV, 0, 0 },        { "dev", 0, MS_NODEV, 0 },
+    { "noexec", MS_NOEXEC, 0, 0 },      { "exec", 0, MS_NOEXEC, 0 },
+    { "sync", MS_SYNCHRONOUS, 0, 0 },   { "async", 0, MS_SYNCHRONOUS, 0 },
+    { "dirsync", MS_DIRSYNC, 0, 0 },    { "noatime", MS_NOATIME, 0, 0 },
+    { "atime", 0, MS_NOATIME, 0 },      { "nodiratime", MS_NODIRATIME, 0, 0 },
+    { "relatime", MS_RELATIME, 0, 0 },  { "strictatime", MS_STRICTATIME, 0, 0 },
+    { "lazytime", MS_LAZYTIME, 0, 0 },
+    { "defaults", 0, 0, 1 }, { "auto", 0, 0, 1 }, { "noauto", 0, 0, 1 }, { "user", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0, 1 },
+    { "users", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0, 1 }, { "nouser", 0, 0, 1 }, { "owner", MS_NOSUID | MS_NODEV, 0, 1 },
+    { "nofail", 0, 0, 1 }, { "_netdev", 0, 0, 1 }, { "loop", 0, 0, 1 },
+};
+
+/* split OPTIONS: flags, keyfile=, the rest for the module */
+static void parse_opts(const char *opts, unsigned long *flags, char **keyfile, char *data, size_t size)
+{
+    char *copy = strdup(opts ? opts : ""), *save = NULL, *tok;
+    size_t n = strlen(data);
+    for (tok = strtok_r(copy, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        size_t g;
+        for (g = 0; g < sizeof(generic) / sizeof(generic[0]) && strcmp(tok, generic[g].name); g++)
+            ;
+        if (g < sizeof(generic) / sizeof(generic[0])) {
+            *flags = (*flags | generic[g].set) & ~generic[g].clear;
+            continue;
+        }
+        if (!strncmp(tok, "keyfile=", 8)) {
+            free(*keyfile);
+            *keyfile = strdup(tok + 8);
+        } else if (*tok && strncmp(tok, "x-", 2) && strncmp(tok, "comment=", 8) && strncmp(tok, "helper=", 7) &&
+                   n + strlen(tok) + 2 < size) {
+            n += (size_t)snprintf(data + n, size - n, "%s%s", n ? "," : "", tok);
+        }
+    }
+    free(copy);
+}
+
+/* an image file: a loop device that goes away when it is unmounted; the
+ * caller keeps *keep open until the mount holds the device (with autoclear,
+ * the last close detaches it) */
+static int loop_attach(const char *file, int ro, char *out, size_t size, int *keep)
+{
+    int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC), fd, lfd, nr;
+    struct loop_info64 li;
+    if (ctl < 0)
+        return -errno;
+    nr = ioctl(ctl, LOOP_CTL_GET_FREE);
+    close(ctl);
+    if (nr < 0)
+        return -errno;
+    snprintf(out, size, "/dev/loop%d", nr);
+    fd = open(file, (ro ? O_RDONLY : O_RDWR) | O_CLOEXEC);
+    lfd = open(out, (ro ? O_RDONLY : O_RDWR) | O_CLOEXEC);
+    if (fd < 0 || lfd < 0 || ioctl(lfd, LOOP_SET_FD, fd) < 0) {
+        int e = -errno;
+        if (fd >= 0) close(fd);
+        if (lfd >= 0) close(lfd);
+        return e;
+    }
+    memset(&li, 0, sizeof(li));
+    li.lo_flags = LO_FLAGS_AUTOCLEAR | (ro ? LO_FLAGS_READ_ONLY : 0);
+    snprintf((char *)li.lo_file_name, sizeof(li.lo_file_name), "%s", file);
+    ioctl(lfd, LOOP_SET_STATUS64, &li);
+    close(fd);
+    *keep = lfd;
+    return 0;
+}
+
+/* no terminal (an fstab mount at boot): systemd asks, on the console or
+ * in the desktop; the answer reaches the key-file reader through a pipe */
+static int ask_systemd(const char *dev)
+{
+    char cmd[512], pass[1024];
+    int p[2];
+    snprintf(cmd, sizeof(cmd), "systemd-ask-password --timeout=300 'Passphrase for %s:' 2>/dev/null", dev);
+    FILE *f = popen(cmd, "r");
+    if (!f)
+        return -1;
+    size_t n = fread(pass, 1, sizeof(pass) - 1, f);
+    int st = pclose(f);
+    while (n && (pass[n - 1] == '\n' || pass[n - 1] == '\r'))
+        n--;
+    if (st != 0 || !n || pipe(p) < 0) {
+        udf_crypt_wipe(pass, sizeof(pass));
+        return -1;
+    }
+    if (write(p[1], pass, n) != (ssize_t)n) { /* fits in a pipe */ }
+    udf_crypt_wipe(pass, sizeof(pass));
+    close(p[1]);
+    dup2(p[0], 0);
+    close(p[0]);
+    return 0;
+}
+
 static void usage(FILE *f)
 {
     fprintf(f, "usage: udf26-unlock [--key-file FILE] [-o OPTIONS] DEVICE MOUNTPOINT\n"
                "Mount an encrypted medium (LUKS2, made by mkudf26 --encrypt or cryptsetup) with the\n"
                "udf26 kernel module. The passphrase is asked at the terminal unless --key-file\n"
                "(whole contents of FILE; - for standard input). OPTIONS: ro, and the module's.\n"
-               "An image file: losetup -f --show IMAGE first, and give the loop device.\n");
+               "As mount.udf26 (a link) it is what mount -t udf26 runs: encrypted or not, one mount.\n");
 }
 
-int main(int argc, char **argv)
-{
-    const char *keyfile = NULL, *opts = "";
-    int i;
+static const char *prog = "udf26-unlock";
 
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        if (!strcmp(argv[i], "--key-file") && i + 1 < argc)
-            keyfile = argv[++i];
-        else if (!strcmp(argv[i], "-o") && i + 1 < argc)
-            opts = argv[++i];
-        else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
-            usage(stdout);
-            return 0;
-        } else if (!strcmp(argv[i], "-V") || !strcmp(argv[i], "--version")) {
-            printf("udf26-unlock %s\n", UDF_VERSION);
-            return 0;
-        } else {
-            usage(stderr);
-            return 2;
+static int mount_one(const char *dev, const char *mnt, const char *opts, char *keyfile, int helper);
+
+static int mount_it(const char *dev, const char *mnt, const char *opts, char *keyfile, int helper)
+{
+    unsigned long flags = 0;
+    char data[1024] = "", *kf = NULL, loopdev[32];
+    struct stat st;
+    int keep = -1, r;
+
+    parse_opts(opts, &flags, &kf, data, sizeof(data));
+    free(kf);
+    if (stat(dev, &st) == 0 && S_ISREG(st.st_mode)) {
+        int e = loop_attach(dev, !!(flags & MS_RDONLY), loopdev, sizeof(loopdev), &keep);
+        if (e) {
+            fprintf(stderr, "%s: cannot attach %s to a loop device: %s\n", prog, dev, strerror(-e));
+            return 32;
         }
+        dev = loopdev;
     }
-    if (argc - i != 2) {
-        usage(stderr);
-        return 2;
-    }
-    const char *dev = argv[i], *mnt = argv[i + 1];
+    r = mount_one(dev, mnt, opts, keyfile, helper);
+    if (keep >= 0)
+        close(keep);        /* mounted: the mount holds it; failed: it goes away */
+    return r;
+}
+
+static int mount_one(const char *dev, const char *mnt, const char *opts, char *keyfile, int helper)
+{
+    unsigned long flags = 0;
+    char data[1024] = "";
+
+    parse_opts(opts, &flags, &keyfile, data, sizeof(data));
     if (udf_dev_is_encrypted(dev) != 1) {
-        fprintf(stderr, "udf26-unlock: %s is not encrypted (mount it with mount -i -t udf26)\n", dev);
-        return 1;
+        if (!helper) {
+            fprintf(stderr, "%s: %s is not encrypted (mount it with mount -t udf26)\n", prog, dev);
+            return 1;
+        }
+        if (mount(dev, mnt, "udf26", flags, data[0] ? data : NULL)) {
+            int e = errno;
+            fprintf(stderr, "%s: cannot mount %s on %s: %s%s\n", prog, dev, mnt, strerror(e),
+                    e == ENODEV ? " (is the udf26 module loaded?)" : " (see dmesg)");
+            return 32;
+        }
+        return 0;
+    }
+    if (!keyfile) {
+        int tty = open("/dev/tty", O_RDWR | O_CLOEXEC);
+        if (tty >= 0)
+            close(tty);
+        else if (!ask_systemd(dev))
+            keyfile = strdup("-");
     }
     if (udf_dev_unlock(dev, keyfile)) {
-        fprintf(stderr, "udf26-unlock: %s: %s\n", dev, udf_dev_crypt_why());
-        return 1;
+        fprintf(stderr, "%s: %s: %s\n", prog, dev, udf_dev_crypt_why());
+        return 32;
     }
     udf_luks2_t l;
     if (udf_dev_volume_key(dev, &l)) {
-        fprintf(stderr, "udf26-unlock: %s: no volume key\n", dev);
-        return 1;
+        fprintf(stderr, "%s: %s: no volume key\n", prog, dev);
+        return 32;
     }
 
     struct keyblob kb;
@@ -111,36 +246,65 @@ int main(int argc, char **argv)
     le64(&kb.data_size, l.data_size);
     le64(&kb.iv_tweak, l.iv_tweak);
     memcpy(kb.key, l.key, l.key_size);
-    char desc[64];
+    char desc[64], all[1100];
     snprintf(desc, sizeof(desc), "udf26:%s", l.uuid[0] ? l.uuid : "volume");
     udf_crypt_wipe(&l, sizeof(l));
     long key = syscall(SYS_add_key, "logon", desc, &kb, sizeof(kb), KEY_SPEC_PROCESS_KEYRING);
     udf_crypt_wipe(&kb, sizeof(kb));
     if (key < 0) {
-        fprintf(stderr, "udf26-unlock: cannot hand the key to the kernel: %s\n", strerror(errno));
-        return 1;
+        fprintf(stderr, "%s: cannot hand the key to the kernel: %s\n", prog, strerror(errno));
+        return 32;
     }
-
-    /* ro becomes a mount flag; the rest goes to the module */
-    unsigned long flags = 0;
-    char data[1024], *copy = strdup(opts), *save = NULL, *tok;
-    int n = snprintf(data, sizeof(data), "key=%s", desc);
-    for (tok = strtok_r(copy, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
-        if (!strcmp(tok, "ro"))
-            flags |= MS_RDONLY;
-        else if (!strcmp(tok, "rw"))
-            flags &= ~(unsigned long)MS_RDONLY;
-        else if (*tok)
-            n += snprintf(data + n, sizeof(data) - (size_t)n, ",%s", tok);
-    }
-    free(copy);
-    int err = mount(dev, mnt, "udf26", flags, data);
+    snprintf(all, sizeof(all), "key=%s%s%s", desc, data[0] ? "," : "", data);
+    int err = mount(dev, mnt, "udf26", flags, all);
     int e = errno;
     syscall(SYS_keyctl, KEYCTL_INVALIDATE, key);
     if (err) {
-        fprintf(stderr, "udf26-unlock: cannot mount %s on %s: %s%s\n", dev, mnt, strerror(e),
+        fprintf(stderr, "%s: cannot mount %s on %s: %s%s\n", prog, dev, mnt, strerror(e),
                 e == ENODEV ? " (is the udf26 module loaded?)" : " (see dmesg)");
-        return 1;
+        return 32;
     }
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+    char *keyfile = NULL;
+    const char *opts = "", *pos[2];
+    int i, npos = 0;
+    int helper = !strncmp(basename(argv[0]), "mount.", 6);
+
+    if (helper)
+        prog = "mount.udf26";
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "--key-file") && i + 1 < argc)
+            keyfile = strdup(argv[++i]);
+        else if (!strcmp(a, "-o") && i + 1 < argc)
+            opts = argv[++i];
+        else if ((!strcmp(a, "-t") || !strcmp(a, "-N")) && i + 1 < argc)
+            i++;                                    /* mount(8): type, namespace */
+        else if (helper && a[0] == '-' && strchr("sfnvr", a[1]) && !a[2])
+            ;                                       /* sloppy, fake, no mtab, verbose */
+        else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+            usage(stdout);
+            return 0;
+        } else if (!strcmp(a, "-V") || !strcmp(a, "--version")) {
+            printf("%s %s\n", prog, UDF_VERSION);
+            return 0;
+        } else if (a[0] == '-' && a[1]) {
+            usage(stderr);
+            return 2;
+        } else if (npos < 2) {
+            pos[npos++] = a;
+        } else {
+            usage(stderr);
+            return 2;
+        }
+    }
+    if (npos != 2) {
+        usage(stderr);
+        return 2;
+    }
+    return mount_it(pos[0], pos[1], opts, keyfile, helper);
 }

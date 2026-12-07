@@ -196,6 +196,9 @@ install: all
 	$(Q)for tool in $(TOOL_BINS); do \
 		$(INSTALL) -m 755 $$tool $(BINDIR)/$$(basename $$tool); \
 	done
+	$(Q)# mount(8) looks for its helpers in /sbin: mount -t udf26 asks for the passphrase
+	$(Q)$(INSTALL) -d $(DESTDIR)/sbin
+	$(Q)ln -sf $(BINDIR)/udf26-unlock $(DESTDIR)/sbin/mount.udf26
 	$(Q)$(INSTALL) -d $(PREFIX)/share/man/man8
 	$(Q)$(INSTALL) -m 644 man/mkudf26.8 man/udf26fs.8 man/udf26-unlock.8 $(PREFIX)/share/man/man8/
 	$(Q)$(INSTALL) -d $(DOCDIR)
@@ -209,7 +212,8 @@ uninstall:
 	$(Q)for tool in $(TOOL_BINS); do \
 		rm -f $(BINDIR)/$$(basename $$tool); \
 	done
-	$(Q)rm -f $(PREFIX)/share/man/man8/mkudf26.8 $(PREFIX)/share/man/man8/udf26fs.8
+	$(Q)rm -f $(DESTDIR)/sbin/mount.udf26
+	$(Q)rm -f $(PREFIX)/share/man/man8/mkudf26.8 $(PREFIX)/share/man/man8/udf26fs.8 $(PREFIX)/share/man/man8/udf26-unlock.8
 	$(Q)rm -rf $(DOCDIR)
 	$(ECHO) "Uninstallation complete!"
 

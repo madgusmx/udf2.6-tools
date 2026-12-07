@@ -45,6 +45,7 @@ typedef struct mk {
     struct timespec        now;
     uint64_t               volset_uniq;
     uint16_t               min_read;
+    uint32_t wo_skip;           /* write-once: blocks the drive already passed (linking) */
 } mk_t;
 
 /* ------------------------------------------------------------------------- */
@@ -767,7 +768,7 @@ static int write_once_volume(mk_t *m)
     put32(vat, 156, L->root_lbn);
     make_fe(m, part + (size_t)L->vat_lbn * bs, L->vat_lbn, FT_VAT20, AD_IN_ICB, UINT32_MAX, UINT32_MAX,
             0, 1, sizeof(vat), 0, vat, sizeof(vat));
-    int err = wr(m, 0, (uint32_t)L->written, all);
+    int err = wr(m, m->wo_skip, (uint32_t)(L->written - m->wo_skip), all + (size_t)m->wo_skip * bs);
     if (!err)
         err = udf_dev_sync(&m->dev);
     free(all);
@@ -938,7 +939,12 @@ int udf_mkfs(const char *path, const udf_mkfs_opts_t *opt, udf_mkfs_layout_t *la
     }
     m.L.bs = m.bs;
     m.L.write_once = opt->write_once || m.dev.write_once;
-    if (m.dev.write_once && atomic_load(&m.dev.seq_end) != 0) {
+    /* An encryption header just written: a DVD-R leaves a linking block
+     * (16 blocks) after it, inside the system area, which stays empty: the
+     * volume starts after it */
+    if (m.dev.write_once && m.dev.crypt_off && atomic_load(&m.dev.seq_end) <= UDF_VRS_START / m.bs)
+        m.wo_skip = (uint32_t)atomic_load(&m.dev.seq_end);
+    if (m.dev.write_once && atomic_load(&m.dev.seq_end) != m.wo_skip) {
         fprintf(stderr, "mkudf26: %s is a write-once disc that is already recorded: it cannot be formatted again\n",
                 path);
         if (m.dev.fd > 0)

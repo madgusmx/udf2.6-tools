@@ -65,6 +65,8 @@ vm.t10.crypt|vm crypt udf260|vm|native encryption: mkudf26 --encrypt and udf26fs
 media.crypt|media optical crypt udf260|media|native encryption on a real DVD-RW: mkudf26 --encrypt, udf26fs writes, cryptsetup + the in-tree udf read it (ERASES the disc)|tests/run-in-vm.sh tests/vm/t10_crypt.sh /dev/disk/by-id/ata-ASUS_DRW-24F1ST_c_GAD0CL000203
 vm.t11.kcrypt|vm kmod kernel crypt udf260|vm|udf26 module on encrypted images (udf26-unlock, loop devices) against cryptsetup and udf26fs|tests/run-in-vm.sh tests/vm/t11_kmod_crypt.sh
 media.kcrypt|media optical kmod kernel crypt udf260|media|udf26 module on an encrypted real DVD-RW and CD-RW through its packet layer (ERASES both discs)|tests/run-in-vm.sh tests/vm/t11_kmod_crypt.sh /dev/disk/by-id/ata-ASUS_DRW-24F1ST_c_GAD0CL000203 /dev/sr2
+vm.t13.mount|vm kmod kernel crypt mount|vm|one mount: /sbin/mount.udf26 (encrypted and plain images, fstab, no terminal, wrong passphrase)|tests/run-in-vm.sh tests/vm/t13_mount_helper.sh
+media.cryptwo|media optical crypt writeonce udf260|media|encrypted write-once discs (BD-R in the UJ260; a blank disc is USED UP) with sessions, read by cryptsetup + udf and the module|tests/run-in-vm.sh tests/vm/t12_crypt_writeonce.sh /dev/sr2
 EOF
 )
 
