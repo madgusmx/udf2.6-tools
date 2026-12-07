@@ -7,7 +7,8 @@
   gathers writes into whole packets, fills them in from the disc and writes
   each in one command; `mount -t udf26 /dev/sr0` sets it up and removes it
   at unmount. SYNCHRONIZE CACHE is sent as an MMC command (a block-layer
-  flush never reaches an sr drive).
+  flush never reaches an sr drive). Tested on a real DVD-RW and a CD-RW in
+  fixed packets.
 - A CD-RW formatted in fixed packets selects fixed-packet recording each
   time it is opened for writing (drives forget it after a reset).
 - Plan: encryption, LUKS2-compatible with a UDF volume inside

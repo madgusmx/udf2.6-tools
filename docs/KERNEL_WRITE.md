@@ -124,10 +124,11 @@ real DVD-RW in restricted overwrite, mounts it with `udf26` straight from
 the drive (through the packet layer), copies a tree, a 50 MB file and 600 small files, renames, deletes
 and truncates; the module straight on the drive and udf26fs then read the
 same, and a second session through a packet device made by hand too. (About 1700 packets for
-the copy, 58 of them filled in from the disc.)
+the copy, 58 of them filled in from the disc.) The same test passes on a
+CD-RW formatted in fixed packets of 32 blocks in a USB drive (876 packets,
+56 filled in, 211 s for the copy).
 
 Still to do:
-- a CD-RW in fixed packets through pktwrite on a real drive;
 - verification and damaged zones in pktwrite;
 - write-once media and damaged zones in the module;
 - a separate metadata mirror (refused for writing today);
