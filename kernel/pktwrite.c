@@ -56,8 +56,13 @@
 #define PW_DIRTY_AGE    5                       /* seconds */
 #define PW_READ_BLOCKS  64                      /* largest read sent on (some drives refuse 128) */
 
+static bool pkt_verify = true;
+module_param(pkt_verify, bool, 0644);
+MODULE_PARM_DESC(pkt_verify, "read written packets back from the disc and compare (default: yes)");
+
 struct pw_packet {
 	struct rb_node node;
+	struct list_head written;               /* waiting to be verified */
 	u64 lba;                                /* first block of the packet */
 	u64 valid;                              /* blocks holding new data (bit per block) */
 	struct page *pages[PW_MAX_PACKET * PW_BS / PAGE_SIZE];
@@ -89,8 +94,12 @@ struct pw_dev {
 	bool need_sync;                         /* packets written since the drive's cache was flushed */
 	int error;                              /* a packet write failed: reported at the next flush */
 	struct page *scratch[PW_MAX_PACKET * PW_BS / PAGE_SIZE];
+	u8 *vbuf;                               /* one packet, read back to verify */
+	bool no_verify;                         /* the drive refuses reads with FUA */
+	u8 sense[3];                            /* of the last failed MMC command */
 
 	u64 packets_written, blocks_gathered, rmw_reads;
+	u64 packets_verified, rewrites;
 };
 
 static int pw_major;
@@ -120,8 +129,13 @@ static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool
 		err = blk_rq_map_kern(q, rq, buf, len, GFP_KERNEL);
 	if (!err) {
 		blk_execute_rq(rq, false);
+		memset(pw->sense, 0, sizeof(pw->sense));
 		if (sc->result) {
 			const u8 *s = sc->sense_buffer;
+
+			pw->sense[0] = s[2] & 0x0f;
+			pw->sense[1] = s[12];
+			pw->sense[2] = s[13];
 			pr_debug("pktwrite: command %02x: result %x sense %x/%02x/%02x\n",
 				 cdb[0], sc->result, s[2] & 0x0f, s[12], s[13]);
 			err = -EIO;
@@ -351,7 +365,7 @@ static void pw_sync_lower(struct pw_dev *pw)
 }
 
 /* Write one packet: fill in what was not written from the disc, then write it whole */
-static void pw_write_packet(struct pw_dev *pw, struct pw_packet *p)
+static int pw_write_packet(struct pw_dev *pw, struct pw_packet *p)
 {
 	u64 full = pw->packet == 64 ? ~0ULL : (1ULL << pw->packet) - 1;
 	unsigned int b;
@@ -373,28 +387,98 @@ static void pw_write_packet(struct pw_dev *pw, struct pw_packet *p)
 		}
 	}
 	err = pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet);
+	if (!err)
+		pw->packets_written++;
+	pw->need_sync = true;
+	return err;
+}
+
+/*
+ * Read a written packet back from the disc (READ(10) with Force Unit Access,
+ * so that the drive does not answer from its buffer) and compare. Returns 0
+ * when the disc holds what was written, -EIO when not, 1 when the drive
+ * cannot be asked (verification is then off for this device).
+ */
+static int pw_verify_packet(struct pw_dev *pw, struct pw_packet *p)
+{
+	u8 cdb[10] = { 0x28, 0x08, p->lba >> 24, p->lba >> 16, p->lba >> 8, p->lba, 0,
+		       pw->packet >> 8, pw->packet, 0 };
+	unsigned int b;
+
+	if (pw_mmc_t(pw, cdb, sizeof(cdb), false, pw->vbuf, pw->packet * PW_BS, 60 * HZ)) {
+		if (pw->sense[0] == 5) {        /* illegal request: no FUA reads on this drive */
+			pr_warn("pktwrite: %s: the drive refuses reads from the disc (sense 5/%02x/%02x): writes are not verified\n",
+				pw->lower_name, pw->sense[1], pw->sense[2]);
+			pw->no_verify = true;
+			return 1;
+		}
+		pr_warn("pktwrite: %s: reading back the packet at block %llu failed (sense %x/%02x/%02x)\n",
+			pw->lower_name, p->lba, pw->sense[0], pw->sense[1], pw->sense[2]);
+		return -EIO;
+	}
+	for (b = 0; b < pw->packet; b++)
+		if (memcmp(pw->vbuf + b * PW_BS, pw_block_addr(p->pages, b), PW_BS)) {
+			pr_warn("pktwrite: %s: block %llu reads back different from what was written\n",
+				pw->lower_name, p->lba + b);
+			return -EIO;
+		}
+	pw->packets_verified++;
+	return 0;
+}
+
+/* A packet that failed to write or to verify: written once more, then verified */
+static void pw_retry_packet(struct pw_dev *pw, struct pw_packet *p)
+{
+	int err;
+
+	pw->rewrites++;
+	err = pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet);
+	pw->need_sync = true;
+	if (!err && pkt_verify && !pw->no_verify) {
+		pw_sync_lower(pw);
+		err = pw_verify_packet(pw, p);
+		if (err > 0)
+			err = 0;
+	}
 	if (err) {
-		pr_err("pktwrite: %s: writing the packet at block %llu failed (%d)\n",
-		       pw->lower_name, p->lba, err);
+		pr_err("pktwrite: %s: the packet at block %llu could not be written (twice): its data is lost\n",
+		       pw->lower_name, p->lba);
 		pw->error = -EIO;
 	} else {
-		pw->packets_written++;
+		pr_info("pktwrite: %s: the packet at block %llu was written again and is good\n",
+			pw->lower_name, p->lba);
 	}
-	pw->need_sync = true;
 }
 
 /* Write every dirty packet, lowest first. Returns a write error since the last call. */
 static int pw_flush_all(struct pw_dev *pw)
 {
+	LIST_HEAD(written);
+	struct pw_packet *p, *t;
 	struct rb_node *n;
 	int err;
 
+	/* write them all in ascending order, then read them all back */
 	while ((n = rb_first(&pw->dirty))) {
-		struct pw_packet *p = rb_entry(n, struct pw_packet, node);
-
+		p = rb_entry(n, struct pw_packet, node);
 		rb_erase(n, &pw->dirty);
 		pw->ndirty--;
-		pw_write_packet(pw, p);
+		if (pw_write_packet(pw, p)) {
+			pr_warn("pktwrite: %s: writing the packet at block %llu failed (sense %x/%02x/%02x)\n",
+				pw->lower_name, p->lba, pw->sense[0], pw->sense[1], pw->sense[2]);
+			pw_retry_packet(pw, p);
+			pw_free_packet(pw, p);
+		} else if (pkt_verify && !pw->no_verify) {
+			list_add_tail(&p->written, &written);
+		} else {
+			pw_free_packet(pw, p);
+		}
+	}
+	pw_sync_lower(pw);
+	list_for_each_entry_safe(p, t, &written, written) {
+		list_del(&p->written);
+		if (!pw->no_verify && pw_verify_packet(pw, p) < 0)
+			pw_retry_packet(pw, p);
 		pw_free_packet(pw, p);
 	}
 	pw_sync_lower(pw);
@@ -579,6 +663,7 @@ static void pw_free(struct pw_dev *pw)
 	for (i = 0; i < ARRAY_SIZE(pw->scratch); i++)
 		if (pw->scratch[i])
 			__free_page(pw->scratch[i]);
+	kvfree(pw->vbuf);
 	if (pw->lower_file)
 		bdev_fput(pw->lower_file);      /* gives up the exclusive claim now, not later */
 	kfree(pw);
@@ -632,6 +717,8 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic, de
 	for (i = 0; i < pw->npages; i++)
 		if (!(pw->scratch[i] = alloc_page(GFP_KERNEL)))
 			goto fail;
+	if (!(pw->vbuf = kvmalloc(pw->packet * PW_BS, GFP_KERNEL)))
+		goto fail;
 
 	lim.logical_block_size = PW_BS;
 	lim.physical_block_size = PW_BS;
@@ -692,8 +779,8 @@ static int pw_remove(int idx)
 		return -EBUSY;
 	del_gendisk(pw->disk);          /* waits for requests in flight to be queued */
 	kthread_stop(pw->thread);       /* the thread writes what is left */
-	pr_info("pktwrite%d: removed; %llu packets written, %llu blocks gathered, %llu packets read to fill in\n",
-		idx, pw->packets_written, pw->blocks_gathered, pw->rmw_reads);
+	pr_info("pktwrite%d: removed; %llu packets written, %llu blocks gathered, %llu packets read to fill in, %llu verified, %llu written again\n",
+		idx, pw->packets_written, pw->blocks_gathered, pw->rmw_reads, pw->packets_verified, pw->rewrites);
 	put_disk(pw->disk);
 	pw_devs[idx] = NULL;
 	pw_free(pw);
@@ -740,9 +827,10 @@ static ssize_t devices_show(const struct class *c, const struct class_attribute 
 		struct pw_dev *pw = pw_devs[i];
 
 		if (pw)
-			len += sysfs_emit_at(buf, len, "pktwrite%d %s profile %04x packet %u written %llu gathered %llu filled %llu\n",
+			len += sysfs_emit_at(buf, len, "pktwrite%d %s profile %04x packet %u written %llu gathered %llu filled %llu verified %llu rewritten %llu\n",
 					     i, pw->lower_name, pw->profile, pw->packet,
-					     pw->packets_written, pw->blocks_gathered, pw->rmw_reads);
+					     pw->packets_written, pw->blocks_gathered, pw->rmw_reads,
+					     pw->packets_verified, pw->rewrites);
 	}
 	mutex_unlock(&pw_ctl);
 	return len;
