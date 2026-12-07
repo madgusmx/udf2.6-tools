@@ -94,7 +94,29 @@ layer under UDF, step 2).
   the 16 MiB before the encrypted area are written in one ordered pass
   (header, key slot, zeros), then the volume with its VAT inside the
   encrypted area; udf26fs appends sessions as on a plain disc. Tested on
-  images (t10); a real disc is still to test.
+  images (t10) and on a real BD-R and DVD-R (t12): sessions appended, the
+  last one closed (`-o close`), then cryptsetup + the in-tree udf and the
+  module read the same. On a DVD-R the drive leaves a linking block (16
+  blocks) after the header; the volume starts after it, in the empty
+  system area. While the last session is open only udf26fs reads the disc
+  (the drive reports no readable size to the kernel); after `-o close` the
+  kernel may keep the old size until the disc is reinserted.
+
+## One mount (done)
+
+`make install` links `/sbin/mount.udf26` to `udf26-unlock`; mount(8) runs
+it for `-t udf26`, so one command mounts any udf26 medium:
+
+    mount -t udf26 /dev/sr0 /mnt/disc          # asks for the passphrase if encrypted
+    mount -t udf26 -o keyfile=/root/k disc.img /mnt/disc
+    # /etc/fstab
+    /dev/sr0  /mnt/disc  udf26  noauto,noatime  0 0
+
+An image file gets a loop device that goes away at unmount. Without a
+terminal (an fstab mount at boot) the passphrase is asked through
+systemd-ask-password. Generic options (ro, noexec, noatime...) become mount
+flags; `keyfile=` is the helper's; the rest goes to the module. Tested by
+`tests/vm/t13_mount_helper.sh`.
 
 ## The kernel module (done)
 
@@ -125,10 +147,15 @@ udf26fs only.
 
 Still to do:
 
-- a real write-once disc, encrypted (udf26fs; the module reads write-once
-  volumes only);
-- one `mount` for an encrypted disc (a mount helper calling udf26-unlock);
-- adding and removing key slots ourselves (cryptsetup does it today). Today cryptsetup does it on our
+- adding and removing key slots ourselves (cryptsetup does it today).
+
+After the Windows driver (not critical: disks do best with sequential
+writes too):
+
+- the module's encryption on several CPUs for fast disks (`plain` mode),
+  as dm-crypt does with per-CPU work queues;
+- no fixed limit of 8 packet devices;
+- encrypt packet N+1 while the drive writes packet N. Today cryptsetup does it on our
   discs: after `cryptsetup luksAddKey` udf26fs opens with the new passphrase,
   and after `cryptsetup luksKillSlot` of the first one, no longer with it
   (checked in the VM).
