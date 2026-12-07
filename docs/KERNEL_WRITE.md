@@ -128,8 +128,17 @@ the copy, 58 of them filled in from the disc.) The same test passes on a
 CD-RW formatted in fixed packets of 32 blocks in a USB drive (876 packets,
 56 filled in, 211 s for the copy).
 
+Every flush writes its packets in ascending order, sends SYNCHRONIZE CACHE,
+then reads them back in the same order with READ(10) and Force Unit Access
+(from the disc, not the drive's buffer) and compares, as udf26fs does. A
+packet that fails to write or to compare is written once more and verified
+again; if it fails again the error goes up to the file system at the next
+flush (fsync, unmount). `udf26.pkt_verify=0` turns verification off; a drive
+that refuses FUA reads turns it off by itself, with a warning. On the DVD-RW
+of t08 the copy takes 180 s verified, 114 s not.
+
 Still to do:
-- verification and damaged zones in pktwrite;
+- damaged zones under pktwrite (a packet that fails twice is reported, not moved);
 - write-once media and damaged zones in the module;
 - a separate metadata mirror (refused for writing today);
 - following an integrity sequence that continues in another extent.

@@ -9,6 +9,9 @@
   at unmount. SYNCHRONIZE CACHE is sent as an MMC command (a block-layer
   flush never reaches an sr drive). Tested on a real DVD-RW and a CD-RW in
   fixed packets.
+- The packet layer reads written packets back from the disc and compares
+  them; a packet that fails is written once more (`udf26.pkt_verify=0`
+  turns this off).
 - A CD-RW formatted in fixed packets selects fixed-packet recording each
   time it is opened for writing (drives forget it after a reset).
 - Encryption, step 1: LUKS2 on the module's packet device, a UDF volume
