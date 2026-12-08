@@ -645,13 +645,56 @@ static HANDLE unmount_event(const char *mnt, bool create)
     return h;
 }
 
+/* The drive letter of DEVICE ("D:" or "\\.\D:"), 0 for an image or a disk */
+static char dev_letter(const char *dev)
+{
+    const char *p = !strncmp(dev, "\\\\.\\", 4) ? dev + 4 : dev;
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' &&
+        (!p[2] || (p[2] == '\\' && !p[3])))
+        return (char)(p[0] & ~0x20);
+    return 0;
+}
+
+/* Taking the drive's own letter: Windows' volume lets go of it while udf26fs
+ * has the disc, and gets it back at unmount */
+static WCHAR g_vol[64];                     /* \\?\Volume{...}\ of the letter given up */
+static WCHAR g_letter[4];                   /* "D:\" */
+
+static int take_letter(char l)
+{
+    g_letter[0] = (WCHAR)l, g_letter[1] = L':', g_letter[2] = L'\\', g_letter[3] = 0;
+    if (!GetVolumeNameForVolumeMountPointW(g_letter, g_vol, sizeof(g_vol) / sizeof(WCHAR)))
+        return -udf_win_errno(GetLastError());
+    if (!DeleteVolumeMountPointW(g_letter)) {
+        int err = -udf_win_errno(GetLastError());
+        g_vol[0] = 0;
+        return err;
+    }
+    return 0;
+}
+
+static void give_letter_back(void)
+{
+    if (!g_vol[0])
+        return;
+    if (!SetVolumeMountPointW(g_letter, g_vol)) {
+        char v[80];
+        WideCharToMultiByte(CP_UTF8, 0, g_vol, -1, v, sizeof(v), NULL, NULL);
+        fprintf(stderr, "udf26fs: could not give %c: back to the drive (error %lu); as administrator:\n"
+                        "  mountvol %c: %s\n", (char)g_letter[0], GetLastError(), (char)g_letter[0], v);
+    }
+    g_vol[0] = 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: udf26fs [-o ro] [-o speed=N] DEVICE|IMAGE X:\n"
+            "usage: udf26fs [-o ro] [-o speed=N] DEVICE|IMAGE [X:]\n"
             "       udf26fs -u X:   unmount (from another console)\n"
-            "  DEVICE  \\\\.\\D: (an optical drive), \\\\.\\PhysicalDriveN, or an image file\n"
-            "  X:      a free drive letter (or * for any), or an empty folder\n"
+            "  DEVICE  D: (an optical drive or a disk's partition), \\\\.\\PhysicalDriveN, or an image file\n"
+            "  X:      where it appears: by default the drive's own letter (D: stays D:, given back\n"
+            "          at unmount; needs an administrator); another free letter, * for any,\n"
+            "          or an empty folder\n"
             "  Ctrl+C unmounts (everything is written first).\n"
             "udf26fs %s. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos\n"
             "  (https://github.com/winfsp/winfsp)\n", UDF_VERSION);
@@ -694,10 +737,22 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    /* "D:" means the drive: \\.\D:; without X:, its own letter */
+    static char devpath[8], same[3];
+    char letter = dev ? dev_letter(dev) : 0;
+    if (letter) {
+        snprintf(devpath, sizeof(devpath), "\\\\.\\%c:", letter);
+        dev = devpath;
+        if (!mnt) {
+            snprintf(same, sizeof(same), "%c:", letter);
+            mnt = same;
+        }
+    }
     if (!dev || !mnt) {
         usage();
         return 2;
     }
+    bool take = letter && dev_letter(mnt) == letter;
     if (!winfsp_load()) {
         fprintf(stderr, "udf26fs: WinFsp is not installed (https://github.com/winfsp/winfsp)\n");
         return 1;
@@ -707,11 +762,22 @@ int main(int argc, char **argv)
     memset(&fo, 0, sizeof(fo));
     fo.read_only = ro;
     int err = udf_fs_mount(dev, &fo, &g_fs);
+    if (err == -EROFS && !ro) {             /* a pressed or closed disc: read it */
+        fprintf(stderr, "udf26fs: %s cannot be written: mounted read-only\n", dev);
+        fo.read_only = ro = true;
+        err = udf_fs_mount(dev, &fo, &g_fs);
+    }
     if (err) {
         fprintf(stderr, "udf26fs: cannot mount %s: %s\n", dev, strerror(-err));
         return 1;
     }
     ro = !udf_fs_writable(g_fs);
+    if (take && (err = take_letter(letter))) {
+        fprintf(stderr, "udf26fs: cannot take %c: from the drive: %s%s\n", letter, strerror(-err),
+                err == -EACCES ? " (run as administrator, or give another letter: udf26fs D: U:)" : "");
+        udf_fs_unmount(g_fs);
+        return 1;
+    }
 
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)",
                                                               SDDL_REVISION_1, &g_sd, &g_sd_len)) {
@@ -744,6 +810,7 @@ int main(int argc, char **argv)
     if (!NT_SUCCESS(s)) {
         fprintf(stderr, "udf26fs: WinFsp: cannot create the file system (0x%08lx)\n", (unsigned long)s);
         udf_fs_unmount(g_fs);
+        give_letter_back();
         return 1;
     }
     WCHAR wmnt[MAX_PATH];
@@ -755,6 +822,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "udf26fs: cannot mount on %s (0x%08lx)\n", mnt, (unsigned long)s);
         FspFileSystemDelete(fsp);
         udf_fs_unmount(g_fs);
+        give_letter_back();
         return 1;
     }
     char where[MAX_PATH];
@@ -773,6 +841,7 @@ int main(int argc, char **argv)
     FspFileSystemStopDispatcher(fsp);
     FspFileSystemDelete(fsp);
     err = udf_fs_unmount(g_fs);
+    give_letter_back();                     /* after the disc is let go */
     LocalFree(g_sd);
     if (err) {
         fprintf(stderr, "udf26fs: unmount: %s\n", strerror(-err));

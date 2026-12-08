@@ -226,11 +226,15 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -errno;
+#ifndef _WIN32                 /* (msvcrt's fstat refuses device handles: udf_win_classify) */
     if (fstat(fd, &st) < 0) {
         int err = -errno;
         close(fd);
         return err;
     }
+#else
+    memset(&st, 0, sizeof(st));
+#endif
 
     uint64_t bytes = 0;
 #ifdef _WIN32

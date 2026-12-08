@@ -87,10 +87,20 @@ int udf_win_classify(int fd, int *kind, uint64_t *bytes, unsigned *max_xfer_kb)
         got >= offsetof(STORAGE_ADAPTER_DESCRIPTOR, MaximumPhysicalPages))
         *max_xfer_kb = ad.MaximumTransferLength / 1024;
 
+    /* an optical drive: SCSI peripheral type 05h (CD/DVD/BD), or a CD-ROM
+     * device number; its size comes from the drive */
+    q.PropertyId = StorageDeviceProperty;
+    STORAGE_DEVICE_DESCRIPTOR dd;
+    memset(&dd, 0, sizeof(dd));
+    if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q), &dd, sizeof(dd), &got, NULL) &&
+        got >= offsetof(STORAGE_DEVICE_DESCRIPTOR, DeviceTypeModifier) && dd.DeviceType == 0x05) {
+        *kind = UDF_WIN_OPTICAL;
+        return 0;
+    }
     STORAGE_DEVICE_NUMBER dn;
     if (DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &dn, sizeof(dn), &got, NULL) &&
         dn.DeviceType == FILE_DEVICE_CD_ROM) {
-        *kind = UDF_WIN_OPTICAL;                    /* size from the drive */
+        *kind = UDF_WIN_OPTICAL;
         return 0;
     }
     GET_LENGTH_INFORMATION li;
