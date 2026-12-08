@@ -6,11 +6,19 @@ and released apart.
 
 ## Stages
 
-1. **Windows 7, 10, 11: `udf26fs` on WinFsp.** WinFsp is the FUSE of
+| Windows | Driver |
+|---|---|
+| 7 / 10 / 11, 64-bit | `udf26fs` on WinFsp, bundled and installed silently |
+| 7 / 10, 32-bit | native NT file system driver, unsigned (the user accepts the warning) |
+| XP (32-bit) | the same native NT driver, ported back |
+| 95 / 98 / ME | a VxD on IFSMgr, over the same core |
+
+1. **64-bit Windows 7, 10, 11: `udf26fs` on WinFsp.** WinFsp is the FUSE of
    Windows; its kernel driver is signed by its author, so nothing of ours
-   needs Microsoft's signature. Built on Linux with mingw-w64
-   (`x86_64-w64-mingw32-gcc-posix`, `i686-...` for 32-bit), tested in
-   Windows VMs over SSH.
+   needs Microsoft's signature (64-bit Windows refuses unsigned drivers).
+   The speed is that of the drive, not of the extra kernel-to-user step.
+   Built on Linux with mingw-w64 (`x86_64-w64-mingw32-gcc-posix`), tested
+   in Windows VMs over SSH.
    - Front end: WinFsp's native API (`FSP_FILE_SYSTEM_INTERFACE`: handles,
      Windows names, security descriptors, drive letters), over the
      inode-based `udf_fs_*` API. WinFsp's FUSE layer is path-based only
@@ -25,23 +33,15 @@ and released apart.
    - A small POSIX shim: `pread`/`pwrite`, `fsync`, `statvfs`, time.
    - `udf26top`: a named pipe instead of the abstract Unix socket.
    - `mkudf26`, `udf-drive`, `udf-inspect`: the same programs over the
-     ported device layer.
-2. **Native kernel driver** (later, optional): Visual Studio Build Tools
-   and the WDK in a Windows VM (command line). **Not signed by Microsoft**
-   (no certificate: decided December 2026). WinFsp stays the default for
-   everyone; the native driver is for those who want it:
-   - Windows 95/98/ME: installs as it is;
-   - Windows XP and 32-bit Windows 7/10: Windows warns about an unsigned
-     driver; the user accepts;
-   - 64-bit Windows 7/10/11 require signed drivers: test mode with our
-     self-signed certificate (`bcdedit /set testsigning on`, a "Test Mode"
-     mark on the desktop, Secure Boot turned off in the firmware), or
-     signature enforcement disabled at boot (F7, until the next restart).
-     The installer explains it and the user decides.
-
-3. **Windows XP, ME, 98, 95** (the Windows "backports"): WinFsp does not
-   run on XP, so a native driver (WDK 7.1); 95/98/ME: a VxD on IFSMgr,
-   with the Windows 98 DDK. VM templates exist for each.
+     ported device layer (these also serve 32-bit Windows and XP).
+2. **32-bit Windows 7 and 10: a native NT file system driver**, the base
+   for going back in time: XP shares its kernel model. Built with the WDK
+   7.1 (free from Microsoft; it targets XP, 7 and later) in a Windows VM.
+   Not signed: 32-bit Windows warns and the user accepts. On 64-bit
+   Windows only if a user asks for it (test mode, Secure Boot off).
+3. **Windows XP**: the same native driver, ported back.
+4. **Windows 95, 98, ME**: not NT; a VxD on IFSMgr with the Windows 98 DDK,
+   over the same core. VM templates exist for each.
 
 ## WinFsp is bundled
 
