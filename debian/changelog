@@ -1,3 +1,11 @@
+udf26 (0.5.7-1) trixie; urgency=medium
+
+  * Optical drives: commands as large as the host adapter takes; the
+    verification after writing nearly doubles (BD-RE DL: 1.36 -> 2.0 MB/s).
+  * Command sizes are powers of two, on whole ECC blocks.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Tue, 08 Dec 2026 16:00:00 -0600
+
 udf26 (0.5.6-1) trixie; urgency=medium
 
   * BD-RE spare areas shown and removed (format 31h): the drive no longer

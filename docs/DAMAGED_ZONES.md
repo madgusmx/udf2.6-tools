@@ -52,6 +52,24 @@ driver spreads the wear and steps around what fails.
    check that `udf-drive` reports the full capacity; a BD-RE with spare
    areas is formatted again quickly without them (format type 31h).
 
+   **The same disc, step by step (UJ260 over USB, 2x, 1000 MB files,
+   writing with the driver's verification):**
+
+   | Step | Write | Verify | Overall |
+   |---|---|---|---|
+   | factory format, spare areas on | 2.0 MB/s | 1.7 MB/s | 0.9 MB/s |
+   | format 31h, no spare areas, 128 KiB per command | 4.5 MB/s | 2.0 MB/s | 1.36 MB/s |
+   | no spare areas, 1 MiB per command (0.5.7) | 4.5 MB/s | 3.9 MB/s | 2.0 MB/s |
+   | no spare areas, 2 MiB per command (USB limit raised) | 4.5 MB/s | ~4.2 MB/s | 2.09 MB/s |
+
+   Commands are now as large as the host adapter takes for SG_IO (the
+   queue's hardware limit, 1 MiB behind this USB bridge), not the smaller
+   limit the kernel uses for its own requests: each FUA read of the
+   verification waits for the disc to come round once, so fewer, larger
+   reads nearly doubled it. Raising the USB bridge's own limit to 2 MiB
+   (root) added 3 %: not done. Writing stays near 1x where 2x is offered:
+   the drive's own limit on this disc.
+
 ## Writing
 
 - **Verify after write (default on optical media; `-o noverify`).** After a

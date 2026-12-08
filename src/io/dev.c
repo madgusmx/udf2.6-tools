@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <linux/cdrom.h>
@@ -155,6 +156,43 @@ static void wait_ready(int fd, unsigned seconds)
 }
 static int crypt_attach(udf_dev_t *dev, const char *path);
 
+/* the queue's max_hw_sectors_kb of a block device (0 unknown); /dev/sgN
+ * of an optical drive: that of its block device */
+static unsigned read_uint(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    unsigned v = 0;
+    if (f) {
+        if (fscanf(f, "%u", &v) != 1)
+            v = 0;
+        fclose(f);
+    }
+    return v;
+}
+
+static unsigned hw_sectors_kb(dev_t rdev)
+{
+    char p[512];
+    if (major(rdev) != SCSI_MAJOR_SG) {
+        snprintf(p, sizeof(p), "/sys/dev/block/%u:%u/queue/max_hw_sectors_kb", major(rdev), minor(rdev));
+        return read_uint(p);
+    }
+    char dir[128];
+    snprintf(dir, sizeof(dir), "/sys/dev/char/%u:%u/device/block", major(rdev), minor(rdev));
+    DIR *d = opendir(dir);
+    if (!d)
+        return 0;
+    unsigned v = 0;
+    struct dirent *e;
+    while (!v && (e = readdir(d)))
+        if (e->d_name[0] != '.' && strlen(e->d_name) < 64) {
+            snprintf(p, sizeof(p), "%s/%s/queue/max_hw_sectors_kb", dir, e->d_name);
+            v = read_uint(p);
+        }
+    closedir(d);
+    return v;
+}
+
 int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size)
 {
     struct stat st;
@@ -258,13 +296,25 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
             n > m->packet_size)
             n -= m->packet_size;
         dev->total_blocks = n;
-        /* most USB bridges and HBAs take 64 KiB per command; stay a multiple of the unit */
+        /* As much per command as the host adapter takes: SG_IO is bounded by
+         * the queue's hardware limit (max_hw_sectors_kb, 1 MiB behind most
+         * USB bridges), not by the smaller limit the kernel uses for its own
+         * requests (max_sectors_kb, which BLKSECTGET gives). Fewer, larger
+         * commands: a FUA read waits for the disc to come round once per
+         * command. A drive that takes less refuses, and the size shrinks. */
         uint32_t chunk = 32;
         int maxsect = 0;
-        if (ioctl(fd, BLKSECTGET, &maxsect) == 0 && maxsect > 0)
+        unsigned hwkb = hw_sectors_kb(st.st_rdev);
+        if (hwkb)
+            chunk = hwkb / 2u;
+        else if (ioctl(fd, BLKSECTGET, &maxsect) == 0 && maxsect > 0)
             chunk = (uint32_t)maxsect * 512u / 2048u;
         if (chunk > 1024)
             chunk = 1024;
+        /* a power of two: whole ECC blocks and packets (16, 32 blocks), and
+         * halving on a refusal stays on them (1024, 512, ..., 64) */
+        while (chunk & (chunk - 1))
+            chunk &= chunk - 1;
         if (chunk >= dev->write_unit)
             chunk -= chunk % dev->write_unit;
         atomic_store(&dev->max_xfer, chunk ? chunk : 1);
@@ -453,8 +503,10 @@ static int mmc_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count
             break;
         }
         /* The command is longer than this drive takes (05/24/00 Invalid field
-         * in CDB) or than the host adapter takes (EINVAL): halve the piece,
-         * keeping whole write units, remember it, and try again. */
+         * in CDB) or than the host adapter takes (EINVAL): halve the piece
+         * (it starts as a power of two, so it stays on whole ECC blocks:
+         * pieces that are not make the drive read partial blocks, measured
+         * 2.6 times slower on a DVD+RW), remember it, and try again. */
         uint32_t step = write && dev->write_unit > 1 ? dev->write_unit : 1;
         if (((err == -EIO && sense[0] == 5 && sense[1] == 0x24 && sense[2] == 0) || err == -EINVAL) &&
             n > step) {

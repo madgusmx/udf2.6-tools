@@ -83,7 +83,8 @@ while :; do
     name=$(printf 'file-%03d' "$i")
     if head -c 1000M /dev/urandom | tee "f/d/$name" 2>tee.err | sha256sum > one.sha && [ ! -s tee.err ]; then
         echo "$(cut -d' ' -f1 one.sha)  ./d/$name" >> want.sha
-        echo "        $name at $(stamp): $(( $(date +%s) - t1 )) s ($(( 1000 / ($(date +%s) - t1 + 1) )) MB/s), $(df -B1M f | tail -1 | awk '{print $4}') MB free"
+        dt=$(( $(date +%s) - t1 ))
+        echo "        $name at $(stamp): $dt s ($(awk -v t=$dt 'BEGIN{printf "%.2f", 1048.576 / (t ? t : 1)}') MB/s), $(df -B1M f | tail -1 | awk '{print $4}') MB free"
     else
         echo "        $name at $(stamp): $(head -1 tee.err)"
         full=1; break
