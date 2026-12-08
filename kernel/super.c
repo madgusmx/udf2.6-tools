@@ -7,6 +7,7 @@
  * in place: DVD+RW, BD-RE, DVD-RAM).
  */
 #include <linux/blkdev.h>
+#include <linux/backing-dev.h>
 #include <linux/buffer_head.h>
 #include <linux/cdrom.h>
 #include <linux/fs_context.h>
@@ -655,11 +656,72 @@ fail:
 	return err;
 }
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+/* What get_tree_bdev did before 6.6 (sget_dev, setup_bdev_super), for a dev_t */
+static int u26_test_bdev(struct super_block *s, struct fs_context *fc)
+{
+	return s->s_bdev == fc->sget_key;
+}
+
+static int u26_set_bdev(struct super_block *s, struct fs_context *fc)
+{
+	s->s_bdev = fc->sget_key;
+	s->s_dev = s->s_bdev->bd_dev;
+	s->s_bdi = bdi_get(s->s_bdev->bd_disk->bdi);
+	if (bdev_stable_writes(s->s_bdev))
+		s->s_iflags |= SB_I_STABLE_WRITES;
+	return 0;
+}
+
+static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
+{
+	fmode_t mode = FMODE_READ | FMODE_EXCL;
+	struct block_device *bdev;
+	struct super_block *s;
+
+	if (!(fc->sb_flags & SB_RDONLY))
+		mode |= FMODE_WRITE;
+	bdev = blkdev_get_by_dev(dev, mode, fc->fs_type);
+	if (IS_ERR(bdev))
+		return ERR_CAST(bdev);
+	if (bdev_read_only(bdev) && !(fc->sb_flags & SB_RDONLY)) {
+		blkdev_put(bdev, mode);
+		return ERR_PTR(-EACCES);
+	}
+	mutex_lock(&bdev->bd_fsfreeze_mutex);
+	if (bdev->bd_fsfreeze_count > 0) {
+		mutex_unlock(&bdev->bd_fsfreeze_mutex);
+		blkdev_put(bdev, mode);
+		return ERR_PTR(-EBUSY);
+	}
+	fc->sb_flags |= SB_NOSEC;
+	fc->sget_key = bdev;
+	s = sget_fc(fc, u26_test_bdev, u26_set_bdev);
+	mutex_unlock(&bdev->bd_fsfreeze_mutex);
+	if (IS_ERR(s)) {
+		blkdev_put(bdev, mode);
+		return s;
+	}
+	if (s->s_root) {                /* cannot happen: a new device per mount */
+		blkdev_put(bdev, mode);
+		return s;
+	}
+	s->s_mode = mode;               /* kill_block_super puts it with this */
+	snprintf(s->s_id, sizeof(s->s_id), "%pg", bdev);
+	sb_set_blocksize(s, block_size(bdev));
+	return s;
+}
+#endif
+
 /* Mount on a device made here (the packet device), as get_tree_bdev does for a path */
 static int get_tree_on(struct fs_context *fc, dev_t dev)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 	struct super_block *s = sget_dev(fc, dev);
-	int err;
+#else
+	struct super_block *s = u26_sget_dev(fc, dev);
+#endif
+	int err = 0;
 
 	if (IS_ERR(s))
 		return PTR_ERR(s);
@@ -667,7 +729,9 @@ static int get_tree_on(struct fs_context *fc, dev_t dev)
 		deactivate_locked_super(s);
 		return -EBUSY;
 	}
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 	err = setup_bdev_super(s, fc->sb_flags, fc);
+#endif
 	if (!err)
 		err = udf26_fill_super(s, fc);
 	if (!err && fc->source)         /* shown as udf26:SOURCE (see udf26_show_devname) */

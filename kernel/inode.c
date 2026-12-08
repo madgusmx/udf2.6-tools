@@ -235,7 +235,7 @@ struct inode *udf26_new_inode(struct inode *dir, umode_t mode, u8 ftype)
 		return ERR_PTR(-ENOMEM);
 	}
 	n->f.cap = 8;
-	inode_init_owner(&nop_mnt_idmap, in, dir, mode);
+	inode_init_owner(U26_NOP_IDMAP, in, dir, mode);
 	now = simple_inode_init_ts(in);
 
 	mutex_lock(&sbi->lock);
@@ -501,7 +501,7 @@ static void write_failed(struct inode *in, loff_t to)
 }
 
 static int udf26_write_begin(struct file *file, struct address_space *mapping, loff_t pos, unsigned len,
-			     struct folio **foliop, void **fsdata)
+			     u26_wbpage **foliop, void **fsdata)
 {
 	struct inode *in = mapping->host;
 	int err;
@@ -531,11 +531,15 @@ const struct address_space_operations udf26_aops = {
 	.invalidate_folio    = block_invalidate_folio,
 	.migrate_folio       = buffer_migrate_folio,
 	.is_partially_uptodate = block_is_partially_uptodate,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
 	.error_remove_folio  = generic_error_remove_folio,
+#else
+	.error_remove_page   = generic_error_remove_page,
+#endif
 	.bmap                = udf26_bmap,
 };
 
-int udf26_setattr(struct mnt_idmap *idmap, struct dentry *de, struct iattr *attr)
+int udf26_setattr(u26_idmap *idmap, struct dentry *de, struct iattr *attr)
 {
 	struct inode *in = d_inode(de);
 	struct udf26_sb_info *sbi = UDF26_SB(in->i_sb);

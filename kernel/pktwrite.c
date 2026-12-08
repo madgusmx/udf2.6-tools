@@ -60,7 +60,13 @@
 #include <linux/scatterlist.h>
 #include <linux/bvec.h>
 #include <linux/delay.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
 #include <linux/unaligned.h>
+#else
+#include <asm/unaligned.h>
+#endif
+#include "udf26_compat.h"
 #include "pktwrite.h"
 
 #define PW_MAX_DEVS     8
@@ -93,7 +99,8 @@ struct pw_dev {
 	bool automatic;                         /* made by a udf26 mount, removed at its unmount */
 	bool detaching;                         /* its unmount is done: remove once nobody holds it */
 	struct gendisk *disk;
-	struct file *lower_file;
+	u26_lower_t lower_file;
+	blk_mode_t lower_mode;      /* what it was opened with (closed with it before 6.9) */
 	struct block_device *lower;
 	char lower_name[BDEVNAME_SIZE];
 	u16 profile;
@@ -482,20 +489,20 @@ static int pw_read_block(struct pw_dev *pw, struct block_device *bdev, u64 lba, 
  * the tray just closed) it took 1 GB, its default; the disc is then marked
  * changed and the drive opened again, which makes it read the size anew.
  */
-static struct file *pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev, blk_mode_t mode)
+static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev, blk_mode_t mode)
 {
 	static const u8 tur[6] = { 0, 0, 0, 0, 0, 0 };
 	static const u8 rcap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };   /* READ CAPACITY */
 	struct block_device *saved = pw->lower;
-	struct file *f;
+	u26_lower_t f;
 	u8 *r;
 	int again, i;
 
 	for (again = 0; again < 2; again++) {
-		f = path ? bdev_file_open_by_path(path, mode, pw, NULL) : bdev_file_open_by_dev(dev, mode, pw, NULL);
-		if (IS_ERR(f) || MAJOR(file_bdev(f)->bd_dev) != SCSI_CDROM_MAJOR)
+		f = u26_lower_open(path, dev, mode, pw);
+		if (IS_ERR(f) || MAJOR(u26_lower_bdev(f)->bd_dev) != SCSI_CDROM_MAJOR)
 			return f;
-		pw->lower = file_bdev(f);
+		pw->lower = u26_lower_bdev(f);
 		for (i = 0; i < 60; i++) {      /* becoming ready: up to 30 s */
 			if (!pw_mmc_t(pw, tur, sizeof(tur), false, NULL, 0, 10 * HZ))
 				break;          /* ready */
@@ -508,10 +515,10 @@ static struct file *pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev
 		    (u64)(be32_at(r) + 1ULL) * (PW_BS >> SECTOR_SHIFT) > bdev_nr_sectors(pw->lower) && !again) {
 			pr_info("pktwrite: %pg: the cdrom layer has %llu blocks, the disc %u: reading its size again\n",
 				pw->lower, bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT), be32_at(r) + 1);
-			disk_force_media_change(pw->lower->bd_disk);
+			u26_force_media_change(pw->lower->bd_disk);
 			kfree(r);
 			pw->lower = saved;
-			bdev_fput(f);
+			u26_lower_close(f, mode);
 			continue;
 		}
 		kfree(r);
@@ -553,7 +560,7 @@ static void pw_release_lower(struct pw_dev *pw)
 	if (!pw->plain && disk_live(pw->lower->bd_disk))
 		pw_mmc_t(pw, allow, sizeof(allow), false, NULL, 0, 5 * HZ);
 	wait_event(pw->rwait, !atomic_read(&pw->reads));        /* reads in flight below */
-	bdev_fput(pw->lower_file);
+	u26_lower_close(pw->lower_file, pw->lower_mode);
 	pw->lower_file = NULL;
 	pw->lower = NULL;
 }
@@ -568,7 +575,7 @@ static int pw_reopen(struct pw_dev *pw)
 	if (!b)
 		return -ENOMEM;
 	for (i = -1; i < 32; i++) {
-		struct file *f;
+		u26_lower_t f;
 		struct block_device *bdev;
 		unsigned int packet = pw->packet, offset = pw->offset;
 
@@ -577,13 +584,14 @@ static int pw_reopen(struct pw_dev *pw)
 		f = pw_open_lower(pw, i < 0 ? pw->path : NULL, MKDEV(SCSI_CDROM_MAJOR, i < 0 ? 0 : i), mode);
 		if (IS_ERR(f))
 			continue;
-		bdev = file_bdev(f);
+		bdev = u26_lower_bdev(f);
 		if ((!pw->plain && MAJOR(bdev->bd_dev) != SCSI_CDROM_MAJOR) ||
 		    (pw->ident && (pw_read_block(pw, bdev, pw->ident_lba, b) || memcmp(b, pw->ident, PW_BS)))) {
-			bdev_fput(f);
+			u26_lower_close(f, mode);
 			continue;
 		}
 		pw->lower_file = f;
+		pw->lower_mode = mode;
 		pw->lower = bdev;
 		snprintf(pw->lower_name, sizeof(pw->lower_name), "%pg", bdev);
 		if (!pw->plain && (pw_probe_medium(pw, pw->want_packet, pw->automatic, pw->tfm != NULL) ||
@@ -1123,7 +1131,7 @@ static void pw_submit_bio(struct bio *bio)
 }
 
 /* last close (an unmount): everything to the disc */
-static void pw_release(struct gendisk *disk)
+static void pw_release(U26_RELEASE_ARGS)
 {
 	struct pw_dev *pw = disk->private_data;
 
@@ -1155,7 +1163,7 @@ static void pw_free(struct pw_dev *pw)
 	if (pw->tfm)
 		crypto_free_sync_skcipher(pw->tfm);
 	if (pw->lower_file)
-		bdev_fput(pw->lower_file);      /* gives up the exclusive claim now, not later */
+		u26_lower_close(pw->lower_file, pw->lower_mode);      /* gives up the exclusive claim now, not later */
 	kfree(pw);
 }
 
@@ -1192,14 +1200,14 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 	/* NDELAY: the cdrom layer would refuse a write open of a DVD-RW or CD-RW
 	 * (it knows only discs the drive writes in place); this module is what
 	 * makes them writable */
-	pw->lower_file = pw_open_lower(pw, path, 0, BLK_OPEN_READ | (ro ? 0 : BLK_OPEN_WRITE) |
-				       BLK_OPEN_NDELAY | BLK_OPEN_EXCL);
+	pw->lower_mode = BLK_OPEN_READ | (ro ? 0 : BLK_OPEN_WRITE) | BLK_OPEN_NDELAY | BLK_OPEN_EXCL;
+	pw->lower_file = pw_open_lower(pw, path, 0, pw->lower_mode);
 	if (IS_ERR(pw->lower_file)) {
 		err = PTR_ERR(pw->lower_file);
 		pw->lower_file = NULL;
 		goto fail;
 	}
-	pw->lower = file_bdev(pw->lower_file);
+	pw->lower = u26_lower_bdev(pw->lower_file);
 	snprintf(pw->lower_name, sizeof(pw->lower_name), "%pg", pw->lower);
 	err = -ENOTTY;
 	if (MAJOR(pw->lower->bd_dev) != SCSI_CDROM_MAJOR) {
@@ -1265,13 +1273,32 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 	lim.io_opt = pw->packet * PW_BS;
 	lim.max_hw_sectors = min_t(unsigned int, queue_max_hw_sectors(bdev_get_queue(pw->lower)),
 				   PW_READ_BLOCKS * (PW_BS >> SECTOR_SHIFT));
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
 	lim.features = pw->ro ? 0 : BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0)
 	pw->disk = blk_alloc_disk(&lim, NUMA_NO_NODE);
 	if (IS_ERR(pw->disk)) {
 		err = PTR_ERR(pw->disk);
 		pw->disk = NULL;
 		goto fail;
 	}
+#else
+	pw->disk = blk_alloc_disk(NUMA_NO_NODE);
+	if (!pw->disk)
+		goto fail;
+	blk_queue_logical_block_size(pw->disk->queue, lim.logical_block_size);
+	blk_queue_physical_block_size(pw->disk->queue, lim.physical_block_size);
+	blk_queue_io_min(pw->disk->queue, lim.io_min);
+	blk_queue_io_opt(pw->disk->queue, lim.io_opt);
+	blk_queue_max_hw_sectors(pw->disk->queue, lim.max_hw_sectors);
+	if (!pw->ro)
+		blk_queue_write_cache(pw->disk->queue, true, true);
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0) && LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+	if (!pw->ro)
+		blk_queue_write_cache(pw->disk->queue, true, true);
+#endif
 	pw->disk->major = pw_major;
 	pw->disk->first_minor = idx;
 	pw->disk->minors = 1;
@@ -1332,7 +1359,7 @@ static int pw_remove(int idx)
 
 /* ---------- /sys/class/pktwrite ---------- */
 
-static ssize_t add_store(const struct class *c, const struct class_attribute *a,
+static ssize_t add_store(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct class_attribute *a,
 			 const char *buf, size_t count)
 {
 	char path[128];
@@ -1348,7 +1375,7 @@ static ssize_t add_store(const struct class *c, const struct class_attribute *a,
 	return err ? err : count;
 }
 
-static ssize_t remove_store(const struct class *c, const struct class_attribute *a,
+static ssize_t remove_store(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct class_attribute *a,
 			    const char *buf, size_t count)
 {
 	int idx, err;
@@ -1361,7 +1388,7 @@ static ssize_t remove_store(const struct class *c, const struct class_attribute 
 	return err ? err : count;
 }
 
-static ssize_t devices_show(const struct class *c, const struct class_attribute *a, char *buf)
+static ssize_t devices_show(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct class_attribute *a, char *buf)
 {
 	int i, len = 0;
 

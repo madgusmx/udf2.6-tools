@@ -219,7 +219,7 @@ static int add_new(struct inode *dir, struct dentry *de, struct inode *in, u8 ch
 	return 0;
 }
 
-static int udf26_create(struct mnt_idmap *idmap, struct inode *dir, struct dentry *de, umode_t mode, bool excl)
+static int udf26_create(u26_idmap *idmap, struct inode *dir, struct dentry *de, umode_t mode, bool excl)
 {
 	struct inode *in = udf26_new_inode(dir, S_IFREG | (mode & 07777), U26_FT_FILE);
 
@@ -228,7 +228,7 @@ static int udf26_create(struct mnt_idmap *idmap, struct inode *dir, struct dentr
 	return add_new(dir, de, in, 0);
 }
 
-static int udf26_mkdir(struct mnt_idmap *idmap, struct inode *dir, struct dentry *de, umode_t mode)
+static int udf26_mkdir(u26_idmap *idmap, struct inode *dir, struct dentry *de, umode_t mode)
 {
 	struct inode *in = udf26_new_inode(dir, S_IFDIR | (mode & 07777), U26_FT_DIR);
 	int err;
@@ -243,7 +243,7 @@ static int udf26_mkdir(struct mnt_idmap *idmap, struct inode *dir, struct dentry
 	return err;
 }
 
-static int udf26_symlink(struct mnt_idmap *idmap, struct inode *dir, struct dentry *de, const char *target)
+static int udf26_symlink(u26_idmap *idmap, struct inode *dir, struct dentry *de, const char *target)
 {
 	struct super_block *sb = dir->i_sb;
 	struct udf26_sb_info *sbi = UDF26_SB(sb);
@@ -368,7 +368,7 @@ static int udf26_rmdir(struct inode *dir, struct dentry *de)
 	return 0;
 }
 
-static int udf26_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct dentry *old_de, struct inode *new_dir,
+static int udf26_rename(u26_idmap *idmap, struct inode *old_dir, struct dentry *old_de, struct inode *new_dir,
 			struct dentry *new_de, unsigned int flags)
 {
 	struct udf26_sb_info *sbi = UDF26_SB(old_dir->i_sb);
