@@ -4,7 +4,7 @@ udf-drive \- show and prepare an optical drive and its disc for udf2.6-tools
 .SH SYNOPSIS
 .B udf-drive
 [\fB\-\-improve\fR \fIN\fR] [\fB\-\-speed\fR \fIN\fR]
-[\fB\-\-close\fR|\fB\-\-reopen\fR|\fB\-\-blank\fR|\fB\-\-format\fR|\fB\-\-format\-full\fR]
+[\fB\-\-close\fR|\fB\-\-reopen\fR|\fB\-\-blank\fR|\fB\-\-format\fR|\fB\-\-format\-full\fR|\fB\-\-reread\fR]
 \fIDEVICE\fR
 .SH DESCRIPTION
 Without an action, prints what the driver learns from the drive: the
@@ -41,6 +41,16 @@ can be stepped over. ERASES the disc.
 .BI \-\-speed " N"
 Write speed for the action, in x (default: the slowest the drive offers,
 at most 4x on DVD and BD).
+.TP
+.B \-\-reread
+Make the kernel read the disc anew (its size and its blocks): the SCSI
+device is removed and its host scanned again, without ejecting. Done by
+itself after every action above, which change what the disc holds: until
+then the kernel's udf, the udf26 module, blkid and the page cache would use
+the old size, and after a format 31h the old place of every block, and
+what they wrote would be lost once the disc is read again. Needs root;
+without it udf-drive says what to run (or take the disc out and put it
+back). Also after udf26fs reopened a closed DVD-RW by itself.
 .SH SEE ALSO
 .BR mkudf26 (8),
 .BR udf26fs (8),

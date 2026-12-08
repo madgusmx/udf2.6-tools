@@ -5,6 +5,7 @@
  *   udf-drive /dev/sr0
  *   udf-drive --close /dev/sr0
  *   udf-drive --reopen /dev/sr0
+ *   udf-drive --reread /dev/sr0      (make the kernel read the disc anew: size, blocks)
  *   udf-drive --blank /dev/sr0       (CD-RW: erase, seconds)
  *   udf-drive --format /dev/sr0      (CD-RW: format in fixed packets, ~20 min;
  *                                     BD-RE: format 31h, the whole capacity without
@@ -35,19 +36,104 @@
  * the drive verify every write itself, at half the speed, on top of the
  * driver's own verification; udf-drive says so, and --format removes them.
  *
+ * After every action that changes what the disc holds (--format,
+ * --format-full, --blank, --close, --reopen) the kernel still has the old
+ * size, and after a format 31h the blocks are no longer where they were (a
+ * BD-RE DL kept a spare area in the middle of each layer): the kernel's
+ * udf, the udf26 module, blkid and the page cache would use the old
+ * geometry, and what they write is lost once the disc is read again.
+ * udf-drive then removes the SCSI device and scans its host again (no
+ * eject: some USB drives throw the tray), which makes the kernel read the
+ * disc anew; without root it says what to do.
+ *
  * Part of the UDF FUSE driver. License: GPL-3.0.
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+#include <linux/fs.h>
 
 #include "udf_dev.h"
 #include "udf_mmc.h"
+
+/* /proc/mounts: is the device (by its real path) mounted? */
+static bool mounted(const char *path)
+{
+    char want[PATH_MAX], src[PATH_MAX], line[2 * PATH_MAX];
+    if (!realpath(path, want))
+        return false;
+    FILE *f = fopen("/proc/mounts", "r");
+    if (!f)
+        return false;
+    bool yes = false;
+    while (!yes && fgets(line, sizeof(line), f)) {
+        char *sp = strchr(line, ' ');
+        if (!sp)
+            continue;
+        *sp = 0;
+        yes = realpath(line, src) && !strcmp(src, want);
+    }
+    fclose(f);
+    return yes;
+}
+
+static bool put_sys(const char *file, const char *what)
+{
+    int fd = open(file, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    bool ok = write(fd, what, strlen(what)) == (ssize_t)strlen(what);
+    close(fd);
+    return ok;
+}
+
+/* make the kernel read the disc anew: remove the SCSI device, scan its host */
+static void kernel_reread(const char *path)
+{
+    char real[PATH_MAX], link[PATH_MAX], file[PATH_MAX + 64];
+    const char *name;
+    if (!realpath(path, real) || strncmp(real, "/dev/sr", 7)) {
+        printf("  (the kernel may still have the old size: reinsert the disc)\n");
+        return;
+    }
+    name = real + 5;
+    snprintf(file, sizeof(file), "/sys/block/%s/device", name);
+    char *h = realpath(file, link) ? strstr(link, "/host") : NULL;
+    unsigned host;
+    if (!h || sscanf(h, "/host%u", &host) != 1) {
+        printf("  (the kernel may still have the old size: reinsert the disc)\n");
+        return;
+    }
+    snprintf(file, sizeof(file), "/sys/block/%s/device/delete", name);
+    if (!put_sys(file, "1")) {
+        printf("  the kernel still has the old size and the old blocks: before anything else reads or\n"
+               "  writes the disc, as root: echo 1 > /sys/block/%s/device/delete; "
+               "echo '- - -' > /sys/class/scsi_host/host%u/scan\n"
+               "  (or take the disc out and put it back)\n", name, host);
+        return;
+    }
+    sleep(2);
+    snprintf(file, sizeof(file), "/sys/class/scsi_host/host%u/scan", host);
+    put_sys(file, "- - -");
+    for (int i = 0; i < 60 && access(path, F_OK); i++)
+        usleep(500000);
+    sleep(2);                                   /* udev names it */
+    uint64_t bytes = 0;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0 && ioctl(fd, BLKGETSIZE64, &bytes) == 0)
+        printf("  the kernel read the disc anew (%s): %llu bytes\n", path, (unsigned long long)bytes);
+    else
+        printf("  the drive was registered again; %s %s\n", path, fd < 0 ? "is not back yet" : "has no readable size yet");
+    if (fd >= 0)
+        close(fd);
+}
 
 static double mono(void)
 {
@@ -124,9 +210,6 @@ static int close_or_reopen(const char *path, bool do_close)
         return 1;
     }
     printf("%s: %s in %.0f s\n", path, do_close ? "closed" : "reopened", mono() - t0);
-    if (do_close)
-        printf("  (on Linux, the kernel sees the new size after: "
-               "echo 1 > /sys/block/srN/device/rescan, or reinserting the disc)\n");
     return 0;
 }
 
@@ -230,19 +313,34 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && (!strcmp(argv[1], "--blank") || !strcmp(argv[1], "--format") ||
                       !strcmp(argv[1], "--format-full"))) {
+        if (mounted(argv[2])) {
+            fprintf(stderr, "udf-drive: %s is mounted: unmount it first\n", argv[2]);
+            return 1;
+        }
         int r = blank_or_format(argv[2], strcmp(argv[1], "--blank") != 0, !strcmp(argv[1], "--format-full"));
         if (r)
             return r;
+        kernel_reread(argv[2]);
         argv[1] = argv[2];
         printf("\n");
     } else if (argc == 3 && (!strcmp(argv[1], "--close") || !strcmp(argv[1], "--reopen"))) {
         int r = close_or_reopen(argv[2], !strcmp(argv[1], "--close"));
         if (r)
             return r;
+        if (!mounted(argv[2]))
+            kernel_reread(argv[2]);
+        argv[1] = argv[2];
+        printf("\n");
+    } else if (argc == 3 && !strcmp(argv[1], "--reread")) {
+        if (mounted(argv[2])) {
+            fprintf(stderr, "udf-drive: %s is mounted: unmount it first\n", argv[2]);
+            return 1;
+        }
+        kernel_reread(argv[2]);
         argv[1] = argv[2];
         printf("\n");
     } else if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: udf-drive [--improve N] [--speed N] [--close|--reopen|--blank|--format|--format-full] DEVICE\n");
+        fprintf(stderr, "usage: udf-drive [--improve N] [--speed N] [--close|--reopen|--blank|--format|--format-full|--reread] DEVICE\n");
         return 2;
     }
     int fd = open(argv[1], O_RDONLY | O_NONBLOCK);
