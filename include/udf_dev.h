@@ -118,6 +118,7 @@ typedef struct udf_dev {
     unsigned        sim_gone_s;     /* ... for this long (UDF_TEST_GONE=WRITES:SECONDS) */
     uint64_t        sim_gone_until; /* monotonic ns */
     bool            sim_gone_other; /* ... and comes back as another disc (UDF_TEST_GONE=W:S:other) */
+    _Atomic uint64_t nwa_jump;      /* write-once disc back: the drive recorded up to here before it went */
 
     /* Statistics */
     atomic_uint_fast64_t reads, writes, blocks_read, blocks_written, errors, syncs;

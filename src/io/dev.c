@@ -723,7 +723,36 @@ static bool unrecorded_sense(const udf_dev_t *dev)
 
 static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
 {
-    uint64_t end = atomic_load(&dev->seq_end);
+    uint64_t end = atomic_load(&dev->seq_end), jump = atomic_load(&dev->nwa_jump);
+    if (write && dev->write_once && jump > end && lba == end) {
+        /* the disc came back having recorded part of this write: what it
+         * holds there must be exactly what is being written (then it is
+         * written already); otherwise it is damage, set aside as such */
+        uint32_t k = jump - lba < count ? (uint32_t)(jump - lba) : count;
+        uint8_t *q = malloc((size_t)k * dev->block_size);
+        if (!q)
+            return -ENOMEM;
+        int err = raw_xfer(dev, false, lba, k, q);
+        bool same = !err && !memcmp(q, p, (size_t)k * dev->block_size);
+        free(q);
+        if (!same) {
+            fprintf(stderr, "udf: blocks %llu-%llu recorded before the disc went do not hold what was being written\n",
+                    (unsigned long long)lba, (unsigned long long)(lba + k - 1));
+            set_sense(dev, 3, 0x0C, 0);     /* write error, every time: handled as damage */
+            if (tls_bad_lba == UINT64_MAX)
+                tls_bad_lba = lba;
+            return -EIO;
+        }
+        fprintf(stderr, "udf: blocks %llu-%llu were recorded before the disc went, and are right\n",
+                (unsigned long long)lba, (unsigned long long)(lba + k - 1));
+        atomic_store(&dev->seq_end, lba + k);
+        if (lba + k >= jump)
+            atomic_store(&dev->nwa_jump, 0);
+        if (k == count)
+            return 0;
+        lba += k, p += (size_t)k * dev->block_size, count -= k;
+        end = lba;
+    }
     if (write && dev->write_once && lba < end) {
         /* write-once: a block once written can never be written again */
         set_sense(dev, 5, 0x21, 2);
@@ -922,10 +951,22 @@ static int try_reopen(udf_dev_t *dev)
         }
         if (dev->kind == UDF_DEV_OPTICAL && !dev->read_only) {
             udf_dev_limit_write_speed(fd, &m, udf_dev_write_speed_x);
-            if ((dev->write_once || dev->seq_grow) && m.next_writable &&
-                m.next_writable != atomic_load(&dev->seq_end) + dev->crypt_off)
-                fprintf(stderr, "udf: the disc's next writable block is %u, %llu was expected\n",
-                        m.next_writable, (unsigned long long)(atomic_load(&dev->seq_end) + dev->crypt_off));
+            uint64_t nwa = m.nwa_valid && m.next_writable > dev->crypt_off ? m.next_writable - dev->crypt_off : 0;
+            uint64_t end = atomic_load(&dev->seq_end);
+            if ((dev->write_once || dev->seq_grow) && nwa > end) {
+                /* the drive recorded part of the interrupted write before
+                 * the disc went: a DVD-RW in order may write there again;
+                 * on a write-once disc those blocks are read back and
+                 * compared with what was being written (seq_xfer) */
+                fprintf(stderr, "udf: the disc recorded blocks %llu-%llu before it went: %s\n",
+                        (unsigned long long)end, (unsigned long long)(nwa - 1),
+                        dev->write_once ? "they are checked against what was being written"
+                                        : "they are written again");
+                if (dev->write_once)
+                    atomic_store(&dev->nwa_jump, nwa);
+                else
+                    atomic_store(&dev->seq_end, nwa);
+            }
         }
         dup2(fd, dev->fd);
         close(fd);
