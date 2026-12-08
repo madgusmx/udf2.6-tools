@@ -846,7 +846,9 @@ ssize_t udf_fs_write(udf_fs_t *fs, uint64_t ino, const void *buf, size_t size, o
 {
     if (off < 0)
         return -EINVAL;
-    udf_bc_throttle(fs->vol->bc, size);         /* may wait: never with the lock held */
+    int terr = udf_bc_throttle(fs->vol->bc, size);  /* may wait: never with the lock held */
+    if (terr)
+        return terr;
     LOCK(fs);
     udf_inode_t *in = fs_iget_ino(fs, ino);
     ssize_t n;

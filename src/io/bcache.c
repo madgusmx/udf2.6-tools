@@ -740,17 +740,41 @@ static bool staging_full(udf_bcache_t *bc, size_t bytes)
     return true;
 }
 
-void udf_bc_throttle(udf_bcache_t *bc, size_t bytes)
+/*
+ * While commits fail (a damaged area being set aside, a drive that is
+ * recovering) the staging area cannot drain: writers still wait, up to
+ * this long, then get the medium's error. Not waiting there let a writer
+ * fill RAM without bound (4 GB on a 2 GB machine, filling a damaged
+ * DVD+RW), and the system thrashed.
+ */
+int udf_bc_throttle(udf_bcache_t *bc, size_t bytes)
 {
+    int err = 0;
+    uint64_t since = 0;
     pthread_mutex_lock(&bc->mu);
-    while (!bc->stop && !bc->writer_exited && !bc->failing && staging_full(bc, bytes)) {
+    while (!bc->stop && !bc->writer_exited && staging_full(bc, bytes)) {
+        if (bc->failing) {
+            uint64_t now = now_ms();
+            if (!since)
+                since = now;
+            else if (now - since >= bc->cfg.throttle_fail_ms) {
+                err = bc->last_err ? bc->last_err : -EIO;
+                break;
+            }
+        } else {
+            since = 0;
+        }
         bc->throttled++;
         bc->throttle_waits++;
         pthread_cond_signal(&bc->writer_cv);
-        pthread_cond_wait(&bc->space_cv, &bc->mu);
+        if (bc->failing)
+            cond_wait_until(&bc->space_cv, &bc->mu, now_ms() + 1000);
+        else
+            pthread_cond_wait(&bc->space_cv, &bc->mu);
         bc->throttled--;
     }
     pthread_mutex_unlock(&bc->mu);
+    return err;
 }
 
 int udf_bc_sync(udf_bcache_t *bc)
@@ -1395,6 +1419,7 @@ void udf_bc_default_config(udf_bc_config_t *cfg)
     cfg->max_run = 4 * MiB;
     cfg->retry_min_ms = 5000;
     cfg->retry_max_ms = 60000;
+    cfg->throttle_fail_ms = 120000;
     cfg->verify = -1;
     cfg->read_turns = -1;
     cfg->read_slice_ms = 10000;
@@ -1425,6 +1450,8 @@ int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out
         bc->cfg.retry_min_ms = 1;
     if (bc->cfg.retry_max_ms < bc->cfg.retry_min_ms)
         bc->cfg.retry_max_ms = bc->cfg.retry_min_ms;
+    if (!bc->cfg.throttle_fail_ms)
+        bc->cfg.throttle_fail_ms = 120000;
     bc->backoff_ms = bc->cfg.retry_min_ms;
     bc->cur_epoch = 1;
     bc->spill_fd = -1;
