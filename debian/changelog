@@ -1,3 +1,11 @@
+udf26 (0.5.8-1) trixie; urgency=medium
+
+  * DVD-RW in sequential mode: mkudf26 and udf-drive --format quick-format
+    it to restricted overwrite (15h); udf-drive --blank takes a DVD-RW.
+  * Waiting for a drive tolerates "medium not present" while it formats.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Tue, 08 Dec 2026 17:30:00 -0600
+
 udf26 (0.5.7-1) trixie; urgency=medium
 
   * Optical drives: commands as large as the host adapter takes; the

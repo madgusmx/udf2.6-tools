@@ -9,6 +9,8 @@
 #        UDF_VM_BUILD=1: build in the VM instead (another release or
 #          architecture: Debian 12, i386): the sources are copied there and
 #          built with ./build.sh, the module from the same copy
+#        UDF_BDRE, UDF_DVDRW, UDF_DVDPRW, UDF_DVDRAM, UDF_CDRW: the drive of
+#          t04_optical.sh (passed to the VM)
 #        UDF_SPEED: optical write speed passed to the media tests (default: the driver's: the slowest offered, at most 4x)
 # Logs:  tests/results/<test>-<timestamp>.log
 
@@ -53,7 +55,8 @@ scp -q "$ROOT"/kernel/core/*.c "$ROOT"/kernel/core/*.h "$VM:/opt/udf-test/kernel
 
 echo "== $NAME on $VM ($(git -C "$ROOT" rev-parse --short HEAD)) ==" | tee "$LOG"
 set +e
-ssh "$VM" "UDF_SPEED=${UDF_SPEED:-} bash /opt/udf-test/vm/$(basename "$TEST") $*" 2>&1 | tee -a "$LOG"
+fwd=""; for v in UDF_BDRE UDF_DVDRW UDF_DVDPRW UDF_DVDRAM UDF_CDRW; do [ -n "${!v:-}" ] && fwd="$fwd $v=${!v}"; done
+ssh "$VM" "UDF_SPEED=${UDF_SPEED:-}$fwd bash /opt/udf-test/vm/$(basename "$TEST") $*" 2>&1 | tee -a "$LOG"
 rc=${PIPESTATUS[0]}
 echo "== exit $rc, log: $LOG ==" | tee -a "$LOG"
 exit "$rc"
