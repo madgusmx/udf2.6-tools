@@ -194,7 +194,7 @@ static int symlink_decode(const uint8_t *p, size_t len, char *out, size_t cap);
  * pending changes reports the size its FID stream will have, and a symbolic
  * link the length of its target (as POSIX expects), not of its components.
  */
-static void stat_of(udf_fs_t *fs, udf_inode_t *in, struct stat *st)
+static void stat_of(udf_fs_t *fs, udf_inode_t *in, udf_stat_t *st)
 {
     fs_stat(fs, in, st);
     if (in->ftype == FT_DIR && in->loaded && in->dir_dirty) {
@@ -216,7 +216,7 @@ static void stat_of(udf_fs_t *fs, udf_inode_t *in, struct stat *st)
 /* lookup / attributes                                                       */
 /* ------------------------------------------------------------------------- */
 
-int udf_fs_lookup(udf_fs_t *fs, uint64_t parent, const char *name, struct stat *st)
+int udf_fs_lookup(udf_fs_t *fs, uint64_t parent, const char *name, udf_stat_t *st)
 {
     LOCK(fs);
     udf_inode_t *d, *in;
@@ -250,7 +250,7 @@ void udf_fs_forget(udf_fs_t *fs, uint64_t ino, uint64_t n)
     UNLOCK(fs);
 }
 
-int udf_fs_getattr(udf_fs_t *fs, uint64_t ino, struct stat *st)
+int udf_fs_getattr(udf_fs_t *fs, uint64_t ino, udf_stat_t *st)
 {
     LOCK(fs);
     udf_inode_t *in = fs_iget_ino(fs, ino);
@@ -260,7 +260,7 @@ int udf_fs_getattr(udf_fs_t *fs, uint64_t ino, struct stat *st)
     return in ? 0 : -ESTALE;
 }
 
-int udf_fs_setattr(udf_fs_t *fs, uint64_t ino, const struct stat *a, int set, struct stat *out)
+int udf_fs_setattr(udf_fs_t *fs, uint64_t ino, const udf_stat_t *a, int set, udf_stat_t *out)
 {
     LOCK(fs);
     udf_inode_t *in = fs_iget_ino(fs, ino);
@@ -465,7 +465,7 @@ static int make_node(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, con
 }
 
 int udf_fs_mknod(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const char *name,
-                 mode_t mode, struct stat *st)
+                 mode_t mode, udf_stat_t *st)
 {
     uint8_t ft;
     switch (mode & S_IFMT) {
@@ -486,7 +486,7 @@ int udf_fs_mknod(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const c
 }
 
 int udf_fs_mkdir(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const char *name,
-                 mode_t mode, struct stat *st)
+                 mode_t mode, udf_stat_t *st)
 {
     LOCK(fs);
     udf_inode_t *in;
@@ -498,7 +498,7 @@ int udf_fs_mkdir(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const c
 }
 
 int udf_fs_symlink(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const char *name,
-                   const char *target, struct stat *st)
+                   const char *target, udf_stat_t *st)
 {
     size_t cap = strlen(target) * 3 + 64, len;
     uint8_t *pc = malloc(cap);
@@ -530,7 +530,7 @@ int udf_fs_symlink(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const
     return err;
 }
 
-int udf_fs_link(udf_fs_t *fs, uint64_t ino, uint64_t newparent, const char *newname, struct stat *st)
+int udf_fs_link(udf_fs_t *fs, uint64_t ino, uint64_t newparent, const char *newname, udf_stat_t *st)
 {
     LOCK(fs);
     udf_inode_t *in = fs_iget_ino(fs, ino), *d;
@@ -749,7 +749,7 @@ int udf_fs_readdir(udf_fs_t *fs, uint64_t ino, off_t off, udf_fs_filldir_t fill,
     int err = get_dir(fs, ino, &d);
     if (err)
         goto out;
-    struct stat st;
+    udf_stat_t st;
     memset(&st, 0, sizeof(st));
     if (off < 1) {
         st.st_ino = d->ino;

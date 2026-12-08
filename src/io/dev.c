@@ -26,6 +26,9 @@
 #include <unistd.h>
 
 #include "udf_dev.h"
+#ifdef _WIN32
+#include "../win/udf_win.h"
+#endif
 
 #define SCSI_MAJOR_CDROM    11      /* /dev/srN */
 #define SCSI_MAJOR_SG       21      /* /dev/sgN */
@@ -158,6 +161,7 @@ static int crypt_attach(udf_dev_t *dev, const char *path);
 
 /* the queue's max_hw_sectors_kb of a block device (0 unknown); /dev/sgN
  * of an optical drive: that of its block device */
+#ifndef _WIN32
 static unsigned read_uint(const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -170,6 +174,11 @@ static unsigned read_uint(const char *path)
     return v;
 }
 
+#endif
+#ifdef _WIN32
+static unsigned win_xfer_kb;          /* the adapter's, from udf_win_classify */
+static unsigned hw_sectors_kb(dev_t rdev) { (void)rdev; return win_xfer_kb; }
+#else
 static unsigned hw_sectors_kb(dev_t rdev)
 {
     char p[512];
@@ -192,6 +201,7 @@ static unsigned hw_sectors_kb(dev_t rdev)
     closedir(d);
     return v;
 }
+#endif
 
 int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size)
 {
@@ -223,6 +233,18 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
     }
 
     uint64_t bytes = 0;
+#ifdef _WIN32
+    int wk = 0;
+    int werr = udf_win_classify(fd, &wk, &bytes, &win_xfer_kb);
+    if (werr) {
+        close(fd);
+        return werr;
+    }
+    dev->kind = wk == UDF_WIN_OPTICAL ? UDF_DEV_OPTICAL : wk == UDF_WIN_BLOCK ? UDF_DEV_BLOCK : UDF_DEV_IMAGE;
+    /* Windows' own file system lets go of a disc or disk to be written */
+    if (!read_only && dev->kind != UDF_DEV_IMAGE)
+        udf_win_lock_volume(fd);
+#else
     if (S_ISBLK(st.st_mode)) {
         if (major(st.st_rdev) == SCSI_MAJOR_CDROM) {
             dev->kind = UDF_DEV_OPTICAL;            /* size from the drive, below */
@@ -242,6 +264,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         close(fd);
         return -ENODEV;
     }
+#endif
 
     dev->fd = fd;
     dev->read_only = read_only;
@@ -1336,24 +1359,9 @@ int udf_dev_verify(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *exp
 /* SCSI SYNCHRONIZE CACHE (10): flush the drive's internal write buffer. */
 static int scsi_sync_cache(int fd)
 {
-    unsigned char cdb[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-    unsigned char sense[32];
-    sg_io_hdr_t io;
-
-    memset(&io, 0, sizeof(io));
-    io.interface_id = 'S';
-    io.cmd_len = sizeof(cdb);
-    io.cmdp = cdb;
-    io.dxfer_direction = SG_DXFER_NONE;
-    io.sbp = sense;
-    io.mx_sb_len = sizeof(sense);
-    io.timeout = SYNC_CACHE_TIMEOUT;
-
-    if (ioctl(fd, SG_IO, &io) < 0)
-        return -errno;
-    if ((io.info & SG_INFO_OK_MASK) != SG_INFO_OK)
-        return -EIO;
-    return 0;
+    uint8_t cdb[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    uint8_t sk[3] = { 0 };
+    return udf_mmc_cmd(fd, cdb, sizeof(cdb), 0, NULL, 0, SYNC_CACHE_TIMEOUT, sk);
 }
 
 int udf_dev_sync(udf_dev_t *dev)
@@ -1738,6 +1746,7 @@ const char *udf_dev_sr_name(const char *path)
 }
 #define sr_name udf_dev_sr_name
 
+#ifndef _WIN32
 static bool put_sys(const char *file, const char *what)
 {
     int fd = open(file, O_WRONLY | O_CLOEXEC);
@@ -1746,6 +1755,54 @@ static bool put_sys(const char *file, const char *what)
     bool ok = write(fd, what, strlen(what)) == (ssize_t)strlen(what);
     close(fd);
     return ok;
+}
+#endif
+
+#ifdef _WIN32
+static bool optical_path(const char *path)
+{
+    int fd = open(path, O_RDONLY), kind = 0;
+    uint64_t b;
+    unsigned kb;
+    if (fd < 0)
+        return false;
+    bool opt = !udf_win_classify(fd, &kind, &b, &kb) && kind == UDF_WIN_OPTICAL;
+    close(fd);
+    return opt;
+}
+
+int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
+{
+    if (host)
+        *host = 0;
+    if (!optical_path(path))
+        return -ENOTSUP;
+    int fd = open(path, O_RDWR);
+    if (fd < 0)
+        return errno == EACCES ? -EACCES : -errno;
+    uint64_t b = 0;
+    udf_win_lock_volume(fd);
+    int err = udf_win_reread(fd, &b);
+    close(fd);
+    if (bytes)
+        *bytes = err ? 0 : b;
+    return err == -EACCES ? -EACCES : 0;
+}
+
+int udf_dev_eject(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -errno;
+    int err = udf_win_eject(fd);
+    close(fd);
+    return err;
+}
+#else
+static bool optical_path(const char *path)
+{
+    char real[PATH_MAX];
+    return realpath(path, real) && !strncmp(real, "/dev/sr", 7);
 }
 
 int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
@@ -1792,11 +1849,11 @@ int udf_dev_eject(const char *path)
     close(fd);
     return err;
 }
+#endif
 
 int udf_dev_remove_spare(const char *path, const char *who)
 {
-    char real[PATH_MAX];
-    if (!realpath(path, real) || strncmp(real, "/dev/sr", 7))
+    if (!optical_path(path))
         return 0;                               /* not an optical drive (the caller says what is wrong) */
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)

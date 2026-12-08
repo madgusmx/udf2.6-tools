@@ -631,7 +631,7 @@ void fs_iput_maybe(udf_fs_t *fs, udf_inode_t *in)
     }
 }
 
-void fs_stat(const udf_fs_t *fs, const udf_inode_t *in, struct stat *st)
+void fs_stat(const udf_fs_t *fs, const udf_inode_t *in, udf_stat_t *st)
 {
     memset(st, 0, sizeof(*st));
     st->st_ino = in->ino;
