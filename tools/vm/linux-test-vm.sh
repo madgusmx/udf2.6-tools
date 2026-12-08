@@ -5,7 +5,7 @@
 #   tools/vm/linux-test-vm.sh TEMPLATE VMID NAME [HOSTNAME]
 #
 #   1. a linked clone of TEMPLATE (a full clone if TEMPLATE is not marked as
-#      a template), 2 GB, in the pool Testing;
+#      a template), 2 GB, in the pool udf26 (POOL= overrides);
 #   2. started; the QEMU guest agent puts in, as root:
 #        - the public keys of ~/.ssh/authorized_keys and ~/.ssh/id_*.pub,
 #          for root and for the user running this (same name, same uid),
@@ -38,9 +38,9 @@ sys.stdout.write(r.get("out-data", "")); sys.stderr.write(r.get("err-data", ""))
 sys.exit(r.get("exitcode", 1))'; }
 
 if $QM config "$TPL" | grep -q '^template: 1'; then
-    $QM clone "$TPL" "$VMID" --name "$NAME" --pool Testing
+    $QM clone "$TPL" "$VMID" --name "$NAME" --pool "${POOL:-udf26}"
 else
-    $QM clone "$TPL" "$VMID" --name "$NAME" --pool Testing --full 1
+    $QM clone "$TPL" "$VMID" --name "$NAME" --pool "${POOL:-udf26}" --full 1
 fi
 $QM set "$VMID" --memory 2048 --description "UDF driver tests (clone of $TPL; ~/udf/udf on the host). Safe to destroy." >/dev/null
 $QM start "$VMID"
