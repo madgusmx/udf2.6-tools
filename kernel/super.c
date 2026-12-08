@@ -78,6 +78,24 @@ int udf26_map(struct super_block *sb, u16 pref, u32 lbn, sector_t *block)
 	return err;
 }
 
+/*
+ * The inode number of the entry at lbn of partition pref: both together
+ * where an unsigned long has 64 bits; with 32, the block it is in on the
+ * medium (as the in-tree udf does), which no other entry shares.
+ */
+unsigned long udf26_ino(struct super_block *sb, u16 pref, u32 lbn)
+{
+#if BITS_PER_LONG >= 64
+	return ((unsigned long)pref << 32 | lbn) + 1;   /* 0 is not a valid inode number */
+#else
+	u64 b;
+
+	if (u26_map(&UDF26_SB(sb)->vol, pref, lbn, &b) || b >= 0xFFFFFFFFull)
+		b = lbn;                                /* not on the medium: not read anyway */
+	return (unsigned long)b + 1;
+#endif
+}
+
 /* The extents of the metadata (or mirror) file whose entry is at lbn of the physical partition. */
 static int load_meta_file(struct super_block *sb, struct u26_pmap *pm, u32 lbn)
 {
@@ -936,4 +954,4 @@ module_init(udf26_init);
 module_exit(udf26_exit);
 MODULE_DESCRIPTION("UDF 2.01/2.50/2.60 file system");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.5.3");
+MODULE_VERSION("0.5.4");

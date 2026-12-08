@@ -698,7 +698,8 @@ static void civil_from_days(long z, long *y, unsigned *m, unsigned *d)
 
 void u26_put_time(u8 *t, s64 sec, long nsec)
 {
-	long days = (long)(sec / 86400), rem = (long)(sec % 86400), y, us;
+	s32 rem32;
+	long days = (long)u26_sdivmod(sec, 86400, &rem32), rem = rem32, y, us;
 	unsigned m, d;
 
 	if (rem < 0) {
@@ -1274,7 +1275,7 @@ int u26_file_alloc(struct u26_file *f, struct u26_space *sp, unsigned bs, u32 fb
 
 int u26_file_truncate(struct u26_file *f, struct u26_space *sp, unsigned bs, u64 size)
 {
-	u32 keep = (u32)((size + bs - 1) / bs), pos = 0, i, have = file_blocks(f);
+	u32 keep = (u32)u26_div(size + bs - 1, bs), pos = 0, i, have = file_blocks(f);
 	int err;
 
 	if (keep > have) {
@@ -1654,7 +1655,7 @@ int u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u2
 
 int u26_dir_load(const struct u26_vol *vol, const struct u26_io *io, const struct u26_node *dir, u8 *d, u32 cap)
 {
-	u32 fb, nb = (u32)((dir->f.size + vol->bs - 1) / vol->bs), i;
+	u32 fb, nb = (u32)u26_div(dir->f.size + vol->bs - 1, vol->bs), i;
 	int err;
 
 	if (dir->f.size > cap)
@@ -1731,7 +1732,7 @@ int u26_dir_insert(const struct u26_vol *vol, const struct u26_io *io, struct u2
 
 	reuse = u26_dir_slot(d, (u32)dir->f.size, need, &off);
 	end = reuse ? (u32)dir->f.size : off + need;
-	if (end > cap || ((u64)end + bs - 1) / bs * bs > cap)
+	if (end > cap || u26_div((u64)end + bs - 1, bs) * bs > cap)
 		return -U26_ENOSPC;
 	u26_put_fid(d + off, dir->tagver, 0, chars, name, name_len, lbn, pref, unique, bs);
 	if (dir->inicb) {
@@ -1844,13 +1845,13 @@ static int load_bitmap_file(struct u26_rw *rw, const struct u26_vol *vol, const 
 			return err < 0 ? err : -U26_EOPNOTSUPP;
 		x->next = l.n;
 	}
-	x->buf = io->alloc(io->ctx, (u32)((fe.size + bs - 1) / bs * bs));
+	x->buf = io->alloc(io->ctx, (u32)(u26_div(fe.size + bs - 1, bs) * bs));
 	if (!x->buf)
 		return -U26_ENOMEM;
-	x->bufcap = (u32)((fe.size + bs - 1) / bs * bs);
+	x->bufcap = (u32)(u26_div(fe.size + bs - 1, bs) * bs);
 	for (i = 0, pos = 0; i < x->next; i++) {
 		blk = vol->pmaps[pm->phys].start + (u64)x->ext[i].lbn;
-		if ((u64)(pos + x->ext[i].len) * bs > (fe.size + bs - 1) / bs * bs)
+		if ((u64)(pos + x->ext[i].len) * bs > u26_div(fe.size + bs - 1, bs) * bs)
 			return -U26_EIO;
 		if ((err = read_run(io, blk, x->ext[i].len, bs, x->buf + (u64)pos * bs)) < 0)
 			return err;
@@ -2072,7 +2073,7 @@ int u26_rw_setup(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io
 				return -U26_EROFS;
 			if (!pm->bm_bytes)
 				continue;           /* no bitmap (partition of another map) */
-			nb = (pm->bm_bytes + bs - 1) / bs;
+			nb = (u32)u26_div(pm->bm_bytes + bs - 1, bs);
 			if (!(x->buf = io->alloc(io->ctx, nb * bs)))
 				return -U26_ENOMEM;
 			x->bufcap = nb * bs;

@@ -67,6 +67,7 @@
 #include <asm/unaligned.h>
 #endif
 #include "udf26_compat.h"
+#include "udf26_port.h"
 #include "pktwrite.h"
 
 #define PW_MAX_DEVS     8
@@ -394,7 +395,7 @@ static void *pw_block_addr(struct page **pages, unsigned int b)
 
 static u64 pw_packet_of(struct pw_dev *pw, u64 blk)
 {
-	return blk < pw->offset ? blk : (blk - pw->offset) / pw->packet * pw->packet + pw->offset;
+	return blk < pw->offset ? blk : blk - u26_mod(blk - pw->offset, pw->packet);
 }
 
 static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **pages,

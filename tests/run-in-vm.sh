@@ -6,6 +6,9 @@
 #
 # Usage: tests/run-in-vm.sh tests/vm/<test>.sh [args...]
 # Env:   UDF_VM (required): user@host of the disposable test VM
+#        UDF_VM_BUILD=1: build in the VM instead (another release or
+#          architecture: Debian 12, i386): the sources are copied there and
+#          built with ./build.sh, the module from the same copy
 #        UDF_SPEED: optical write speed passed to the media tests (default: the driver's: the slowest offered, at most 4x)
 # Logs:  tests/results/<test>-<timestamp>.log
 
@@ -17,6 +20,14 @@ TEST="$1"; shift || true
 NAME="$(basename "$TEST" .sh)"
 LOG="$ROOT/tests/results/${NAME}-$(date +%Y%m%d-%H%M%S).log"
 
+if [ "${UDF_VM_BUILD:-}" = 1 ]; then
+    ssh "$VM" 'rm -rf /opt/udf-test/src && mkdir -p /opt/udf-test/src /opt/udf-test/bin /opt/udf-test/vm'
+    git -C "$ROOT" ls-files -co --exclude-standard -- build.sh Makefile include src tools kernel man |
+        tar -C "$ROOT" -cf - -T - | ssh "$VM" 'tar -C /opt/udf-test/src -xf -'
+    ssh "$VM" 'cd /opt/udf-test/src && ./build.sh --clean >build.log 2>&1; rc=$?; tail -2 build.log; [ $rc -eq 0 ] &&
+        cp -f build/bin/udf26fs build/bin/tools/* /opt/udf-test/bin/' ||
+        { echo "the build in the VM failed" >&2; exit 2; }
+else
 [ -x "$ROOT/build/bin/udf26fs" ] && [ -x "$ROOT/build/bin/tools/mkudf26" ] ||
     { echo "build first: make all" >&2; exit 2; }
 
@@ -33,6 +44,7 @@ want=$(cd "$ROOT/build/bin" && md5sum udf26fs tools/* | sed 's|tools/||' | sort)
 names="udf26fs $(cd "$ROOT/build/bin/tools" && ls | tr '\n' ' ')"
 have=$(ssh "$VM" "cd /opt/udf-test/bin && md5sum $names" | sort)
 [ "$want" = "$have" ] || { echo "binaries in the VM differ from build/bin after copying" >&2; exit 2; }
+fi
 scp -q "$ROOT"/tests/vm/*.sh "$ROOT"/tests/vm/*.py "$VM:/opt/udf-test/vm/"
 # kernel module sources (built in the VM against its own kernel)
 ssh "$VM" 'rm -rf /opt/udf-test/kernel && mkdir -p /opt/udf-test/kernel/core'

@@ -40,7 +40,7 @@ static int udf26_iterate(struct file *file, struct dir_context *ctx)
 		n = u26_cs0_to_utf8(f.name, f.name_len, name, NAME_MAX_UTF8);
 		if (n <= 0)
 			continue;
-		if (!dir_emit(ctx, name, n, udf26_ino(f.pref, f.lbn),
+		if (!dir_emit(ctx, name, n, udf26_ino(dir->i_sb, f.pref, f.lbn),
 			      (f.chars & U26_FIDC_DIRECTORY) ? DT_DIR : DT_UNKNOWN))
 			break;
 	}

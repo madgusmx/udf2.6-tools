@@ -611,7 +611,7 @@ static void fragment_case(const fmt_t *f)
         goto out;
     uint8_t *all = malloc((size_t)NB * bs), *want = malloc(bs);
     ssize_t n = read_file(fs, "a", all, (size_t)NB * bs);
-    CHECK(n == (ssize_t)NB * bs, "a: %zd", n);
+    CHECK(n == (ssize_t)((size_t)NB * bs), "a: %zd", n);
     for (uint32_t i = 0; n > 0 && i < NB; i++) {
         pattern(want, bs, i);
         if (memcmp(all + (size_t)i * bs, want, bs)) {
@@ -631,7 +631,7 @@ static void fragment_case(const fmt_t *f)
     fs = mount_fs(img);
     if (fs) {
         n = read_file(fs, "b", all, (size_t)NB * bs);
-        CHECK(n == 3 * bs + 5, "b after truncate: %zd", n);
+        CHECK(n == (ssize_t)(3 * bs + 5), "b after truncate: %zd", n);
         pattern(want, bs, 100003);
         CHECK(n > 0 && !memcmp(all + 3 * bs, want, 5), "b tail differs");
         CHECK_OK(udf_fs_unmount(fs));

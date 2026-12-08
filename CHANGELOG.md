@@ -1,5 +1,18 @@
 # Changes
 
+## 0.5.4 (December 2026)
+
+- Debian 12 (Linux 6.1) as well as Debian 13 (6.12), 32-bit (i386) as well
+  as 64-bit: the `udf26` module builds on 6.1 to 6.4 and on 6.9 or later
+  (`kernel/udf26_compat.h` names once what moved in the VFS and the block
+  layer; 6.5 to 6.8 are refused at build time). On 32-bit kernels its
+  64-bit divisions go through `div_u64` and an inode number is the block
+  the entry is in, as for the in-tree `udf`.
+- Tested in Debian 12 i386 and amd64 virtual machines (module, udf26fs,
+  mkudf26, the mount helper, resilience on images, unit tests); the
+  package recommends the i386 kernel headers too.
+- Unit tests build on 32-bit systems.
+
 ## 0.5.3 (December 2026)
 
 - The `udf26` module survives a disc taken out or a drive unplugged while
