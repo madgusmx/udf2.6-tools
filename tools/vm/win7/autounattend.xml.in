@@ -39,7 +39,7 @@
         <OSImage>
           <InstallFrom>
             <MetaData wcm:action="add">
-              <Key>/IMAGE/NAME</Key>
+              <Key>@IMAGEKEY@</Key>
               <Value>@IMAGE@</Value>
             </MetaData>
           </InstallFrom>

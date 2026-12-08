@@ -30,7 +30,11 @@ ISO_DIR=/var/lib/vz/template/iso
 VIRTIO=virtio-win-0.1.173.iso
 SHOTS=$ROOT/investigacion/vm-setup/$VMID
 KEYS=$ROOT/tools/vm/qm-keys.sh
+# the edition: IMAGE_INDEX (the 64-bit DVD with four editions: 1 Home Basic,
+# 2 Home Premium, 3 Professional, 4 Ultimate) or IMAGE (its name, compared
+# exactly: "Windows 7 PROFESSIONAL" on the 32-bit DVD)
 IMAGE=${IMAGE:-Windows 7 PROFESSIONAL}
+IMAGE_INDEX=${IMAGE_INDEX:-}
 log() { echo "[$(date +%T)] $*"; }
 shot() { "$KEYS" shot "$VMID" "$SHOTS/$1.png" >/dev/null 2>&1 || true; }
 [ -f "$ISO" ] || { echo "no ISO $ISO"; exit 1; }
@@ -54,7 +58,8 @@ pw=$ROOT/investigacion/vm/w7-$VMID-password.txt
 [ -s "$pw" ] || (umask 077; echo "Udf26-$(openssl rand -hex 4)" > "$pw")
 PASS=$(cat "$pw")
 cname=UDF-W7-$VMID                      # at most 15 characters, one per VM
-sed -e "s/@ARCH@/$ARCH/g" -e "s/@PASSWORD@/$PASS/g" -e "s/@NAME@/$cname/g" -e "s/@IMAGE@/$IMAGE/g" \
+if [ -n "$IMAGE_INDEX" ]; then ikey=/IMAGE/INDEX ival=$IMAGE_INDEX; else ikey=/IMAGE/NAME ival=$IMAGE; fi
+sed -e "s/@ARCH@/$ARCH/g" -e "s/@PASSWORD@/$PASS/g" -e "s/@NAME@/$cname/g" -e "s|@IMAGEKEY@|$ikey|g" -e "s/@IMAGE@/$ival/g" \
     "$ROOT/tools/vm/win7/autounattend.xml.in" > "$work/autounattend.xml"
 sed 's/$/\r/' "$ROOT/tools/vm/win7/setup7.cmd" > "$work/setup7.cmd"
 # Red Hat's driver signing certificate, from the catalog (Windows 7's
