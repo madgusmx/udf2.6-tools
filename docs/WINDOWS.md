@@ -39,6 +39,10 @@ and released apart.
      signature enforcement disabled at boot (F7, until the next restart).
      The installer explains it and the user decides.
 
+3. **Windows XP, ME, 98, 95** (the Windows "backports"): WinFsp does not
+   run on XP, so a native driver (WDK 7.1); 95/98/ME: a VxD on IFSMgr,
+   with the Windows 98 DDK. VM templates exist for each.
+
 ## WinFsp is bundled
 
 WinFsp is GPLv3 with an exception for free software that allows linking
@@ -51,9 +55,6 @@ installer carries the official WinFsp MSI and installs it silently (left
 alone when the same or a newer version is there); its driver is signed by
 its author, so Windows 10/11 install it without warnings (Windows 7 needs
 the SHA-2 updates KB4474419 and KB4490628).
-3. **Windows XP, ME, 98, 95** (the Windows "backports"): WinFsp does not
-   run on XP, so a native driver (WDK 7.1); 95/98/ME: a VxD on IFSMgr,
-   with the Windows 98 DDK. VM templates exist for each.
 
 ## Test machines
 
