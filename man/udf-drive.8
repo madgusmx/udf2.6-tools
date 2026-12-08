@@ -22,7 +22,8 @@ Make a closed DVD-RW writable again (quick grow, seconds); udf26fs does it
 by itself when it mounts a closed disc read-write. Nothing is lost.
 .TP
 .B \-\-blank
-CD-RW: erase the disc (seconds). ERASES the disc.
+CD-RW: erase the disc (seconds). DVD-RW: a minimal blank (a minute),
+which leaves it in sequential mode. ERASES the disc.
 .TP
 .B \-\-format
 CD-RW: format in fixed packets (about 20 minutes), to be written in place
@@ -34,6 +35,9 @@ the driver's own verification; without them the driver's verification and
 its damaged zones do that work. ERASES the disc. Afterwards the kernel is
 made to read the disc anew (see \-\-reread); when it cannot be (not root),
 the disc is ejected and you are asked to put it back.
+DVD-RW in sequential mode: quick format 15h to restricted overwrite (a
+minute): written in order from then on, extended as it fills (mkudf26 does
+it by itself). ERASES the disc.
 .TP
 .B \-\-noeject
 Never eject the disc after removing the spare areas of a BD-RE, when the

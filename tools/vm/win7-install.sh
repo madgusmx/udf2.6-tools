@@ -53,10 +53,19 @@ rm -rf "$work"; mkdir -p "$work"
 pw=$ROOT/investigacion/vm/w7-$VMID-password.txt
 [ -s "$pw" ] || (umask 077; echo "Udf26-$(openssl rand -hex 4)" > "$pw")
 PASS=$(cat "$pw")
-cname=$(echo "$NAME" | tr -cd 'A-Za-z0-9-' | cut -c1-15)
+cname=UDF-W7-$VMID                      # at most 15 characters, one per VM
 sed -e "s/@ARCH@/$ARCH/g" -e "s/@PASSWORD@/$PASS/g" -e "s/@NAME@/$cname/g" -e "s/@IMAGE@/$IMAGE/g" \
     "$ROOT/tools/vm/win7/autounattend.xml.in" > "$work/autounattend.xml"
 sed 's/$/\r/' "$ROOT/tools/vm/win7/setup7.cmd" > "$work/setup7.cmd"
+# Red Hat's driver signing certificate, from the catalog (Windows 7's
+# PowerShell cannot take it out): trusted, no "install this device?" prompt
+cat=$work/vioser.cat
+7z e -so "$ISO_DIR/$VIRTIO" vioserial/w7/x86/vioser.cat > "$cat" 2>/dev/null
+openssl pkcs7 -inform DER -in "$cat" -print_certs 2>/dev/null |
+    awk '/^subject=.*CN *= *Red Hat/{p=1} p{print} /END CERTIFICATE/{if(p)exit}' |
+    openssl x509 -outform DER -out "$work/redhat.cer"
+rm -f "$cat"
+[ -s "$work/redhat.cer" ] || { echo "no Red Hat certificate in $VIRTIO"; exit 1; }
 sudo genisoimage -quiet -J -r -V W7SETUP -o "$ISO_DIR/w7setup-$VMID.iso" "$work"
 
 log "creating VM $VMID ($NAME)"

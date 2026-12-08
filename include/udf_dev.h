@@ -262,9 +262,11 @@ const char *udf_dev_sr_name(const char *path);
 int udf_dev_eject(const char *path);
 
 /*
- * BD-RE with spare areas (the drive's defect table): say so and format it
- * without them (31h: the driver verifies every write and sets damaged
- * zones aside itself, at twice the speed). ERASES the disc. Returns 1 when
+ * Prepare an optical disc for being written in place, saying so: a BD-RE
+ * with spare areas (the drive's defect table) is formatted without them
+ * (31h: the driver verifies every write and sets damaged zones aside
+ * itself, at twice the speed); a DVD-RW in sequential mode is
+ * quick-formatted to restricted overwrite (15h). ERASES the disc. Returns 1 when
  * it formatted, 0 when there was nothing to do, a negative errno on
  * failure. Afterwards udf_dev_spare_done() must run once the disc is no
  * longer used.

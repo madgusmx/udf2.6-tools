@@ -278,11 +278,23 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
 int udf_mmc_wait_ready(int fd, unsigned max_s, uint8_t sense[3])
 {
     uint8_t sk[3] = { 0 };
+    unsigned nomedium = 0;
     for (unsigned i = 0; i <= max_s * 2; i++) {
         uint8_t cdb[6] = { 0x00, 0, 0, 0, 0, 0 };     /* TEST UNIT READY */
         int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 0, NULL, 0, MMC_TIMEOUT, sk);
         if (!err)
             return 0;
+        /* Some drives (a USB Slimtype ES1 formatting a DVD-RW) say "medium not
+         * present" while they work, and the disc comes back when done; others
+         * report a unit attention (medium changed, reset) as it reloads.
+         * Tolerated, "no medium" for up to 3 minutes in a row. */
+        if (err == -EIO && ((sk[0] == 2 && sk[1] == 0x3A && ++nomedium <= 360) ||
+                            (sk[0] == 6 && (sk[1] == 0x28 || sk[1] == 0x29)))) {
+            usleep(500000);
+            continue;
+        }
+        if (!(err == -EIO && sk[0] == 2 && sk[1] == 0x3A))
+            nomedium = 0;
         if (err != -EIO || sk[0] != 2 || sk[1] != 0x04) {
             if (sense)
                 memcpy(sense, sk, 3);
@@ -377,6 +389,16 @@ int udf_mmc_format_packets(int fd, uint32_t packet, uint8_t sense[3])
     uint8_t cdb[6] = { 0x04, 0x11, 0, 0, 0, 0 };
     err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 2, par, sizeof(par), MMC_TIMEOUT, sense);
     return err ? err : udf_mmc_wait_ready(fd, 7200, sense);
+}
+
+int udf_mmc_format_dvdrw_quick(int fd, uint8_t sense[3])
+{
+    /* MMC-5 6.5.4.2.10: Immed, number of blocks 0 (the drive chooses), type
+     * 15h, type dependent parameter: the ECC block, 16 blocks */
+    uint8_t par[12] = { 0, 0x02, 0, 8, 0, 0, 0, 0, 0x15 << 2, 0, 0, 16 };
+    uint8_t cdb[6] = { 0x04, 0x11, 0, 0, 0, 0 };
+    int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 2, par, sizeof(par), MMC_TIMEOUT, sense);
+    return err ? err : udf_mmc_wait_ready(fd, 3600, sense);
 }
 
 int udf_mmc_format_bd_nospare(int fd, uint32_t *blocks, uint8_t sense[3])

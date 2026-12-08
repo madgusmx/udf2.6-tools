@@ -1802,7 +1802,22 @@ int udf_dev_remove_spare(const char *path, const char *who)
     if (fd < 0)
         return 0;
     udf_mmc_info_t m;
-    if (udf_mmc_probe(fd, &m) || !m.spare_areas) {
+    if (!udf_mmc_probe(fd, &m) && m.profile == MMC_PROF_DVD_RW_SEQ) {
+        fprintf(stderr, "%s: %s: this DVD-RW is in sequential mode (written once, like a DVD-R): it is\n"
+                        "  quick-formatted to restricted overwrite (seconds), to be rewritten in place.\n",
+                who, path);
+        uint8_t sk[3] = { 0 };
+        int err = udf_mmc_format_dvdrw_quick(fd, sk);
+        close(fd);
+        if (err) {
+            fprintf(stderr, "%s: %s: quick format failed: %s (drive sense %02X/%02X/%02X)\n", who, path,
+                    strerror(-err), sk[0], sk[1], sk[2]);
+            return err;
+        }
+        fprintf(stderr, "%s: %s: quick-formatted to restricted overwrite\n", who, path);
+        return 1;
+    }
+    if (!m.spare_areas) {
         close(fd);
         return 0;
     }
