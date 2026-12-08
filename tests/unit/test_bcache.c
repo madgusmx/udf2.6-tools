@@ -801,8 +801,9 @@ static void *throttled_writer(void *p)
 {
     writer_arg_t *a = p;
     for (uint64_t l = a->from; l < a->to && !a->err; l++) {
-        udf_bc_throttle(a->f->bc, BS);
-        a->err = write_version(a->f->bc, l, a->version, UDF_BC_DATA);
+        a->err = udf_bc_throttle(a->f->bc, BS);
+        if (!a->err)
+            a->err = write_version(a->f->bc, l, a->version, UDF_BC_DATA);
     }
     return NULL;
 }
@@ -832,6 +833,44 @@ static void test_throttle(void)
         raw_read(f.path, l, b);
         CHECK(block_is(b, l, 1), "lba %lu has version %u", l, block_version(b));
     }
+    CHECK_OK(fx_close(&f));
+}
+
+/* Commits failing (a damaged area): writers are still throttled, RAM stays
+ * bounded, and a medium that keeps failing gives the writer its error
+ * instead of RAM without end (a damaged DVD+RW filled 4 GB of RAM). */
+static void test_throttle_failing(void)
+{
+    fixture_t f; fx_config(&f); f.cfg.ram_limit = 1 * MiB; f.cfg.throttle_fail_ms = 400;
+    f.cfg.retry_min_ms = 50; f.cfg.retry_max_ms = 100;
+    fx_open(&f, "throttle-failing", 8192, 1);
+    f.dev.max_retries = 1;
+    f.dev.fault_start = 0;
+    f.dev.fault_end = 8192;                     /* every write fails */
+    fx_start(&f);
+
+    writer_arg_t a = { &f, 0, 4096, 1, 0 };     /* 8 MiB through 1 MiB of staging */
+    uint64_t t0 = now_ns();
+    pthread_t th;
+    pthread_create(&th, NULL, throttled_writer, &a);
+    pthread_join(th, NULL);
+    double s = (now_ns() - t0) / 1e9;
+    udf_bc_stats_t st;
+    udf_bc_get_stats(f.bc, &st);
+    note("writer stopped after %.2f s with %d, RAM %lu KiB", s, a.err, st.ram_dirty_bytes / 1024);
+    CHECK(a.err == -EIO, "the writer got %d, not the medium's error", a.err);
+    CHECK(st.ram_dirty_bytes <= 1 * MiB + BS, "RAM limit exceeded while failing: %lu", st.ram_dirty_bytes);
+    CHECK(s >= 0.3, "the writer did not wait for the medium (%.2f s)", s);
+    f.dev.fault_start = f.dev.fault_end = 0;    /* recovers: what was accepted lands */
+    for (int i = 0; i < 300; i++) {             /* the background retry, after its back-off */
+        udf_bc_get_stats(f.bc, &st);
+        if (st.dirty_blocks == 0 && st.frozen_blocks == 0) break;
+        sleep_ms(10);
+    }
+    CHECK_OK(udf_bc_sync(f.bc));
+    uint8_t b[BS];
+    raw_read(f.path, 0, b);
+    CHECK(block_is(b, 0, 1), "accepted data not written after recovery");
     CHECK_OK(fx_close(&f));
 }
 
@@ -1232,6 +1271,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "triggers",          test_triggers },
     { "spill",             test_spill },
     { "throttle",          test_throttle },
+    { "throttle-failing",  test_throttle_failing },
     { "write_errors",      test_write_errors },
     { "snapshot_callback", test_snapshot_callback },
     { "destroy_commits",   test_destroy_commits },

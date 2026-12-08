@@ -40,7 +40,8 @@
  *  - udf_bc_throttle(), which callers invoke *before* taking their own
  *    locks, and which only waits when RAM and the spill file are both full
  *    (applications writing faster than the medium for longer than the
- *    staging area can absorb).
+ *    staging area can absorb); also while commits fail, up to two
+ *    minutes, then it returns the medium's error.
  *
  * Part of the UDF FUSE driver. License: GPL-3.0.
  */
@@ -83,6 +84,8 @@ typedef struct udf_bc_config {
     size_t      max_run;        /* max bytes per device write (default 4 MiB) */
     unsigned    retry_min_ms;   /* first back-off after a failed commit (default 5000) */
     unsigned    retry_max_ms;   /* back-off ceiling (default 60000) */
+    unsigned    throttle_fail_ms; /* a writer waits this long for a failing medium with the
+                                     staging area full, then gets its error (default 120000) */
 
     /*
      * Called by the writer thread to start a commit. It must call
@@ -178,7 +181,9 @@ int  udf_bc_write_partial(udf_bcache_t *bc, uint64_t lba, uint32_t off, uint32_t
  * Wait, if needed, until the staging area can take about `bytes` more data.
  * Call it before taking filesystem locks, never while holding one.
  */
-void udf_bc_throttle(udf_bcache_t *bc, size_t bytes);
+/* 0, or the medium's error when commits have failed for two minutes with
+ * the staging area full (the write must not be accepted into RAM) */
+int udf_bc_throttle(udf_bcache_t *bc, size_t bytes);
 
 /* Commit everything written so far and wait for it. Returns 0 or -errno. */
 int  udf_bc_sync(udf_bcache_t *bc);
