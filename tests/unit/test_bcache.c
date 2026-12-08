@@ -874,6 +874,40 @@ static void test_throttle_failing(void)
     CHECK_OK(fx_close(&f));
 }
 
+/* The time alone does not give up: a writer gets the error only after a few
+ * real attempts too (after a suspend the time may pass with none made). */
+static void test_throttle_min_tries(void)
+{
+    fixture_t f; fx_config(&f); f.cfg.ram_limit = 1 * MiB; f.cfg.throttle_fail_ms = 1;
+    f.cfg.retry_min_ms = 150; f.cfg.retry_max_ms = 150;
+    fx_open(&f, "throttle-min-tries", 8192, 1);
+    f.dev.max_retries = 0;
+    f.dev.fault_start = 0;
+    f.dev.fault_end = 8192;
+    fx_start(&f);
+
+    writer_arg_t a = { &f, 0, 4096, 1, 0 };
+    uint64_t t0 = now_ns();
+    pthread_t th;
+    pthread_create(&th, NULL, throttled_writer, &a);
+    pthread_join(th, NULL);
+    double s = (now_ns() - t0) / 1e9;
+    udf_bc_stats_t st;
+    udf_bc_get_stats(f.bc, &st);
+    note("writer stopped after %.2f s with %d, %lu commit errors", s, a.err, (unsigned long)st.commit_errors);
+    CHECK(a.err == -EIO, "the writer got %d, not the medium's error", a.err);
+    CHECK(st.commit_errors >= 6, "gave up after %lu attempts, not 6", (unsigned long)st.commit_errors);
+    CHECK(s >= 0.7, "gave up after %.2f s: the attempts were not spaced", s);
+    f.dev.fault_start = f.dev.fault_end = 0;
+    for (int i = 0; i < 300; i++) {
+        udf_bc_get_stats(f.bc, &st);
+        if (st.dirty_blocks == 0 && st.frozen_blocks == 0) break;
+        sleep_ms(10);
+    }
+    CHECK_OK(udf_bc_sync(f.bc));
+    CHECK_OK(fx_close(&f));
+}
+
 /* A failing medium: data stays safe in RAM, metadata is held back, retries back off,
  * and everything lands once the medium recovers. */
 static int g_error_calls;
@@ -1272,6 +1306,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "spill",             test_spill },
     { "throttle",          test_throttle },
     { "throttle-failing",  test_throttle_failing },
+    { "throttle-min-tries", test_throttle_min_tries },
     { "write_errors",      test_write_errors },
     { "snapshot_callback", test_snapshot_callback },
     { "destroy_commits",   test_destroy_commits },

@@ -28,6 +28,7 @@
 #define SCSI_MAJOR_SG       21      /* /dev/sgN */
 #define MMC_RW_TIMEOUT      (120 * 1000)  /* ms per READ/WRITE (10) */
 #define SYNC_CACHE_TIMEOUT  (180 * 1000)  /* ms; a drive may take long to flush */
+#define MEDIUM_MIN_TRIES    6     /* looks for a medium that went away, however long it took */
 #define RETRY_PAUSE_MS      200
 
 static uint64_t mono_ns(void)
@@ -132,6 +133,24 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
 }
 
 static void faults_from_env(udf_dev_t *dev);
+
+/* A drive that just took a disc in (tray closed, USB plugged) answers its
+ * questions with zeros until it is ready: wait while it says it is becoming
+ * ready, or reports the change, at most `seconds`. */
+static void wait_ready(int fd, unsigned seconds)
+{
+    uint64_t end = mono_ns() + (uint64_t)seconds * 1000000000ull;
+    for (;;) {
+        uint8_t cdb[6] = { 0, 0, 0, 0, 0, 0 }, sense[3] = { 0 };     /* TEST UNIT READY */
+        int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 0, NULL, 0, 10000, sense);
+        if (!err)
+            return;
+        bool coming = err == -EIO && ((sense[0] == 2 && sense[1] == 0x04) || sense[0] == 6);
+        if (!coming || mono_ns() >= end)
+            return;
+        sleep_ns(500 * 1000000ull);
+    }
+}
 static int crypt_attach(udf_dev_t *dev, const char *path);
 
 int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size)
@@ -192,6 +211,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
     dev->max_retries = 2;
 
     if (dev->kind == UDF_DEV_OPTICAL) {
+        wait_ready(fd, 60);
         int err = udf_mmc_probe(fd, &dev->mmc);
         if (err || block_size != 2048) {
             close(fd);
@@ -326,6 +346,10 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
             return -EROFS;      /* caller reports dev->mmc.why_not */
         }
     }
+    dev->path = strdup(path);
+    dev->absent_mu_ok = pthread_mutex_init(&dev->absent_mu, NULL) == 0;
+    dev->wait_medium_s = 3600;
+    dev->wait_read_s = 120;
     faults_from_env(dev);
     return crypt_attach(dev, path);
 }
@@ -355,6 +379,11 @@ void udf_dev_close(udf_dev_t *dev)
         dev->fd = -1;
     }
     if (dev) {
+        free(dev->path);
+        dev->path = NULL;
+        if (dev->absent_mu_ok)
+            pthread_mutex_destroy(&dev->absent_mu);
+        dev->absent_mu_ok = false;
         udf_xts_free(dev->xts);
         dev->xts = NULL;
         free(dev->zones);
@@ -411,8 +440,11 @@ static int mmc_xfer_raw(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count
             memset(sense, 0, sizeof(sense));
             err = udf_mmc_cmd(dev->fd, cdb, sizeof(cdb), write ? 2 : 1, p,
                               (size_t)n * dev->block_size, MMC_RW_TIMEOUT, sense);
-            /* 02/04/07 operation in progress, 02/04/08 long write in progress */
-            if (err == -EIO && sense[0] == 2 && sense[1] == 4 && (sense[2] == 7 || sense[2] == 8) && busy < 600) {
+            /* 02/04/07 operation in progress, 02/04/08 long write in progress,
+             * 02/04/01 becoming ready (a disc just put in), 02/04/04 format in
+             * progress (a DVD+RW's background format): wait, up to a minute */
+            if (err == -EIO && sense[0] == 2 && sense[1] == 4 &&
+                (sense[2] == 7 || sense[2] == 8 || sense[2] == 1 || sense[2] == 4) && busy < 600) {
                 sleep_ns(100 * 1000000ull);
                 continue;
             }
@@ -550,6 +582,17 @@ int udf_dev_add_fault(udf_dev_t *dev, uint64_t start, uint32_t len, uint32_t per
 /* UDF_FAULTS="r:100+8,w:5000+4/40x50,c:9000+16" */
 static void faults_from_env(udf_dev_t *dev)
 {
+    const char *g = getenv("UDF_TEST_GONE");    /* WRITES:SECONDS[:other] */
+    if (g && *g) {
+        unsigned long long w = 0;
+        unsigned s = 0;
+        char other[8] = "";
+        if (sscanf(g, "%llu:%u:%7s", &w, &s, other) >= 2) {
+            dev->sim_gone_after = w;
+            dev->sim_gone_s = s;
+            dev->sim_gone_other = !strcmp(other, "other");
+        }
+    }
     const char *e = getenv("UDF_FAULTS");
     if (!e || !*e)
         return;
@@ -631,6 +674,13 @@ static int medium_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count,
 
 static int raw_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
 {
+    if (dev->sim_gone_s) {
+        uint64_t now = mono_ns();
+        if (!dev->sim_gone_until && atomic_load(&dev->writes) >= dev->sim_gone_after)
+            dev->sim_gone_until = now + (uint64_t)dev->sim_gone_s * 1000000000ull;
+        if (dev->sim_gone_until && now < dev->sim_gone_until)
+            return -ENODEV;
+    }
     if (dev->nfaults) {
         uint64_t hit = fault_hit(dev, lba, count, write ? UDF_FAULT_WRITE : UDF_FAULT_READ);
         if (hit != UINT64_MAX) {
@@ -739,6 +789,207 @@ static int xfer_once(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, v
     return raw_xfer(dev, write, lba, count, buf);
 }
 
+/* ------------------------------------------------------------------------- */
+/* The medium gone, and back                                                 */
+/* ------------------------------------------------------------------------- */
+
+/* Writes, and reads made for them (verification, gap filling) wait the
+ * long time; an application's read the short one. */
+static __thread bool tls_patient;
+
+void udf_dev_set_identity(udf_dev_t *dev, uint64_t lba, const void *block)
+{
+    udf_sha256(block, dev->block_size, dev->ident);
+    dev->ident_lba = lba;
+    dev->have_ident = true;
+}
+
+void udf_dev_stop_waiting(udf_dev_t *dev)
+{
+    atomic_store(&dev->stop_waiting, true);
+}
+
+void udf_dev_thread_patient(bool on)
+{
+    tls_patient = on;
+}
+
+/* The error says the medium or the drive went away, not that the disc is bad. */
+static bool gone_error(udf_dev_t *dev, int err)
+{
+    if (err == -ENODEV || err == -ENXIO || err == -ESHUTDOWN || err == -ENOMEDIUM ||
+        err == -ENOTTY || err == -EBADF)
+        return true;
+    if (dev->have_mmc && (err == -EAGAIN || err == -EIO)) {
+        const uint8_t *s = dev->last_sense;
+        if (s[0] == 2 && s[1] == 0x3A)                  /* medium not present */
+            return true;
+        if (s[0] == 6 && (s[1] == 0x28 || s[1] == 0x29)) /* medium may have changed, reset */
+            return true;
+    }
+    if (dev->kind == UDF_DEV_BLOCK && err == -EIO && dev->path) {
+        /* a disk unplugged: its node is gone or is another device now */
+        struct stat a, b;
+        if (stat(dev->path, &a) < 0 || fstat(dev->fd, &b) < 0 || a.st_rdev != b.st_rdev)
+            return true;
+    }
+    return false;
+}
+
+/* Let the drive go: its tray opens again (the kernel locks it while the
+ * drive is open), a USB drive can be unplugged and plugged back. Other
+ * threads' commands meanwhile fail at once and wait here too. */
+static void release_drive(udf_dev_t *dev)
+{
+    if (dev->have_mmc) {
+        uint8_t cdb[6] = { 0x1E, 0, 0, 0, 0, 0 }, sense[3];     /* ALLOW MEDIUM REMOVAL */
+        udf_mmc_cmd(dev->fd, cdb, sizeof(cdb), 0, NULL, 0, 5000, sense);
+    }
+    int nul = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (nul >= 0) {
+        dup2(nul, dev->fd);
+        close(nul);
+    }
+}
+
+/* Is the medium in fd the one that went away? Its primary volume
+ * descriptor, read (and decrypted) as the volume layer read it. */
+static bool same_medium(udf_dev_t *dev, int fd, bool mmc)
+{
+    if (dev->sim_gone_other)
+        return false;
+    if (!dev->have_ident)
+        return true;            /* nothing to compare yet (opening): the same path only */
+    uint32_t bs = dev->block_size;
+    uint8_t *b = malloc(bs), h[32];
+    uint64_t at = dev->ident_lba + dev->crypt_off;
+    int err;
+    if (!b)
+        return false;
+    if (mmc) {
+        uint8_t cdb[10] = { 0x28, 0, (uint8_t)(at >> 24), (uint8_t)(at >> 16), (uint8_t)(at >> 8), (uint8_t)at,
+                            0, 0, 1, 0 }, sense[3];
+        err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, b, bs, MMC_RW_TIMEOUT, sense);
+    } else {
+        err = pread(fd, b, bs, (off_t)(at * bs)) == (ssize_t)bs ? 0 : -EIO;
+    }
+    if (!err && dev->xts)
+        err = udf_xts_crypt(dev->xts, 0, dev->ident_lba * (bs / 512) + dev->crypt_tweak, dev->crypt_unit, b, bs);
+    if (!err)
+        udf_sha256(b, bs, h);
+    free(b);
+    return !err && !memcmp(h, dev->ident, 32);
+}
+
+/* One look for the medium: at its path, then (an optical drive that came
+ * back under another name) in every optical drive. 0: back. */
+static int try_reopen(udf_dev_t *dev)
+{
+    if (dev->sim_gone_s && mono_ns() < dev->sim_gone_until)
+        return -ENODEV;
+    char cand[24];
+    for (int i = -1; i < 32; i++) {
+        const char *p = dev->path;
+        if (i >= 0) {
+            if (dev->kind != UDF_DEV_OPTICAL)
+                break;
+            snprintf(cand, sizeof(cand), "/dev/sr%d", i);
+            p = cand;
+        }
+        int fd = open(p, (dev->read_only || dev->kind == UDF_DEV_OPTICAL ? O_RDONLY : O_RDWR) |
+                         (dev->kind == UDF_DEV_OPTICAL ? O_NONBLOCK : 0) | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        struct stat st;
+        bool ok = fstat(fd, &st) == 0;
+        udf_mmc_info_t m;
+        if (ok && dev->kind == UDF_DEV_OPTICAL) {
+            wait_ready(fd, 60);
+            memset(&m, 0, sizeof(m));
+            ok = S_ISBLK(st.st_mode) && major(st.st_rdev) == SCSI_MAJOR_CDROM &&
+                 udf_mmc_probe(fd, &m) == 0 && m.profile != MMC_PROF_NONE;
+        }
+        if (ok && i >= 0 && !dev->have_ident)
+            ok = false;         /* another drive: only with a fingerprint to compare */
+        if (ok && !same_medium(dev, fd, dev->kind == UDF_DEV_OPTICAL)) {
+            if (i < 0)
+                fprintf(stderr, "udf: %s holds another disc: still waiting for this one\n", p);
+            ok = false;
+        }
+        if (!ok) {
+            close(fd);
+            continue;
+        }
+        if (dev->kind == UDF_DEV_OPTICAL && !dev->read_only) {
+            udf_dev_limit_write_speed(fd, &m, udf_dev_write_speed_x);
+            if ((dev->write_once || dev->seq_grow) && m.next_writable &&
+                m.next_writable != atomic_load(&dev->seq_end) + dev->crypt_off)
+                fprintf(stderr, "udf: the disc's next writable block is %u, %llu was expected\n",
+                        m.next_writable, (unsigned long long)(atomic_load(&dev->seq_end) + dev->crypt_off));
+        }
+        dup2(fd, dev->fd);
+        close(fd);
+        if (i >= 0)
+            fprintf(stderr, "udf: the disc is now in %s\n", p);
+        return 0;
+    }
+    return -ENODEV;
+}
+
+/*
+ * The medium went away under a command: release the drive and wait for the
+ * same medium, looking every two seconds. 0: it is back, the command can be
+ * sent again; otherwise the error to give (after the wait).
+ */
+static int wait_medium(udf_dev_t *dev, unsigned gen, int err)
+{
+    if (!dev->absent_mu_ok)
+        return err;
+    bool patient = tls_patient || tls_fua;
+    unsigned limit = patient ? dev->wait_medium_s : dev->wait_read_s;
+    uint64_t t0 = mono_ns(), deadline = limit ? t0 + (uint64_t)limit * 1000000000ull : UINT64_MAX;
+    unsigned tries = 0;
+    for (;;) {
+        pthread_mutex_lock(&dev->absent_mu);
+        if (atomic_load(&dev->generation) != gen) {     /* another thread saw it back */
+            pthread_mutex_unlock(&dev->absent_mu);
+            return 0;
+        }
+        if (!atomic_load(&dev->absent)) {
+            atomic_store(&dev->absent, true);
+            atomic_fetch_add(&dev->absences, 1);
+            release_drive(dev);
+            fprintf(stderr, "udf: the %s is gone (%s, sense %02X/%02X/%02X): the drive is released; "
+                    "waiting for the same %s (writes kept)\n",
+                    dev->kind == UDF_DEV_OPTICAL ? "disc" : "medium", strerror(-err), dev->last_sense[0],
+                    dev->last_sense[1], dev->last_sense[2], dev->kind == UDF_DEV_OPTICAL ? "disc" : "medium");
+        }
+        int r = try_reopen(dev);
+        tries++;
+        if (r == 0) {
+            atomic_store(&dev->absent, false);
+            atomic_fetch_add(&dev->generation, 1);
+            atomic_fetch_add(&dev->comebacks, 1);
+            fprintf(stderr, "udf: the same %s is back (after %llu s): going on\n",
+                    dev->kind == UDF_DEV_OPTICAL ? "disc" : "medium",
+                    (unsigned long long)((mono_ns() - t0) / 1000000000ull));
+        }
+        pthread_mutex_unlock(&dev->absent_mu);
+        if (r == 0)
+            return 0;
+        /* Give up when both the time and a few looks have passed, whichever
+         * comes last: after a suspend or hibernation the time may be gone
+         * with the drive not yet back. Past the time, the last looks are
+         * spaced out to let the drive recover. */
+        uint64_t now = mono_ns();
+        bool overtime = now >= deadline ||
+                        (atomic_load(&dev->stop_waiting) && now - t0 > 300 * 1000000000ull);
+        if (overtime && tries >= MEDIUM_MIN_TRIES)
+            return err;
+        sleep_ns((overtime ? 20000 : 2000) * 1000000ull);
+    }
+}
+
 static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *buf)
 {
     if (dev->fd < 0 || !buf || count == 0)
@@ -757,6 +1008,8 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
     int err = 0;
     uint64_t t0 = mono_ns();
     unsigned retries = tls_rescue ? 0 : dev->max_retries;
+again:;
+    unsigned gen = atomic_load(&dev->generation);
     tls_bad_lba = UINT64_MAX;
     memset(tls_sense, 0, sizeof(tls_sense));
     for (unsigned attempt = 0; attempt <= retries; attempt++) {
@@ -771,7 +1024,11 @@ static int xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, void *
 
         if (err == 0 || (err != -EIO && err != -EAGAIN))
             break;          /* success, or an error that retrying will not fix */
+        if (gone_error(dev, err))
+            break;          /* not the disc's fault: waited for below */
     }
+    if (err && gone_error(dev, err) && wait_medium(dev, gen, err) == 0)
+        goto again;
 
     atomic_fetch_add(write ? &dev->ns_write : &dev->ns_read, mono_ns() - t0);
     if (err) {

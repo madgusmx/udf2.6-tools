@@ -501,7 +501,12 @@ static int read_vds(udf_vol_t *vol, uint32_t loc, uint32_t len, uint8_t *buf)
             break;
         switch (id) {
         case TID_PVD:
-            if (!vol->pvd || seq >= seq_pvd) { free(vol->pvd); vol->pvd = dup_block(buf, vol->bs); seq_pvd = seq; }
+            if (!vol->pvd || seq >= seq_pvd) {
+                free(vol->pvd);
+                vol->pvd = dup_block(buf, vol->bs);
+                vol->pvd_lba = blk;
+                seq_pvd = seq;
+            }
             break;
         case TID_IUVD:
             if (!vol->iuvd || seq >= seq_iuvd) { free(vol->iuvd); vol->iuvd = dup_block(buf, vol->bs); seq_iuvd = seq; }
@@ -1033,6 +1038,9 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
         vlog("main volume descriptor sequence unusable, trying the reserve copy");
         err = read_vds(vol, vol->rvds_loc, vol->rvds_len, buf);
     }
+    /* the fingerprint by which this disc is known again if it goes away */
+    if (!err && vol->pvd)
+        udf_dev_set_identity(&vol->dev, vol->pvd_lba, vol->pvd);
     if (!err) err = parse_lvd(vol);
     for (int i = 0; !err && i < vol->npmaps; i++)
         if (vol->pmaps[i].kind == PM_SPARABLE)

@@ -45,6 +45,10 @@ int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf
         return -errno;
     if ((io.info & SG_INFO_OK_MASK) == SG_INFO_OK)
         return 0;
+    /* the host lost the device (a USB drive unplugged): DID_NO_CONNECT,
+     * DID_BAD_TARGET, DID_TRANSPORT_FAILFAST */
+    if (io.host_status == 0x01 || io.host_status == 0x04 || io.host_status == 0x0F)
+        return -ENODEV;
     if (sense) {
         /* fixed format (70h/71h) or descriptor format (72h/73h) */
         if ((sb[0] & 0x7E) == 0x72) {

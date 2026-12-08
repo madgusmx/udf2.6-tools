@@ -85,7 +85,7 @@ static void usage(FILE *f)
         "  -r, --udfrev REV       UDF revision: 2.01, 2.50 or 2.60 (default 2.60)\n"
         "  -b, --blocksize SIZE   logical block size: 512, 1024, 2048, 4096\n"
         "                         (default: the device's sector size; 2048 for images)\n"
-        "  -l, --label TEXT       volume label (default \"UDF Volume\")\n"
+        "  -l, -L, --label TEXT   volume label (default \"UDF Volume\"; -L as in other mkfs.*)\n"
         "  -d, --dup-metadata     2.50+: keep a separate copy of all metadata (mirror)\n"
         "  -m, --meta-blocks N    2.50+: metadata partition size in blocks (default ~0.1%%)\n"
         "  -s, --speed N          optical write speed: the fastest offered up to Nx\n"
@@ -285,7 +285,7 @@ int main(int argc, char **argv)
         { "sparable", no_argument, 0, 'S' }, { "spare-blocks", required_argument, 0, 'P' },
         { "check", no_argument, 0, 'C' }, { "no-check", no_argument, 0, 'N' },
         { "encrypt", no_argument, 0, 'e' }, { "plain", no_argument, 0, 'p' }, { "key-file", required_argument, 0, 'K' },
-        { "luks-sector", required_argument, 0, 'L' }, { "argon-memory", required_argument, 0, 'M' },
+        { "luks-sector", required_argument, 0, 1001 }, { "argon-memory", required_argument, 0, 'M' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
@@ -296,7 +296,7 @@ int main(int argc, char **argv)
     int check = -1;                             /* -1: on optical discs written in any order */
     uint64_t v;
     int c;
-    while ((c = getopt_long(argc, argv, "r:b:l:dm:u:g:nws:SfqVhe", lo, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "r:b:l:L:dm:u:g:nws:SfqVhe", lo, NULL)) != -1) {
         switch (c) {
         case 'r':
             if (parse_rev(optarg, &o.udf_rev) < 0) {
@@ -311,7 +311,7 @@ int main(int argc, char **argv)
             }
             o.block_size = (uint32_t)v;
             break;
-        case 'l': o.label = optarg; break;
+        case 'l': case 'L': o.label = optarg; break;
         case 'd': o.dup_metadata = true; break;
         case 'm':
             if (parse_u64(optarg, &v) < 0 || v > UINT32_MAX) {
@@ -357,7 +357,7 @@ int main(int argc, char **argv)
         case 'e': encrypt = true; break;
         case 'p': plain = true; break;
         case 'K': keyfile = optarg; break;
-        case 'L':
+        case 1001:
             if (parse_u64(optarg, &v) < 0 || v < 512 || v > 4096 || (v & (v - 1))) {
                 fprintf(stderr, "mkudf26: bad encryption unit '%s' (512, 1024, 2048 or 4096)\n", optarg);
                 return 2;

@@ -124,6 +124,16 @@ int udf_fs_mount(const char *path, const udf_fs_options_t *opt, udf_fs_t **out)
     return 0;
 }
 
+void udf_fs_set_wait_medium(udf_fs_t *fs, unsigned seconds)
+{
+    fs->vol->dev.wait_medium_s = seconds;
+}
+
+void udf_fs_stop_waiting(udf_fs_t *fs)
+{
+    udf_dev_stop_waiting(&fs->vol->dev);
+}
+
 int udf_fs_unmount(udf_fs_t *fs)
 {
     if (!fs)

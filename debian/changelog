@@ -1,3 +1,18 @@
+udf26 (0.5.2-1) trixie; urgency=medium
+
+  * udf26fs: a disc taken out (or a drive unplugged) while writing is
+    waited for: the drive is released, everything not yet written stays,
+    and the same disc, recognized by its volume descriptor, in this or
+    another drive, goes on where it was (-o wait_medium=S, default 3600).
+  * Nothing is given up on time alone: six real attempts as well (after a
+    suspend or hibernation the time may pass with none made).
+  * A drive still becoming ready after a disc is put in is waited for.
+  * sudo udf26fs: the mount is open to every user (allow_other), owned by
+    the user who ran sudo.
+  * mkudf26: -L, like other mkfs.* programs, for the label.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Mon, 07 Dec 2026 21:30:00 -0600
+
 udf26 (0.5.1-1) trixie; urgency=medium
 
   * The kernel module not building for a kernel (Debian 12's 6.1 for now)
