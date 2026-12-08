@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|upgrade|deconfigure)
+        dkms remove -m udf26 -v @UPVER@ --all >/dev/null 2>&1 || true ;;
+esac
+
+#DEBHELPER#
+
+exit 0

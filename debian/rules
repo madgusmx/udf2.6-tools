@@ -22,6 +22,9 @@ override_dh_auto_install:
 	ln -s ../lib/udf26/bin/udf26-unlock debian/udf26/usr/sbin/mount.udf26
 	install -D -m 644 debian/cdrecord-net-archive-keyring.gpg \
 		debian/udf26/usr/share/keyrings/cdrecord-net-archive-keyring.gpg
+	sed 's/#MODULE_VERSION#/$(DEB_VERSION_UPSTREAM)/' debian/udf26.dkms.conf > $(SRC)/dkms.conf
 
-override_dh_dkms:
-	dh_dkms -V $(DEB_VERSION_UPSTREAM)
+# the maintainer scripts know their version
+override_dh_installdeb:
+	dh_installdeb
+	sed -i 's/@UPVER@/$(DEB_VERSION_UPSTREAM)/g' debian/udf26/DEBIAN/postinst debian/udf26/DEBIAN/prerm

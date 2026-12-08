@@ -3,8 +3,9 @@
 # (the links in /usr/bin and /usr/sbin point there); DKMS builds the module.
 set -e
 
+ver=@UPVER@
+
 build_programs() {
-    ver=$(ls -d /usr/src/udf26-* | sed 's|.*/udf26-||' | sort -V | tail -1)
     work=/var/lib/udf26/build
     echo "udf26: building the programs (udf26-$ver)..."
     rm -rf "$work"; mkdir -p "$work"
@@ -51,8 +52,29 @@ SRC
     mkdir -p /var/lib/udf26; touch "$mark"
 }
 
+# The module, by DKMS, for every kernel whose headers are installed (DKMS
+# builds it again for each new kernel). A kernel it cannot be built for is
+# reported and skipped: udf26fs and the tools work without the module.
+build_module() {
+    dkms add -m udf26 -v "$ver" >/dev/null 2>&1 || true
+    built=0
+    for h in /lib/modules/*/build; do
+        [ -d "$h" ] || continue
+        k=$(basename "$(dirname "$h")")
+        if dkms install -m udf26 -v "$ver" -k "$k" >/var/lib/udf26/dkms-$k.log 2>&1; then
+            echo "udf26: kernel module built for $k"; built=1
+        else
+            echo "udf26: the kernel module does not build for $k yet (log: /var/lib/udf26/dkms-$k.log);"
+            echo "       udf26fs and the tools work without it"
+        fi
+    done
+    [ -d "/lib/modules/$(uname -r)/build" ] ||
+        echo "udf26: no headers for the running kernel: apt install linux-headers-$(uname -r) builds the module"
+    return 0
+}
+
 case "$1" in
-    configure) build_programs; add_repository ;;
+    configure) mkdir -p /var/lib/udf26; build_programs; build_module; add_repository ;;
 esac
 
 #DEBHELPER#

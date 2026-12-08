@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.1 (December 2026)
+
+- udf26fs: writers stay throttled while commits fail; after two minutes of
+  a failing medium with the staging area full they get its error (a damaged
+  DVD+RW had filled 3.8 GB of RAM on a 2 GB machine).
+- Package: a kernel the module does not build for yet (Debian 12's 6.1) no
+  longer stops the installation; man pages for every program.
+
 ## 0.5.0 (December 2026)
 
 - The `udf26` module writes a DVD-RW in restricted overwrite: its own packet
