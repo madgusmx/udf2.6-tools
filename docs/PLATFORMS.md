@@ -20,3 +20,12 @@ timeouts), power from the phone for a slim drive, and how the UDF engine
 and the encryption (portable C) build for Android (NDK); a file manager
 integration (Storage Access Framework / DocumentsProvider) instead of a
 mount.
+
+### ISO 9660 (read-only)
+
+An Android app cannot mount a disc: over USB host it reads everything
+itself, so without ISO 9660 most existing CDs and DVDs (plain ISO 9660, or
+UDF/ISO bridge discs) would not open. Plan: read ISO 9660 with Joliet (long
+Windows names) and Rock Ridge (Unix names, permissions, links), and pick
+UDF on bridge discs. Writing ISO 9660 is not planned: it is mastered in one
+pass, and UDF covers writing.

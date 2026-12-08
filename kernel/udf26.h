@@ -21,6 +21,7 @@ struct udf26_sb_info {
 	kuid_t  uid;                /* for files without an owner */
 	kgid_t  gid;
 	char    volume_id[64];
+	char   *source;             /* on a packet device: the drive it was mounted from */
 	/* writing (K2) */
 	struct mutex lock;          /* every change and every extent lookup */
 	struct u26_io io;

@@ -69,6 +69,7 @@ vm.t13.mount|vm kmod kernel crypt mount|vm|one mount: /sbin/mount.udf26 (encrypt
 media.cryptwo|media optical crypt writeonce udf260|media|encrypted write-once discs (BD-R in the UJ260; a blank disc is USED UP) with sessions, read by cryptsetup + udf and the module|tests/run-in-vm.sh tests/vm/t12_crypt_writeonce.sh /dev/sr2
 vm.t14.resil|vm resilience crypt udf260|vm|a medium gone while udf26fs writes: back and going on (plain and encrypted images), another medium not taken|tests/run-in-vm.sh tests/vm/t14_resilience.sh
 media.resil|media optical resilience udf260|media|the ASUS tray forced open while writing, then the drive unplugged (SCSI device removed, host scanned): the same disc goes on (ERASES the disc)|env UDF_SPEED=8 tests/run-in-vm.sh tests/vm/t14_resilience.sh /dev/disk/by-id/ata-ASUS_DRW-24F1ST_c_GAD0CL000203
+media.kresil|media optical kmod kernel resilience crypt udf260|media|udf26 module: the ASUS tray forced open mid-write (plain and encrypted disc), then the drive unplugged; the same disc goes on (ERASES the disc)|env UDF_SPEED=8 tests/run-in-vm.sh tests/vm/t15_kmod_resilience.sh /dev/disk/by-id/ata-ASUS_DRW-24F1ST_c_GAD0CL000203
 EOF
 )
 

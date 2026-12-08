@@ -359,6 +359,7 @@ static void udf26_free_inode(struct inode *in)
 
 static void free_sbi(struct udf26_sb_info *sbi)
 {
+	kfree(sbi->source);
 	for (int i = 0; i < sbi->vol.npmaps; i++) {
 		kfree(sbi->vol.pmaps[i].meta);
 		kvfree(sbi->vol.pmaps[i].vat);
@@ -508,7 +509,28 @@ static void udf26_put_super(struct super_block *sb)
 	sb->s_fs_info = NULL;
 }
 
+/*
+ * On a packet device the mount shows its drive as "udf26:/dev/sr0", not as
+ * "/dev/sr0": systemd ties a mount of a device path to that device and
+ * unmounts it when the disc is taken out, while the packet layer is waiting
+ * for that very disc to come back.
+ */
+static int udf26_show_devname(struct seq_file *m, struct dentry *root)
+{
+	struct udf26_sb_info *sbi = UDF26_SB(root->d_sb);
+
+	if (!sbi || !sbi->source) {     /* a disk, a loop device: its node, as usual */
+		seq_puts(m, "/dev/");
+		seq_escape(m, root->d_sb->s_id, " \t\n\\");
+		return 0;
+	}
+	seq_puts(m, "udf26:");
+	seq_escape(m, sbi->source, " \t\n\\");
+	return 0;
+}
+
 static const struct super_operations udf26_sops = {
+	.show_devname = udf26_show_devname,
 	.alloc_inode = udf26_alloc_inode,
 	.free_inode  = udf26_free_inode,
 	.write_inode = udf26_write_inode,
@@ -648,6 +670,8 @@ static int get_tree_on(struct fs_context *fc, dev_t dev)
 	err = setup_bdev_super(s, fc->sb_flags, fc);
 	if (!err)
 		err = udf26_fill_super(s, fc);
+	if (!err && fc->source)         /* shown as udf26:SOURCE (see udf26_show_devname) */
+		UDF26_SB(s)->source = kstrdup(fc->source, GFP_KERNEL);
 	if (err) {
 		deactivate_locked_super(s);     /* kill_sb removes the packet device */
 		return err;
@@ -719,8 +743,12 @@ static int udf26_get_tree(struct fs_context *fc)
 		if (!fc->source)
 			return invalfc(fc, "no device");
 		err = udf26_load_key(fc, keydesc, &c);
+		/* read-write below when the medium allows it, even for a read-only
+		 * mount (nothing is written then): a remount can make it writable */
 		if (!err)
-			err = udf26_pkt_attach(fc->source, &pkt, &c, ro);
+			err = udf26_pkt_attach(fc->source, &pkt, &c, false);
+		if (err == -EROFS || err == -EACCES)
+			err = udf26_pkt_attach(fc->source, &pkt, &c, true);
 		memzero_explicit(&c, sizeof(c));
 		if (err)
 			return err == -EINVAL || err == -ENODEV ? invalfc(fc, "cannot open the encrypted medium (%d)", err)
@@ -844,4 +872,4 @@ module_init(udf26_init);
 module_exit(udf26_exit);
 MODULE_DESCRIPTION("UDF 2.01/2.50/2.60 file system");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.4.0");
+MODULE_VERSION("0.5.3");

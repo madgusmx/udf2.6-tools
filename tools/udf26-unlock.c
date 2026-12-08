@@ -77,7 +77,7 @@ static const struct { const char *name; unsigned long set, clear; int drop; } ge
     { "dirsync", MS_DIRSYNC, 0, 0 },    { "noatime", MS_NOATIME, 0, 0 },
     { "atime", 0, MS_NOATIME, 0 },      { "nodiratime", MS_NODIRATIME, 0, 0 },
     { "relatime", MS_RELATIME, 0, 0 },  { "strictatime", MS_STRICTATIME, 0, 0 },
-    { "lazytime", MS_LAZYTIME, 0, 0 },
+    { "lazytime", MS_LAZYTIME, 0, 0 },  { "remount", MS_REMOUNT, 0, 0 },
     { "defaults", 0, 0, 1 }, { "auto", 0, 0, 1 }, { "noauto", 0, 0, 1 }, { "user", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0, 1 },
     { "users", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0, 1 }, { "nouser", 0, 0, 1 }, { "owner", MS_NOSUID | MS_NODEV, 0, 1 },
     { "nofail", 0, 0, 1 }, { "_netdev", 0, 0, 1 }, { "loop", 0, 0, 1 },
@@ -186,8 +186,19 @@ static int mount_it(const char *dev, const char *mnt, const char *opts, char *ke
 
     parse_opts(opts, &flags, &kf, data, sizeof(data));
     free(kf);
+    if (flags & MS_REMOUNT) {
+        /* mount -o remount[,rw|ro...] DIR: the mount exists (its key, if
+         * any, is in the module already); only its flags change */
+        if (mount(dev, mnt, "udf26", flags, data[0] ? data : NULL) < 0) {
+            fprintf(stderr, "%s: cannot remount %s: %s\n", prog, mnt, strerror(errno));
+            return 32;
+        }
+        return 0;
+    }
     if (stat(dev, &st) == 0 && S_ISREG(st.st_mode)) {
-        int e = loop_attach(dev, !!(flags & MS_RDONLY), loopdev, sizeof(loopdev), &keep);
+        /* read-write when the file allows it, even for a read-only mount:
+         * mount -o remount,rw can then make it writable */
+        int e = loop_attach(dev, access(dev, W_OK) != 0, loopdev, sizeof(loopdev), &keep);
         if (e) {
             fprintf(stderr, "%s: cannot attach %s to a loop device: %s\n", prog, dev, strerror(-e));
             return 32;

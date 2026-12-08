@@ -1283,11 +1283,46 @@ static void test_dev_write_once(void)
     unlink(path);
 }
 
+/* A write-once disc back after it went away in the middle of a write: the
+ * drive had recorded part of it. Blocks that hold what is being written
+ * count as written; blocks that hold something else are damage, each time. */
+static void test_dev_write_once_back(void)
+{
+    const char *path = image_path("wonce-back");
+    make_image(path, 40);
+    udf_dev_t d;
+    uint8_t buf[6 * BS], b[BS];
+
+    CHECK_OK(udf_dev_open(&d, path, false, BS));
+    udf_dev_set_write_once(&d, 40, 200);
+    for (int i = 0; i < 6; i++)
+        fill_block(buf + i * BS, 40 + i, 3);
+    int fd = open(path, O_WRONLY);
+    CHECK(fd >= 0 && pwrite(fd, buf, 4 * BS, 40 * BS) == 4 * BS, "simulating the recorded part");
+    atomic_store(&d.nwa_jump, 44);          /* the drive got to block 44 */
+    CHECK_OK(udf_dev_write(&d, 40, 6, buf));
+    CHECK(atomic_load(&d.seq_end) == 46, "written area ends at %lu, want 46", (unsigned long)atomic_load(&d.seq_end));
+    CHECK(atomic_load(&d.nwa_jump) == 0, "the jump is not done");
+
+    fill_block(b, 46, 9);                   /* the drive recorded something else at 46-47 */
+    CHECK(pwrite(fd, b, BS, 46 * BS) == BS && pwrite(fd, b, BS, 47 * BS) == BS, "simulating a bad record");
+    close(fd);
+    atomic_store(&d.nwa_jump, 48);
+    fill_block(b, 46, 4);
+    CHECK(udf_dev_write(&d, 46, 1, b) == -EIO, "a recorded block holding other data was taken as written");
+    CHECK(udf_dev_write(&d, 46, 1, b) == -EIO, "the second attempt wrote over the recorded block");
+    udf_dev_close(&d);
+    raw_read(path, 46, b);                  /* the medium itself */
+    CHECK(block_is(b, 46, 9), "the recorded block was overwritten");
+    unlink(path);
+}
+
 /* ------------------------------------------------------------------------- */
 
 static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "dev_layer",         test_dev_layer },
     { "dev_write_once",    test_dev_write_once },
+    { "dev_write_once_back", test_dev_write_once_back },
     { "dev_faults",        test_dev_faults },
     { "dev_zones",         test_dev_zones },
     { "readahead_zone",    test_readahead_zone },

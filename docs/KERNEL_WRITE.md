@@ -137,6 +137,33 @@ flush (fsync, unmount). `udf26.pkt_verify=0` turns verification off; a drive
 that refuses FUA reads turns it off by itself, with a warning. On the DVD-RW
 of t08 the copy takes 180 s verified, 114 s not.
 
+A mount puts the packet layer on every rewritable disc (DVD-RW, CD-RW,
+DVD+RW, DVD-RAM, BD-RE), also those the drive writes in place, so that
+their writes are gathered, verified and kept until the disc has them.
+
+A disc taken out, or a drive unplugged, while the module writes: the
+packet layer tells it from a bad disc by asking the drive (TEST UNIT READY:
+no medium, becoming ready, medium changed; or the device gone), releases
+the drive (ALLOW MEDIUM REMOVAL, and closes it: the tray opens), keeps
+every packet not yet confirmed, and looks for the same disc every two
+seconds at its path and in every optical drive. The disc is known by its
+primary volume descriptor (decrypted, on an encrypted disc), read when the
+device was set up. When it is back the medium is probed again (same packet
+size and alignment) and every packet not yet confirmed is written again:
+packets are let go only after SYNCHRONIZE CACHE and the read-back, since
+what the drive's own buffer held goes away with the disc. A fill-in read
+that fails because the disc went is never written as zeros. Writes wait
+`udf26.pkt_wait_medium` seconds (default 3600, 0 no limit), reads two
+minutes, an unmount five; nothing is given up before six looks as well
+(after a suspend the time may pass with none made), the late ones 20 s
+apart. A disc that does not come back: its packets are reported lost and
+the device fails from then on. The drive is opened once ready, and its
+size read again when the cdrom layer took its 1 GB default (a disc looked
+at while becoming ready). `tests/vm/t15_kmod_resilience.sh` opens the
+tray of a real drive in the middle of a 400 MB write (plain and encrypted
+discs) and unplugs the drive (SCSI device deleted, host scanned): the same
+disc goes on and everything is read back by udf26fs.
+
 Still to do:
 - damaged zones under pktwrite (a packet that fails twice is reported, not moved);
 - write-once media and damaged zones in the module;

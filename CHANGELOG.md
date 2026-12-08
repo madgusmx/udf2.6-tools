@@ -1,5 +1,33 @@
 # Changes
 
+## 0.5.3 (December 2026)
+
+- The `udf26` module survives a disc taken out or a drive unplugged while
+  it writes: its packet layer releases the drive, keeps every packet not
+  yet confirmed and waits for the same disc (recognized by its primary
+  volume descriptor) at its path or in any optical drive, then writes them
+  again and goes on; reads that fail meanwhile wait too. A fill-in read
+  that fails because the disc went is never written as zeros, and packets
+  are let go only after the drive confirmed and read them back.
+  `udf26.pkt_wait_medium=S` (default 3600, 0 no limit); six looks at least.
+- A mount puts the packet layer on every rewritable disc, also DVD+RW,
+  DVD-RAM and BD-RE (gathered, verified, waited for).
+- The module opens the drive once it is ready and reads the disc's size
+  again when the cdrom layer took its 1 GB default (a disc looked at while
+  the drive was becoming ready, after a format or with the tray just closed).
+- udf26fs, write-once discs back after going away in the middle of a write:
+  the blocks the drive recorded meanwhile are read back and compared with
+  what was being written; right, they count as written and work goes on
+  from the drive's next writable address; wrong, they are handled as damage
+  (nothing is written over them). A quick-formatted DVD-RW takes the new
+  address and writes them again.
+- A module mount on a packet device shows its drive as `udf26:/dev/srN`:
+  systemd no longer unmounts it when the disc is taken out.
+- `mount -o remount,rw DIR` (and other remounts) of a udf26 mount: the
+  helper passes it to the module instead of trying to mount again.
+- tests: t15_kmod_resilience (real drive: tray opened mid-write on a plain
+  and an encrypted disc, drive unplugged; all read back by udf26fs).
+
 ## 0.5.2 (December 2026)
 
 - udf26fs survives a disc taken out or a drive unplugged while writing: the

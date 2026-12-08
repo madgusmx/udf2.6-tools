@@ -59,6 +59,8 @@
 #include <crypto/skcipher.h>
 #include <linux/scatterlist.h>
 #include <linux/bvec.h>
+#include <linux/delay.h>
+#include <linux/unaligned.h>
 #include "pktwrite.h"
 
 #define PW_MAX_DEVS     8
@@ -71,6 +73,12 @@
 static bool pkt_verify = true;
 module_param(pkt_verify, bool, 0644);
 MODULE_PARM_DESC(pkt_verify, "read written packets back from the disc and compare (default: yes)");
+static unsigned int pkt_wait_medium = 3600;
+module_param(pkt_wait_medium, uint, 0644);
+MODULE_PARM_DESC(pkt_wait_medium, "seconds writes wait for a disc taken out or a drive unplugged (0: no limit; default 3600)");
+#define PW_WAIT_READ    120                     /* seconds a read waits for the disc */
+#define PW_WAIT_STOP    300                     /* ... and an unmount */
+#define PW_MIN_TRIES    6                       /* looks before giving up, however long it took */
 
 struct pw_packet {
 	struct rb_node node;
@@ -120,6 +128,20 @@ struct pw_dev {
 	u32 cunit;                              /* encryption unit, bytes */
 	u64 ctweak;
 	u8 *cbuf;                               /* one read, decrypted here */
+
+	/* The disc taken out or the drive unplugged: the drive is released and
+	 * the same disc, known by its primary volume descriptor, is waited for
+	 * at the same path or in any optical drive; then work goes on. */
+	char path[64];
+	unsigned int want_packet;
+	u8 *ident;                              /* the volume's primary volume descriptor (decrypted) */
+	u64 ident_lba;                          /* where it is on the medium */
+	bool failed;                            /* the disc did not come back: everything fails */
+	bool stopping;                          /* unmounting: wait at most PW_WAIT_STOP */
+	struct bio_list retry;                  /* reads that failed, to try again here */
+	atomic_t reads;                         /* reads in flight on the drive below */
+	wait_queue_head_t rwait;
+	u64 absences, comebacks;
 };
 
 static int pw_major;
@@ -132,11 +154,14 @@ static struct bio_set pw_bs;
 static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool out,
 		    void *buf, unsigned int len, unsigned int timeout)
 {
-	struct request_queue *q = bdev_get_queue(pw->lower);
+	struct request_queue *q;
 	struct request *rq;
 	struct scsi_cmnd *sc;
 	int err = 0;
 
+	if (!pw->lower)
+		return -ENODEV;                 /* released: the disc is gone */
+	q = bdev_get_queue(pw->lower);
 	rq = scsi_alloc_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
 	if (IS_ERR(rq))
 		return PTR_ERR(rq);
@@ -236,8 +261,12 @@ static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool aut
 	}
 
 	err = -EMEDIUMTYPE;
-	if (automatic && !crypt && pw->profile != 0x13 && pw->profile != 0x0a)
-		goto out;                       /* written in place by the drive, or not rewritable */
+	/* every rewritable disc: also those the drive writes in place (DVD+RW,
+	 * DVD-RAM, BD-RE), so that writes are gathered, verified and kept until
+	 * the disc has them, and a disc taken out is waited for */
+	if (automatic && !crypt && pw->profile != 0x13 && pw->profile != 0x0a && pw->profile != 0x12 &&
+	    pw->profile != 0x1a && pw->profile != 0x2a && pw->profile != 0x43)
+		goto out;                       /* not rewritable */
 	if (pw->ro && crypt) {
 		pw->packet = 16;                /* reads only: packets do not matter */
 		err = 0;
@@ -364,9 +393,13 @@ static u64 pw_packet_of(struct pw_dev *pw, u64 blk)
 static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **pages,
 		       unsigned int first, unsigned int nblocks)
 {
-	struct bio *bio = bio_alloc(pw->lower, nblocks, opf, GFP_NOIO);	/* one vec per block */
+	struct bio *bio;
 	unsigned int b;
 	int err;
+
+	if (!pw->lower)
+		return -ENODEV;                 /* released: the disc is gone */
+	bio = bio_alloc(pw->lower, nblocks, opf, GFP_NOIO);	/* one vec per block */
 
 	bio->bi_iter.bi_sector = (lba + first) * (PW_BS >> SECTOR_SHIFT);
 	for (b = first; b < first + nblocks; b++)
@@ -384,18 +417,235 @@ static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **
  * table of contents with "long write in progress" (02/04/08), and the cdrom
  * layer then refuses to open the drive: "no medium".
  */
-static void pw_sync_lower(struct pw_dev *pw)
+static int pw_sync_lower(struct pw_dev *pw)
 {
 	static const u8 sync[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	int err = 0;
 
+	if (!pw->lower)
+		return -ENODEV;
 	if (pw->need_sync && pw->plain) {
-		blkdev_issue_flush(pw->lower);
+		err = blkdev_issue_flush(pw->lower);
 		pw->need_sync = false;
 	} else if (pw->need_sync) {
-		if (pw_mmc_t(pw, sync, sizeof(sync), false, NULL, 0, 300 * HZ))
+		err = pw_mmc_t(pw, sync, sizeof(sync), false, NULL, 0, 300 * HZ);
+		if (err)
 			pr_warn("pktwrite: %s: SYNCHRONIZE CACHE failed\n", pw->lower_name);
 		pw->need_sync = false;
 	}
+	return err;
+}
+
+/*
+ * After a failed command: did the disc or the drive go away (rather than the
+ * disc being bad)? The drive's own answer to TEST UNIT READY says.
+ */
+static bool pw_gone(struct pw_dev *pw)
+{
+	static const u8 tur[6] = { 0, 0, 0, 0, 0, 0 };
+	const u8 *s = pw->sense;
+
+	if (!pw->lower || !disk_live(pw->lower->bd_disk))
+		return true;
+	if (pw->plain)
+		return false;
+	if (!pw_mmc_t(pw, tur, sizeof(tur), false, NULL, 0, 10 * HZ))
+		return false;
+	if (s[0] == 2 && s[1] == 0x3a)          /* medium not present */
+		return true;
+	if (s[0] == 2 && s[1] == 0x04 && s[2] != 0x07 && s[2] != 0x08)
+		return true;                    /* becoming ready: a disc just put back */
+	return s[0] == 6;                       /* medium may have changed, reset */
+}
+
+static int pw_crypt(struct pw_dev *pw, bool enc, u64 blk, u8 *buf, unsigned int nblocks);
+
+/* one block of bdev (buf: PW_BS bytes, kmalloc'd), decrypted when encrypted */
+static int pw_read_block(struct pw_dev *pw, struct block_device *bdev, u64 lba, u8 *buf)
+{
+	struct bio *bio = bio_alloc(bdev, 1, REQ_OP_READ, GFP_NOIO);
+	int err;
+
+	bio->bi_iter.bi_sector = lba * (PW_BS >> SECTOR_SHIFT);
+	__bio_add_page(bio, virt_to_page(buf), PW_BS, offset_in_page(buf));
+	err = submit_bio_wait(bio);
+	bio_put(bio);
+	if (!err && pw->tfm)
+		err = pw_crypt(pw, false, lba - pw->coff, buf, 1);
+	return err;
+}
+
+/*
+ * Open the drive below (by path, or by device number when path is NULL),
+ * once it is ready, with its size right: when the cdrom layer looked at a
+ * disc while the drive was still becoming ready (just after a format, or
+ * the tray just closed) it took 1 GB, its default; the disc is then marked
+ * changed and the drive opened again, which makes it read the size anew.
+ */
+static struct file *pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev, blk_mode_t mode)
+{
+	static const u8 tur[6] = { 0, 0, 0, 0, 0, 0 };
+	static const u8 rcap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };   /* READ CAPACITY */
+	struct block_device *saved = pw->lower;
+	struct file *f;
+	u8 *r;
+	int again, i;
+
+	for (again = 0; again < 2; again++) {
+		f = path ? bdev_file_open_by_path(path, mode, pw, NULL) : bdev_file_open_by_dev(dev, mode, pw, NULL);
+		if (IS_ERR(f) || MAJOR(file_bdev(f)->bd_dev) != SCSI_CDROM_MAJOR)
+			return f;
+		pw->lower = file_bdev(f);
+		for (i = 0; i < 60; i++) {      /* becoming ready: up to 30 s */
+			if (!pw_mmc_t(pw, tur, sizeof(tur), false, NULL, 0, 10 * HZ))
+				break;          /* ready */
+			if (!(pw->sense[0] == 2 && pw->sense[1] == 0x04) && pw->sense[0] != 6)
+				break;          /* no disc, or another answer: not waiting */
+			msleep(500);
+		}
+		r = kzalloc(8, GFP_KERNEL);
+		if (r && !pw_mmc_t(pw, rcap, sizeof(rcap), false, r, 8, 30 * HZ) && be32_at(r) &&
+		    (u64)(be32_at(r) + 1ULL) * (PW_BS >> SECTOR_SHIFT) > bdev_nr_sectors(pw->lower) && !again) {
+			pr_info("pktwrite: %pg: the cdrom layer has %llu blocks, the disc %u: reading its size again\n",
+				pw->lower, bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT), be32_at(r) + 1);
+			disk_force_media_change(pw->lower->bd_disk);
+			kfree(r);
+			pw->lower = saved;
+			bdev_fput(f);
+			continue;
+		}
+		kfree(r);
+		break;
+	}
+	pw->lower = saved;
+	return f;
+}
+
+/* The fingerprint the disc is known by when it comes back: the first
+ * descriptor of its main volume descriptor sequence (the primary volume
+ * descriptor, with the volume set's unique identifier). */
+static void pw_take_identity(struct pw_dev *pw)
+{
+	u8 *b = kmalloc(PW_BS, GFP_KERNEL);
+	u32 loc;
+
+	if (!b)
+		return;
+	if (pw_read_block(pw, pw->lower, pw->coff + 256, b) || get_unaligned_le16(b) != 2)
+		goto out;                       /* no anchor at 256 */
+	loc = get_unaligned_le32(b + 20);
+	if (pw_read_block(pw, pw->lower, pw->coff + loc, b) || get_unaligned_le16(b) != 1)
+		goto out;                       /* not a primary volume descriptor */
+	pw->ident = b;
+	pw->ident_lba = pw->coff + loc;
+	return;
+out:
+	kfree(b);
+}
+
+/* Let the drive go: its tray opens, a USB drive can be plugged back */
+static void pw_release_lower(struct pw_dev *pw)
+{
+	static const u8 allow[6] = { 0x1e, 0, 0, 0, 0, 0 };     /* ALLOW MEDIUM REMOVAL */
+
+	if (!pw->lower_file)
+		return;
+	if (!pw->plain && disk_live(pw->lower->bd_disk))
+		pw_mmc_t(pw, allow, sizeof(allow), false, NULL, 0, 5 * HZ);
+	wait_event(pw->rwait, !atomic_read(&pw->reads));        /* reads in flight below */
+	bdev_fput(pw->lower_file);
+	pw->lower_file = NULL;
+	pw->lower = NULL;
+}
+
+/* One look for the disc: its path, then every optical drive. 0: it is back. */
+static int pw_reopen(struct pw_dev *pw)
+{
+	blk_mode_t mode = BLK_OPEN_READ | (pw->ro ? 0 : BLK_OPEN_WRITE) | BLK_OPEN_NDELAY | BLK_OPEN_EXCL;
+	u8 *b = kmalloc(PW_BS, GFP_KERNEL);
+	int i, err = -ENODEV;
+
+	if (!b)
+		return -ENOMEM;
+	for (i = -1; i < 32; i++) {
+		struct file *f;
+		struct block_device *bdev;
+		unsigned int packet = pw->packet, offset = pw->offset;
+
+		if (i >= 0 && (pw->plain || !pw->ident))
+			break;                  /* another drive: optical, with a fingerprint */
+		f = pw_open_lower(pw, i < 0 ? pw->path : NULL, MKDEV(SCSI_CDROM_MAJOR, i < 0 ? 0 : i), mode);
+		if (IS_ERR(f))
+			continue;
+		bdev = file_bdev(f);
+		if ((!pw->plain && MAJOR(bdev->bd_dev) != SCSI_CDROM_MAJOR) ||
+		    (pw->ident && (pw_read_block(pw, bdev, pw->ident_lba, b) || memcmp(b, pw->ident, PW_BS)))) {
+			bdev_fput(f);
+			continue;
+		}
+		pw->lower_file = f;
+		pw->lower = bdev;
+		snprintf(pw->lower_name, sizeof(pw->lower_name), "%pg", bdev);
+		if (!pw->plain && (pw_probe_medium(pw, pw->want_packet, pw->automatic, pw->tfm != NULL) ||
+				   pw->packet != packet || pw->offset != offset)) {
+			pr_warn("pktwrite%d: %s: the disc came back laid out differently: not used\n",
+				pw->index, pw->lower_name);
+			pw->packet = packet;
+			pw->offset = offset;
+			pw_release_lower(pw);
+			continue;
+		}
+		pw->need_sync = false;
+		err = 0;
+		break;
+	}
+	kfree(b);
+	return err;
+}
+
+/*
+ * The disc went away under a command: release the drive and look for the
+ * same disc every 2 seconds. Given up only when both the time and a few
+ * looks have passed, whichever comes last (after a suspend the time may be
+ * gone with the drive not back yet); the late looks are 20 seconds apart.
+ * 0: back, the work can go on; -EIO: given up, the device now fails.
+ */
+static int pw_wait_medium(struct pw_dev *pw, unsigned int limit, bool fatal)
+{
+	unsigned long t0 = jiffies;
+	unsigned int tries = 0;
+
+	if (pw->lower) {
+		pw->absences++;
+		pr_warn("pktwrite%d: %s is gone (sense %x/%02x/%02x): the drive is released; waiting for the same disc (%u packets kept)\n",
+			pw->index, pw->lower_name, pw->sense[0], pw->sense[1], pw->sense[2], pw->ndirty);
+		pw_release_lower(pw);
+	}
+	for (;;) {
+		unsigned int lim = READ_ONCE(pw->stopping) && (!limit || limit > PW_WAIT_STOP) ? PW_WAIT_STOP : limit;
+		bool overtime;
+
+		if (!pw_reopen(pw)) {
+			pw->comebacks++;
+			pr_info("pktwrite%d: the same disc is back in %s (after %u s): going on\n",
+				pw->index, pw->lower_name, jiffies_to_msecs(jiffies - t0) / 1000);
+			return 0;
+		}
+		tries++;
+		overtime = lim && time_after(jiffies, t0 + lim * HZ);
+		if (overtime && tries >= PW_MIN_TRIES)
+			break;
+		msleep(overtime ? 20000 : 2000);
+	}
+	if (!fatal) {                           /* a read: it fails, the next request looks again */
+		pr_warn("pktwrite%d: a read waited %u s for the disc: failed\n",
+			pw->index, jiffies_to_msecs(jiffies - t0) / 1000);
+		return -EIO;
+	}
+	pr_err("pktwrite%d: the disc did not come back in %u s: %u packets are lost; the device fails from now on\n",
+	       pw->index, jiffies_to_msecs(jiffies - t0) / 1000, pw->ndirty);
+	pw->failed = true;
+	return -EIO;
 }
 
 /* Write one packet: fill in what was not written from the disc, then write it whole */
@@ -409,6 +659,8 @@ static int pw_write_packet(struct pw_dev *pw, struct pw_packet *p)
 		pw_sync_lower(pw);
 		pw->rmw_reads++;
 		err = pw_rw_pages(pw, REQ_OP_READ, p->lba, pw->scratch, 0, pw->packet);
+		if (err && pw_gone(pw))
+			return -ENOMEDIUM;      /* not unreadable: gone; never written as zeros */
 		for (b = 0; b < pw->packet; b++) {
 			if (p->valid & (1ULL << b))
 				continue;
@@ -460,8 +712,9 @@ static int pw_verify_packet(struct pw_dev *pw, struct pw_packet *p)
 	return 0;
 }
 
-/* A packet that failed to write or to verify: written once more, then verified */
-static void pw_retry_packet(struct pw_dev *pw, struct pw_packet *p)
+/* A packet that failed to write or to verify: written once more, then
+ * verified. -ENOMEDIUM: the disc went away meanwhile (the packet is kept). */
+static int pw_retry_packet(struct pw_dev *pw, struct pw_packet *p)
 {
 	int err;
 
@@ -469,11 +722,14 @@ static void pw_retry_packet(struct pw_dev *pw, struct pw_packet *p)
 	err = pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet);
 	pw->need_sync = true;
 	if (!err && pkt_verify && !pw->no_verify) {
-		pw_sync_lower(pw);
-		err = pw_verify_packet(pw, p);
+		err = pw_sync_lower(pw);
+		if (!err)
+			err = pw_verify_packet(pw, p);
 		if (err > 0)
 			err = 0;
 	}
+	if (err && pw_gone(pw))
+		return -ENOMEDIUM;
 	if (err) {
 		pr_err("pktwrite: %s: the packet at block %llu could not be written (twice): its data is lost\n",
 		       pw->lower_name, p->lba);
@@ -482,9 +738,44 @@ static void pw_retry_packet(struct pw_dev *pw, struct pw_packet *p)
 		pr_info("pktwrite: %s: the packet at block %llu was written again and is good\n",
 			pw->lower_name, p->lba);
 	}
+	return 0;
 }
 
-/* Write every dirty packet, lowest first. Returns a write error since the last call. */
+/* a packet taken out of the tree for writing goes back (the disc went away) */
+static void pw_requeue(struct pw_dev *pw, struct pw_packet *p)
+{
+	struct rb_node **link = &pw->dirty.rb_node, *parent = NULL;
+
+	while (*link) {
+		struct pw_packet *q = rb_entry(*link, struct pw_packet, node);
+
+		parent = *link;
+		link = p->lba < q->lba ? &(*link)->rb_left : &(*link)->rb_right;
+	}
+	rb_link_node(&p->node, parent, link);
+	rb_insert_color(&p->node, &pw->dirty);
+	if (!pw->ndirty++)
+		pw->first_dirty = jiffies;
+}
+
+static void pw_drop_all(struct pw_dev *pw)
+{
+	struct rb_node *n;
+
+	while ((n = rb_first(&pw->dirty))) {
+		rb_erase(n, &pw->dirty);
+		pw->ndirty--;
+		pw_free_packet(pw, rb_entry(n, struct pw_packet, node));
+	}
+}
+
+/*
+ * Write every dirty packet, lowest first, then make the drive record them
+ * (SYNCHRONIZE CACHE) and read them back. A packet is let go only then: if
+ * the disc goes away before, what the drive's own buffer held goes with it,
+ * so every packet not yet confirmed is written again when the disc is back.
+ * Returns a write error since the last call.
+ */
 static int pw_flush_all(struct pw_dev *pw)
 {
 	LIST_HEAD(written);
@@ -492,33 +783,61 @@ static int pw_flush_all(struct pw_dev *pw)
 	struct rb_node *n;
 	int err;
 
-	/* write them all in ascending order, then read them all back */
+	if (pw->failed) {
+		pw_drop_all(pw);
+		return -EIO;
+	}
+	if (!pw->lower && pw->ndirty && pw_wait_medium(pw, pkt_wait_medium, true))
+		goto lost;
+again:
 	while ((n = rb_first(&pw->dirty))) {
 		p = rb_entry(n, struct pw_packet, node);
 		rb_erase(n, &pw->dirty);
 		pw->ndirty--;
-		if (pw_write_packet(pw, p)) {
+		err = pw_write_packet(pw, p);
+		if (err && (err == -ENOMEDIUM || pw_gone(pw))) {
+			pw_requeue(pw, p);
+			goto absent;
+		}
+		if (err) {
 			pr_warn("pktwrite: %s: writing the packet at block %llu failed (sense %x/%02x/%02x)\n",
 				pw->lower_name, p->lba, pw->sense[0], pw->sense[1], pw->sense[2]);
-			pw_retry_packet(pw, p);
+			if (pw_retry_packet(pw, p)) {
+				pw_requeue(pw, p);
+				goto absent;
+			}
 			pw_free_packet(pw, p);
-		} else if (pkt_verify && !pw->no_verify) {
-			list_add_tail(&p->written, &written);
-		} else {
-			pw_free_packet(pw, p);
+			continue;
 		}
+		list_add_tail(&p->written, &written);
 	}
-	pw_sync_lower(pw);
+	if (pw_sync_lower(pw) && pw_gone(pw))
+		goto absent;
 	list_for_each_entry_safe(p, t, &written, written) {
+		if (pkt_verify && !pw->no_verify && pw_verify_packet(pw, p) < 0) {
+			if (pw_gone(pw) || pw_retry_packet(pw, p))
+				goto absent;
+		}
 		list_del(&p->written);
-		if (!pw->no_verify && pw_verify_packet(pw, p) < 0)
-			pw_retry_packet(pw, p);
 		pw_free_packet(pw, p);
 	}
-	pw_sync_lower(pw);
+	if (pw_sync_lower(pw) && pw_gone(pw))
+		goto absent;
 	err = pw->error;
 	pw->error = 0;
 	return err;
+
+absent:
+	list_for_each_entry_safe(p, t, &written, written) {
+		list_del(&p->written);
+		pw_requeue(pw, p);
+	}
+	if (!pw_wait_medium(pw, pkt_wait_medium, true))
+		goto again;
+lost:
+	pw_drop_all(pw);
+	pw->error = 0;
+	return -EIO;
 }
 
 static bool pw_overlaps_dirty(struct pw_dev *pw, u64 blk, u64 nblk)
@@ -617,10 +936,38 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 static void pw_read_done(struct bio *clone)
 {
 	struct bio *orig = clone->bi_private;
+	struct pw_dev *pw = orig->bi_bdev->bd_disk->private_data;
+	unsigned long flags;
 
-	orig->bi_status = clone->bi_status;
+	if (clone->bi_status && !READ_ONCE(pw->failed)) {
+		/* the disc may have gone: tried again by the thread, which waits */
+		spin_lock_irqsave(&pw->qlock, flags);
+		bio_list_add(&pw->retry, orig);
+		spin_unlock_irqrestore(&pw->qlock, flags);
+		wake_up(&pw->wq);
+	} else {
+		orig->bi_status = clone->bi_status;
+		bio_endio(orig);
+	}
 	bio_put(clone);
-	bio_endio(orig);
+	if (atomic_dec_and_test(&pw->reads))
+		wake_up(&pw->rwait);
+}
+
+/* A read done here, waiting for a disc that went away (two minutes) */
+static blk_status_t pw_read_wait(struct pw_dev *pw, struct bio *bio, u64 blk, u64 nblk)
+{
+	blk_status_t st;
+
+	for (;;) {
+		if (!pw->lower && pw_wait_medium(pw, PW_WAIT_READ, false))
+			return BLK_STS_IOERR;
+		st = pw_read_crypt(pw, bio, blk, nblk);
+		if (st == BLK_STS_OK || !pw_gone(pw))
+			return st;
+		if (pw_wait_medium(pw, PW_WAIT_READ, false))
+			return BLK_STS_IOERR;
+	}
 }
 
 static blk_status_t pw_write(struct pw_dev *pw, struct bio *bio)
@@ -665,6 +1012,11 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 	u64 nblk = bio_sectors(bio) / (PW_BS >> SECTOR_SHIFT);
 	blk_status_t st = BLK_STS_OK;
 
+	if (pw->failed) {                       /* the disc did not come back */
+		bio->bi_status = BLK_STS_IOERR;
+		bio_endio(bio);
+		return;
+	}
 	if (bio->bi_opf & REQ_PREFLUSH && pw_flush_all(pw))
 		st = BLK_STS_IOERR;
 
@@ -676,9 +1028,10 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 			st = BLK_STS_IOERR;
 			break;
 		}
-		pw_sync_lower(pw);
-		if (pw->tfm || pw->coff) {
-			st = pw_read_crypt(pw, bio, blk, nblk);
+		if (pw->lower)
+			pw_sync_lower(pw);
+		if (pw->tfm || pw->coff || !pw->lower) {
+			st = pw_read_wait(pw, bio, blk, nblk);
 			break;
 		}
 		clone = bio_alloc_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
@@ -688,6 +1041,7 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 		}
 		clone->bi_end_io = pw_read_done;
 		clone->bi_private = bio;
+		atomic_inc(&pw->reads);
 		submit_bio_noacct(clone);
 		return;
 	}
@@ -718,17 +1072,27 @@ static int pw_thread(void *arg)
 	memalloc_noio_save();                   /* this thread does the writeback: no reclaim I/O */
 
 	for (;;) {
-		struct bio_list list;
+		struct bio_list list, retry;
 		struct bio *bio;
 
 		wait_event_interruptible_timeout(pw->wq, !bio_list_empty(&pw->queue) ||
+						 !bio_list_empty(&pw->retry) ||
 						 kthread_should_stop(), HZ);
 		spin_lock_irq(&pw->qlock);
 		list = pw->queue;
 		bio_list_init(&pw->queue);
+		retry = pw->retry;
+		bio_list_init(&pw->retry);
 		spin_unlock_irq(&pw->qlock);
 
 		mutex_lock(&pw->lock);
+		while ((bio = bio_list_pop(&retry))) {  /* reads that failed below */
+			u64 blk = bio->bi_iter.bi_sector / (PW_BS >> SECTOR_SHIFT);
+
+			bio->bi_status = pw->failed ? BLK_STS_IOERR :
+					 pw_read_wait(pw, bio, blk, bio_sectors(bio) / (PW_BS >> SECTOR_SHIFT));
+			bio_endio(bio);
+		}
 		while ((bio = bio_list_pop(&list)))
 			pw_handle(pw, bio);
 		if (pw->ndirty && time_after(jiffies, pw->first_dirty + PW_DIRTY_AGE * HZ))
@@ -763,6 +1127,7 @@ static void pw_release(struct gendisk *disk)
 {
 	struct pw_dev *pw = disk->private_data;
 
+	WRITE_ONCE(pw->stopping, true);         /* a disc taken out: 5 more minutes */
 	mutex_lock(&pw->lock);
 	if (pw_flush_all(pw))
 		pr_err("pktwrite: %s: some packets could not be written\n", pw->lower_name);
@@ -786,6 +1151,7 @@ static void pw_free(struct pw_dev *pw)
 			__free_page(pw->scratch[i]);
 	kvfree(pw->vbuf);
 	kfree_sensitive(pw->cbuf);
+	kfree(pw->ident);
 	if (pw->tfm)
 		crypto_free_sync_skcipher(pw->tfm);
 	if (pw->lower_file)
@@ -817,12 +1183,17 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 	mutex_init(&pw->lock);
 	pw->dirty = RB_ROOT;
 	pw->ro = ro;
+	bio_list_init(&pw->retry);
+	atomic_set(&pw->reads, 0);
+	init_waitqueue_head(&pw->rwait);
+	strscpy(pw->path, path, sizeof(pw->path));
+	pw->want_packet = want_packet;
 
 	/* NDELAY: the cdrom layer would refuse a write open of a DVD-RW or CD-RW
 	 * (it knows only discs the drive writes in place); this module is what
 	 * makes them writable */
-	pw->lower_file = bdev_file_open_by_path(path, BLK_OPEN_READ | (ro ? 0 : BLK_OPEN_WRITE) |
-						BLK_OPEN_NDELAY | BLK_OPEN_EXCL, pw, NULL);
+	pw->lower_file = pw_open_lower(pw, path, 0, BLK_OPEN_READ | (ro ? 0 : BLK_OPEN_WRITE) |
+				       BLK_OPEN_NDELAY | BLK_OPEN_EXCL);
 	if (IS_ERR(pw->lower_file)) {
 		err = PTR_ERR(pw->lower_file);
 		pw->lower_file = NULL;
@@ -878,6 +1249,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 		if (!(pw->cbuf = kmalloc(PW_READ_BLOCKS * PW_BS, GFP_KERNEL)))
 			goto fail;
 	}
+	pw_take_identity(pw);
 	pw->npages = pw->packet * PW_BS / PAGE_SIZE;
 	pw->max_dirty = max(PW_DIRTY_BYTES / (pw->packet * PW_BS), 1u);
 	err = -ENOMEM;
@@ -946,10 +1318,12 @@ static int pw_remove(int idx)
 		return -ENXIO;
 	if (atomic_read(&pw->disk->part0->bd_openers))
 		return -EBUSY;
+	WRITE_ONCE(pw->stopping, true);
 	del_gendisk(pw->disk);          /* waits for requests in flight to be queued */
 	kthread_stop(pw->thread);       /* the thread writes what is left */
-	pr_info("pktwrite%d: removed; %llu packets written, %llu blocks gathered, %llu packets read to fill in, %llu verified, %llu written again\n",
-		idx, pw->packets_written, pw->blocks_gathered, pw->rmw_reads, pw->packets_verified, pw->rewrites);
+	pr_info("pktwrite%d: removed; %llu packets written, %llu blocks gathered, %llu packets read to fill in, %llu verified, %llu written again, disc gone %llu times, back %llu\n",
+		idx, pw->packets_written, pw->blocks_gathered, pw->rmw_reads, pw->packets_verified, pw->rewrites,
+		pw->absences, pw->comebacks);
 	put_disk(pw->disk);
 	pw_devs[idx] = NULL;
 	pw_free(pw);

@@ -9,6 +9,7 @@
 #  - a plain image, with and without -o loop: mounted directly;
 #  - an fstab line (noauto,keyfile=): mount DIR;
 #  - no terminal (as at boot): the passphrase comes from systemd-ask-password;
+#  - mount -o remount,rw of a read-only mount;
 #  - a wrong passphrase: mount fails, nothing stays mounted.
 set -uo pipefail
 BIN=/opt/udf-test/bin
@@ -59,6 +60,18 @@ else
     bad "mount encrypted device ro: $(cat mnt.err)"
 fi
 losetup -d "$loop"
+
+echo "== remount: read-only, then read-write (mount -o remount,rw DIR)"
+if mount -t udf26 -o ro,keyfile=$WORK/key a.img k 2>mnt.err && mounted ro; then
+    if mount -o remount,rw k 2>rem.err && mounted rw; then
+        printf 'after remount\n' > k/remount.txt && rm k/remount.txt && ok "remount,rw: written after the remount"
+    else
+        bad "remount,rw: $(cat rem.err)"
+    fi
+    umount k; sleep 1
+else
+    bad "mount ro for the remount: $(cat mnt.err)"
+fi
 
 echo "== plain image"
 for o in "-o loop" ""; do

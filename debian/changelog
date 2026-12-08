@@ -1,3 +1,19 @@
+udf26 (0.5.3-1) trixie; urgency=medium
+
+  * The udf26 module survives a disc taken out or a drive unplugged while
+    it writes: the drive is released, unconfirmed packets are kept and the
+    same disc, in this or another drive, goes on where it was
+    (udf26.pkt_wait_medium=S, default 3600).
+  * A mount uses the packet layer on every rewritable disc (DVD+RW,
+    DVD-RAM, BD-RE too).
+  * The module reads the disc's size again when the cdrom layer took its
+    1 GB default.
+  * mount.udf26: mount -o remount works.
+  * udf26fs: a write-once disc back after going away mid-write checks what
+    the drive recorded meanwhile and goes on from its next address.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Mon, 07 Dec 2026 23:30:00 -0600
+
 udf26 (0.5.2-1) trixie; urgency=medium
 
   * udf26fs: a disc taken out (or a drive unplugged) while writing is
