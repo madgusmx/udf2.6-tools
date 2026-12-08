@@ -23,6 +23,7 @@
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 
+#ifndef _WIN32            /* Windows: SPTI, in src/win/spti.c */
 int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf,
                 size_t len, unsigned timeout_ms, uint8_t sense[3])
 {
@@ -59,6 +60,7 @@ int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf
     }
     return -EIO;
 }
+#endif
 
 const char *udf_mmc_profile_name(uint16_t p)
 {

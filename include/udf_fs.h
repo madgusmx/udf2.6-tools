@@ -31,6 +31,23 @@
 
 #define UDF_FS_ROOT_INO 1
 
+/* A file's attributes: struct stat on Linux (what FUSE takes); on Windows,
+ * whose struct stat lacks them, the POSIX fields UDF keeps. */
+#ifdef _WIN32
+typedef struct udf_stat {
+    uint64_t        st_dev, st_ino, st_rdev;
+    uint32_t        st_mode, st_nlink;
+    uid_t           st_uid;
+    gid_t           st_gid;
+    int64_t         st_size, st_blocks;
+    int32_t         st_blksize;
+    struct timespec st_atim, st_mtim, st_ctim;
+} udf_stat_t;
+typedef int64_t blkcnt_t;
+#else
+typedef struct stat udf_stat_t;
+#endif
+
 typedef struct udf_fs udf_fs_t;
 
 typedef struct udf_fs_options {
@@ -63,7 +80,7 @@ enum {
 
 /* readdir callback: return non-zero to stop (buffer full). `next` is the
  * offset to resume after this entry. */
-typedef int (*udf_fs_filldir_t)(void *ctx, const char *name, const struct stat *st, off_t next);
+typedef int (*udf_fs_filldir_t)(void *ctx, const char *name, const udf_stat_t *st, off_t next);
 
 int  udf_fs_mount(const char *path, const udf_fs_options_t *opt, udf_fs_t **out);
 int  udf_fs_unmount(udf_fs_t *fs);          /* commits everything */
@@ -74,20 +91,20 @@ void udf_fs_stop_waiting(udf_fs_t *fs);
 bool udf_fs_writable(const udf_fs_t *fs);
 uint32_t udf_fs_block_size(const udf_fs_t *fs);
 
-int  udf_fs_lookup(udf_fs_t *fs, uint64_t parent, const char *name, struct stat *st);
+int  udf_fs_lookup(udf_fs_t *fs, uint64_t parent, const char *name, udf_stat_t *st);
 void udf_fs_forget(udf_fs_t *fs, uint64_t ino, uint64_t nlookup);
-int  udf_fs_getattr(udf_fs_t *fs, uint64_t ino, struct stat *st);
-int  udf_fs_setattr(udf_fs_t *fs, uint64_t ino, const struct stat *attr, int to_set, struct stat *out);
+int  udf_fs_getattr(udf_fs_t *fs, uint64_t ino, udf_stat_t *st);
+int  udf_fs_setattr(udf_fs_t *fs, uint64_t ino, const udf_stat_t *attr, int to_set, udf_stat_t *out);
 int  udf_fs_readlink(udf_fs_t *fs, uint64_t ino, char *buf, size_t size);
 
 /* mode: S_IFREG, S_IFDIR, S_IFIFO, S_IFSOCK (+ permissions) */
 int  udf_fs_mknod(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const char *name,
-                  mode_t mode, struct stat *st);
+                  mode_t mode, udf_stat_t *st);
 int  udf_fs_mkdir(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const char *name,
-                  mode_t mode, struct stat *st);
+                  mode_t mode, udf_stat_t *st);
 int  udf_fs_symlink(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, const char *name,
-                    const char *target, struct stat *st);
-int  udf_fs_link(udf_fs_t *fs, uint64_t ino, uint64_t newparent, const char *newname, struct stat *st);
+                    const char *target, udf_stat_t *st);
+int  udf_fs_link(udf_fs_t *fs, uint64_t ino, uint64_t newparent, const char *newname, udf_stat_t *st);
 int  udf_fs_unlink(udf_fs_t *fs, uint64_t parent, const char *name);
 int  udf_fs_rmdir(udf_fs_t *fs, uint64_t parent, const char *name);
 /* flags: 0 or RENAME_NOREPLACE */

@@ -104,7 +104,7 @@ int          fs_inode_store(udf_fs_t *fs, udf_inode_t *in);
 int          fs_inode_reserve_ads(udf_fs_t *fs, udf_inode_t *in);
 void         fs_inode_free_all(udf_fs_t *fs, udf_inode_t *in);    /* last link gone */
 void         fs_inode_drop(udf_fs_t *fs, udf_inode_t *in);        /* forget the RAM copy */
-void         fs_stat(const udf_fs_t *fs, const udf_inode_t *in, struct stat *st);
+void         fs_stat(const udf_fs_t *fs, const udf_inode_t *in, udf_stat_t *st);
 uint32_t     fs_inline_cap(const udf_fs_t *fs, const udf_inode_t *in);
 uint32_t     fs_perms_from_mode(mode_t mode);
 void         fs_now(struct timespec *t);
