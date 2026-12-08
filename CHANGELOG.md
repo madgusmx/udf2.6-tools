@@ -1,5 +1,17 @@
 # Changes
 
+## 0.5.8 (December 2026)
+
+- DVD-RW in sequential mode (written once, like a DVD-R): `mkudf26` says
+  so and quick-formats it to restricted overwrite (FORMAT UNIT 15h, about
+  a minute), the kernel reads the disc anew, and the file system is made;
+  before, it was refused with a hint to format it elsewhere.
+  `udf-drive --format` does the same; `udf-drive --blank` also takes a
+  DVD-RW (a minimal blank leaves it sequential).
+- Waiting for a drive tolerates "medium not present" for up to three
+  minutes and unit attentions: some drives (a USB Slimtype ES1) say there
+  is no disc while they format one.
+
 ## 0.5.7 (December 2026)
 
 - Optical drives: commands as large as the host adapter takes for SG_IO
