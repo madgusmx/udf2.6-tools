@@ -1,5 +1,18 @@
 # Changes
 
+## 0.5.7 (December 2026)
+
+- Optical drives: commands as large as the host adapter takes for SG_IO
+  (the queue's hardware limit, 1 MiB behind most USB bridges) instead of
+  the kernel's smaller limit for its own requests (128 KiB): the
+  verification after writing, a FUA read that waits for the disc to come
+  round once per command, nearly doubles. A BD-RE DL at 2x: 1.36 MB/s
+  overall before, 2.0 MB/s now (0.9 MB/s with the factory spare areas).
+- Command sizes are powers of two, halved when a drive refuses: they stay
+  on whole ECC blocks (a DVD+RW read in pieces that are not was measured
+  2.6 times slower).
+- Measured speeds in docs/DAMAGED_ZONES.md.
+
 ## 0.5.6 (December 2026)
 
 - BD-RE with spare areas (the drive's defect table, the factory format):
