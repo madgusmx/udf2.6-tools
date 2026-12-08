@@ -4,7 +4,7 @@ udf-drive \- show and prepare an optical drive and its disc for udf2.6-tools
 .SH SYNOPSIS
 .B udf-drive
 [\fB\-\-improve\fR \fIN\fR] [\fB\-\-speed\fR \fIN\fR]
-[\fB\-\-close\fR|\fB\-\-reopen\fR|\fB\-\-blank\fR|\fB\-\-format\fR|\fB\-\-format\-full\fR|\fB\-\-reread\fR]
+[\fB\-\-noeject\fR] [\fB\-\-close\fR|\fB\-\-reopen\fR|\fB\-\-blank\fR|\fB\-\-format\fR|\fB\-\-format\-full\fR|\fB\-\-reread\fR]
 \fIDEVICE\fR
 .SH DESCRIPTION
 Without an action, prints what the driver learns from the drive: the
@@ -31,7 +31,14 @@ BD-RE: format 31h, the whole capacity without spare areas and without
 certification (quick). Most BD-RE come from the factory with spare areas:
 the drive then verifies every write itself, at half the speed, on top of
 the driver's own verification; without them the driver's verification and
-its damaged zones do that work. ERASES the disc.
+its damaged zones do that work. ERASES the disc. Afterwards the kernel is
+made to read the disc anew (see \-\-reread); when it cannot be (not root),
+the disc is ejected and you are asked to put it back.
+.TP
+.B \-\-noeject
+Never eject the disc after removing the spare areas of a BD-RE, when the
+kernel cannot be made to read it anew: only say what to do (drives that
+throw the tray, tests).
 .TP
 .B \-\-format\-full
 DVD-RW: full format to restricted overwrite (15\(en30 minutes): afterwards

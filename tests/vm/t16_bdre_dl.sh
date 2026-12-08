@@ -50,7 +50,7 @@ d=$(readlink -f "$DRIVE")
 # speed, twice verified); the test erases the disc anyway
 if "$BIN/udf-drive" "$d" 2>&1 | grep -q '^spare areas *ON'; then
     echo "== spare areas on: format 31h without them, started $(stamp)"
-    if "$BIN/udf-drive" --format "$d" 2>&1 | sed 's/^/        /'; then
+    if "$BIN/udf-drive" --noeject --format "$d" 2>&1 | sed 's/^/        /'; then
         reregister
         "$BIN/udf-drive" "$d" 2>&1 | grep -q '^spare areas *none' && ok "spare areas removed (format 31h)" \
             || bad "still spare areas after format 31h"

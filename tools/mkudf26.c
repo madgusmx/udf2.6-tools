@@ -115,6 +115,9 @@ static void usage(FILE *f)
         "                         of this machine's memory)\n"
         "  -n, --dry-run          show the layout, write nothing\n"
         "  -f, --force            format even if the device is mounted (dangerous)\n"
+        "      --noeject          a BD-RE with spare areas (removed: the driver verifies and sets\n"
+        "                         damaged zones aside itself): never eject it afterwards, when the\n"
+        "                         kernel cannot be made to read it anew (drives that throw the tray)\n"
         "  -q, --quiet            print nothing but errors\n"
         "  -V, --version          print the version\n"
         "  -h, --help             this help\n"
@@ -273,6 +276,15 @@ static int set_aside(const char *path, const udf_mkfs_layout_t *L, const udf_sur
     return 0;
 }
 
+/* a BD-RE whose spare areas were removed: eject it (or, with --noeject,
+ * make the kernel read it anew) once mkudf26 is done with it, also on error */
+static bool g_noeject;
+static const char *g_spare_path;
+static void spare_done(void)
+{
+    udf_dev_spare_done(g_spare_path, "mkudf26", g_noeject);
+}
+
 int main(int argc, char **argv)
 {
     static const struct option lo[] = {
@@ -287,6 +299,7 @@ int main(int argc, char **argv)
         { "encrypt", no_argument, 0, 'e' }, { "plain", no_argument, 0, 'p' }, { "key-file", required_argument, 0, 'K' },
         { "luks-sector", required_argument, 0, 1001 }, { "argon-memory", required_argument, 0, 'M' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
+        { "noeject", no_argument, 0, 1002 },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
     udf_mkfs_opts_t o = { .udf_rev = 0x0260, .uid = UINT32_MAX, .gid = UINT32_MAX };
@@ -357,6 +370,9 @@ int main(int argc, char **argv)
         case 'e': encrypt = true; break;
         case 'p': plain = true; break;
         case 'K': keyfile = optarg; break;
+        case 1002:
+            g_noeject = true;
+            break;
         case 1001:
             if (parse_u64(optarg, &v) < 0 || v < 512 || v > 4096 || (v & (v - 1))) {
                 fprintf(stderr, "mkudf26: bad encryption unit '%s' (512, 1024, 2048 or 4096)\n", optarg);
@@ -456,6 +472,16 @@ int main(int argc, char **argv)
             close(fd);
             o.create = false;
             o.blocks = 0;
+        }
+    }
+
+    if (!o.dry_run && !o.create && !o.write_once) {
+        int r = udf_dev_remove_spare(path, "mkudf26");
+        if (r < 0)
+            return 1;
+        if (r > 0) {
+            g_spare_path = path;
+            atexit(spare_done);
         }
     }
 

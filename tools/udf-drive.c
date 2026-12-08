@@ -6,6 +6,11 @@
  *   udf-drive --close /dev/sr0
  *   udf-drive --reopen /dev/sr0
  *   udf-drive --reread /dev/sr0      (make the kernel read the disc anew: size, blocks)
+ *   udf-drive --noeject --format /dev/sr0
+ *                                    (BD-RE with spare areas: after removing them the
+ *                                     kernel is made to read the disc anew; when it cannot
+ *                                     be (not root) the disc is ejected, to be put back,
+ *                                     unless --noeject: drives that throw the tray, tests)
  *   udf-drive --blank /dev/sr0       (CD-RW: erase, seconds)
  *   udf-drive --format /dev/sr0      (CD-RW: format in fixed packets, ~20 min;
  *                                     BD-RE: format 31h, the whole capacity without
@@ -84,55 +89,25 @@ static bool mounted(const char *path)
     return yes;
 }
 
-static bool put_sys(const char *file, const char *what)
-{
-    int fd = open(file, O_WRONLY | O_CLOEXEC);
-    if (fd < 0)
-        return false;
-    bool ok = write(fd, what, strlen(what)) == (ssize_t)strlen(what);
-    close(fd);
-    return ok;
-}
+static bool noeject;                            /* --noeject: drives that throw the tray, tests */
+static bool reread_done;                        /* the action took care of the kernel's view */
+#define sr_name udf_dev_sr_name
 
 /* make the kernel read the disc anew: remove the SCSI device, scan its host */
 static void kernel_reread(const char *path)
 {
-    char real[PATH_MAX], link[PATH_MAX], file[PATH_MAX + 64];
-    const char *name;
-    if (!realpath(path, real) || strncmp(real, "/dev/sr", 7)) {
-        printf("  (the kernel may still have the old size: reinsert the disc)\n");
-        return;
-    }
-    name = real + 5;
-    snprintf(file, sizeof(file), "/sys/block/%s/device", name);
-    char *h = realpath(file, link) ? strstr(link, "/host") : NULL;
-    unsigned host;
-    if (!h || sscanf(h, "/host%u", &host) != 1) {
-        printf("  (the kernel may still have the old size: reinsert the disc)\n");
-        return;
-    }
-    snprintf(file, sizeof(file), "/sys/block/%s/device/delete", name);
-    if (!put_sys(file, "1")) {
+    uint64_t bytes = 0;
+    unsigned host = 0;
+    int err = udf_dev_kernel_reread(path, &bytes, &host);
+    if (!err)
+        printf("  the kernel read the disc anew (%s): %llu bytes\n", path, (unsigned long long)bytes);
+    else if (err == -EACCES)
         printf("  the kernel still has the old size and the old blocks: before anything else reads or\n"
                "  writes the disc, as root: echo 1 > /sys/block/%s/device/delete; "
                "echo '- - -' > /sys/class/scsi_host/host%u/scan\n"
-               "  (or take the disc out and put it back)\n", name, host);
-        return;
-    }
-    sleep(2);
-    snprintf(file, sizeof(file), "/sys/class/scsi_host/host%u/scan", host);
-    put_sys(file, "- - -");
-    for (int i = 0; i < 60 && access(path, F_OK); i++)
-        usleep(500000);
-    sleep(2);                                   /* udev names it */
-    uint64_t bytes = 0;
-    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd >= 0 && ioctl(fd, BLKGETSIZE64, &bytes) == 0)
-        printf("  the kernel read the disc anew (%s): %llu bytes\n", path, (unsigned long long)bytes);
+               "  (or take the disc out and put it back)\n", sr_name(path), host);
     else
-        printf("  the drive was registered again; %s %s\n", path, fd < 0 ? "is not back yet" : "has no readable size yet");
-    if (fd >= 0)
-        close(fd);
+        printf("  (the kernel may still have the old size: take the disc out and put it back)\n");
 }
 
 static double mono(void)
@@ -214,11 +189,15 @@ static int close_or_reopen(const char *path, bool do_close)
 }
 
 /* BD-RE: format 31h, without spare areas (ERASES the disc) */
-static int format_bd(int fd, const char *path)
+static int format_bd(int fd, const char *path, bool had_spare)
 {
     uint8_t sk[3] = { 0 };
     uint32_t n = 0;
     double t0 = mono();
+    if (had_spare)
+        printf("%s: this BD-RE has spare areas (the drive's defect table): the drive then verifies every\n"
+               "  write itself, at half the speed, on top of this driver's own verification, which also\n"
+               "  sets damaged zones aside. They are removed.\n", path);
     printf("%s: formatting the BD-RE without spare areas (format 31h, no certification)...\n", path);
     fflush(stdout);
     int err = udf_mmc_format_bd_nospare(fd, &n, sk);
@@ -230,6 +209,12 @@ static int format_bd(int fd, const char *path)
     }
     printf("%s: formatted in %.0f s: %u blocks (%.2f GB), no spare areas; now mkudf26\n", path, mono() - t0, n,
            n * 2048.0 / 1e9);
+    if (had_spare) {
+        fflush(stdout);
+        reread_done = true;
+        if (udf_dev_spare_done(path, "udf-drive", noeject))
+            exit(0);                            /* ejected (or the user must act): nothing more to show */
+    }
     return 0;
 }
 
@@ -246,7 +231,7 @@ static int blank_or_format(const char *path, bool format, bool full)
     int err = udf_mmc_probe(fd, &m);
     bool dvdrw = !err && (m.profile == MMC_PROF_DVD_RW_RO || m.profile == MMC_PROF_DVD_RW_SEQ);
     if (!err && format && !full && m.profile == MMC_PROF_BD_RE)
-        return format_bd(fd, path);
+        return format_bd(fd, path, m.spare_areas);
     if (err || (m.profile != MMC_PROF_CD_RW && !(full && dvdrw))) {
         fprintf(stderr, "udf-drive: %s: not a %s\n", path, full ? "CD-RW or DVD-RW" : "CD-RW or BD-RE");
         close(fd);
@@ -311,6 +296,11 @@ int main(int argc, char **argv)
         argv += 2;
         argc -= 2;
     }
+    if (argc >= 3 && !strcmp(argv[1], "--noeject")) {
+        noeject = true;
+        argv++;
+        argc--;
+    }
     if (argc == 3 && (!strcmp(argv[1], "--blank") || !strcmp(argv[1], "--format") ||
                       !strcmp(argv[1], "--format-full"))) {
         if (mounted(argv[2])) {
@@ -320,7 +310,8 @@ int main(int argc, char **argv)
         int r = blank_or_format(argv[2], strcmp(argv[1], "--blank") != 0, !strcmp(argv[1], "--format-full"));
         if (r)
             return r;
-        kernel_reread(argv[2]);
+        if (!reread_done)
+            kernel_reread(argv[2]);
         argv[1] = argv[2];
         printf("\n");
     } else if (argc == 3 && (!strcmp(argv[1], "--close") || !strcmp(argv[1], "--reopen"))) {
@@ -340,7 +331,7 @@ int main(int argc, char **argv)
         argv[1] = argv[2];
         printf("\n");
     } else if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: udf-drive [--improve N] [--speed N] [--close|--reopen|--blank|--format|--format-full|--reread] DEVICE\n");
+        fprintf(stderr, "usage: udf-drive [--improve N] [--speed N] [--noeject] [--close|--reopen|--blank|--format|--format-full|--reread] DEVICE\n");
         return 2;
     }
     int fd = open(argv[1], O_RDONLY | O_NONBLOCK);

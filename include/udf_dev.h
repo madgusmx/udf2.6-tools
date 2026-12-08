@@ -246,4 +246,38 @@ int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_param
 /* One line of I/O statistics (counts, blocks, time) into buf. */
 void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len);
 
+/*
+ * Make the kernel read an optical disc anew (its size and its blocks)
+ * after it changed under it: removes the SCSI device and scans its host
+ * again (root). No eject. *bytes (if given) receives the size the kernel
+ * sees now. Returns 0, -EACCES without permission (*host is set to say
+ * what to run), -ENOTSUP for a device that is not /dev/srN.
+ */
+int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host);
+
+/* "srN" of a path to an optical drive (symlinks followed). */
+const char *udf_dev_sr_name(const char *path);
+
+/* Eject the disc (unlocks the tray first). */
+int udf_dev_eject(const char *path);
+
+/*
+ * BD-RE with spare areas (the drive's defect table): say so and format it
+ * without them (31h: the driver verifies every write and sets damaged
+ * zones aside itself, at twice the speed). ERASES the disc. Returns 1 when
+ * it formatted, 0 when there was nothing to do, a negative errno on
+ * failure. Afterwards udf_dev_spare_done() must run once the disc is no
+ * longer used.
+ */
+int udf_dev_remove_spare(const char *path, const char *who);
+
+/*
+ * After the spare areas were removed the kernel still has the old size and
+ * the old place of every block: it is made to read the disc anew (root);
+ * when that cannot be done, the disc is ejected and the user asked to put
+ * it back, unless noeject (drives that throw the tray, tests): then only
+ * what to do is said. Returns 0, or -1 when the user must still act.
+ */
+int udf_dev_spare_done(const char *path, const char *who, bool noeject);
+
 #endif /* UDF_DEV_H */

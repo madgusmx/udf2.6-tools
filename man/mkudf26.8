@@ -141,6 +141,16 @@ Print the layout, write nothing.
 .BR \-f ", " \-\-force
 Format even if the device is mounted. This destroys the mounted file system.
 .TP
+.B \-\-noeject
+A BD-RE formatted with spare areas (the drive's defect table; most come so
+from the factory) has them removed first, with a message: the drive would
+verify every write itself, at half the speed, on top of this driver's own
+verification, which also sets damaged zones aside. Afterwards the disc's
+size and the place of its blocks have changed: the kernel is made to read
+it anew (root); when it cannot be, the disc is ejected and you are asked to
+put it back. With \-\-noeject it is never ejected (drives that throw the
+tray, tests): only what to do is said.
+.TP
 .BR \-q ", " \-\-quiet
 Print only errors.
 .SH EXAMPLES
