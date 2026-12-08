@@ -337,10 +337,13 @@ See [tests/README.md](tests/README.md).
 
 ## Authors
 
-- **Gustavo Guillermo** ([madgusmx](https://github.com/madgusmx)): idea, design, supervision
-  and testing on real drives and discs.
-- **Claude** (Anthropic, Claude Opus 5.5), co-author: development,
-  programming, debugging and testing on real drives and discs.
+- **Gustavo Guillermo** ([madgusmx](https://github.com/madgusmx)): idea,
+  design, supervision and testing on real drives and discs.
+- **Claude Opus** (Anthropic), co-author: development, programming,
+  debugging and automated tests (in virtual machines and on the drives
+  connected to them).
+
+Copyright © 2025–2026 Gustavo Guillermo.
 
 Questions, bugs and ideas: [GitHub issues](https://github.com/madgusmx/udf2.6-tools/issues).
 
