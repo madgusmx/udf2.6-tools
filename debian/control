@@ -2,7 +2,7 @@ Source: udf26
 Section: otherosfs
 Priority: optional
 Maintainer: madgusmx <madgusmx@users.noreply.github.com>
-Build-Depends: debhelper-compat (= 13), dh-sequence-dkms
+Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.6.2
 Homepage: https://github.com/madgusmx/udf2.6-tools
 Vcs-Git: https://github.com/madgusmx/udf2.6-tools.git
@@ -12,7 +12,7 @@ Rules-Requires-Root: no
 Package: udf26
 Architecture: all
 Depends: ${misc:Depends}, gcc, make, libc6-dev, dpkg-dev, libfuse3-dev,
- pkgconf | pkg-config, fuse3
+ pkgconf | pkg-config, fuse3, dkms
 Recommends: linux-headers-amd64 | linux-headers-generic, cryptsetup
 Description: UDF 2.01/2.50/2.60 read-write for disks and optical discs (built on install)
  The source of udf2.6-tools, built on this machine when the package is
