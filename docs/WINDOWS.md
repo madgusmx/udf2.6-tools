@@ -26,10 +26,31 @@ and released apart.
    - `udf26top`: a named pipe instead of the abstract Unix socket.
    - `mkudf26`, `udf-drive`, `udf-inspect`: the same programs over the
      ported device layer.
-2. **Native kernel driver** (later): Visual Studio Build Tools and the WDK
-   in a Windows VM (command line). Test-signed in VMs; installing it on
-   ordinary PCs needs an EV certificate and Microsoft's attestation
-   signing (a decision to take then).
+2. **Native kernel driver** (later, optional): Visual Studio Build Tools
+   and the WDK in a Windows VM (command line). **Not signed by Microsoft**
+   (no certificate: decided December 2026). WinFsp stays the default for
+   everyone; the native driver is for those who want it:
+   - Windows 95/98/ME: installs as it is;
+   - Windows XP and 32-bit Windows 7/10: Windows warns about an unsigned
+     driver; the user accepts;
+   - 64-bit Windows 7/10/11 require signed drivers: test mode with our
+     self-signed certificate (`bcdedit /set testsigning on`, a "Test Mode"
+     mark on the desktop, Secure Boot turned off in the firmware), or
+     signature enforcement disabled at boot (F7, until the next restart).
+     The installer explains it and the user decides.
+
+## WinFsp is bundled
+
+WinFsp is GPLv3 with an exception for free software that allows linking
+with its DLL and redistributing its unmodified installer, provided the
+software is free (ours is GPL-3), shows "WinFsp - Windows File System
+Proxy, Copyright (C) Bill Zissimopoulos" with a link to
+https://github.com/winfsp/winfsp in its user interface and user-facing
+documentation, and is not distributed with proprietary software. Our
+installer carries the official WinFsp MSI and installs it silently (left
+alone when the same or a newer version is there); its driver is signed by
+its author, so Windows 10/11 install it without warnings (Windows 7 needs
+the SHA-2 updates KB4474419 and KB4490628).
 3. **Windows XP, ME, 98, 95** (the Windows "backports"): WinFsp does not
    run on XP, so a native driver (WDK 7.1); 95/98/ME: a VxD on IFSMgr,
    with the Windows 98 DDK. VM templates exist for each.

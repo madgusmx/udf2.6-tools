@@ -6,7 +6,7 @@
 #  - the drive registered again (the kernel sizes the disc anew) and what
 #    the disc says about itself;
 #  - spare areas on (the factory format)? format 31h without them first;
-#  - mkudf26 --check: the whole surface test-written first, damaged
+#  - mkudf26 --check: a test write every few MB across the disc, damaged
 #    stretches set aside (a quick format otherwise: nothing else erased);
 #  - udf26fs fills it with 1000 MB files of random data until the disc is
 #    full, each file's hash taken as it is written; the time per file shows
@@ -61,7 +61,7 @@ fi
 blocks=$("$BIN/udf-drive" "$d" 2>&1 | awk '/^capacity/{print $2}')
 echo "        the kernel sizes it at $(blockdev --getsize64 "$d") bytes; layer 0 ends near block $((blocks / 2))"
 
-echo "== mkudf26 --check (the whole surface test-written), started $(stamp)"
+echo "== mkudf26 --check (a test write every few MB), started $(stamp)"
 t0=$(date +%s)
 if "$BIN/mkudf26" --check -r 2.60 -l "t16 BD-RE DL" "$d" >mk.out 2>&1; then
     ok "mkudf26 --check ($(( ($(date +%s) - t0) / 60 )) min)"
