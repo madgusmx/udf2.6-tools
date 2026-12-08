@@ -335,6 +335,15 @@ tests/run-windows.sh                            # Windows VM: chkdsk and file ha
 
 See [tests/README.md](tests/README.md).
 
+## Authors
+
+- **[madgusmx](https://github.com/madgusmx)**: idea, design, supervision
+  and testing on real drives and discs.
+- **Claude** (Anthropic, Claude Opus 5.5), co-author: development,
+  programming, debugging and testing on real drives and discs.
+
+Questions, bugs and ideas: [GitHub issues](https://github.com/madgusmx/udf2.6-tools/issues).
+
 ## Donations
 
 udf2.6-tools is free software, written in spare time and tested on real
