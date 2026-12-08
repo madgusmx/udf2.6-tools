@@ -337,7 +337,7 @@ See [tests/README.md](tests/README.md).
 
 ## Authors
 
-- **[madgusmx](https://github.com/madgusmx)**: idea, design, supervision
+- **Gustavo Guillermo** ([madgusmx](https://github.com/madgusmx)): idea, design, supervision
   and testing on real drives and discs.
 - **Claude** (Anthropic, Claude Opus 5.5), co-author: development,
   programming, debugging and testing on real drives and discs.
