@@ -39,6 +39,19 @@ driver spreads the wear and steps around what fails.
    write speed (the drive writes, waits a turn, reads back, compares).
    Default: no spare areas; `mkudf26 --spare` for drives where it works.
 
+   **Measured with the spare areas on (December 2026).** A BD-RE DL left
+   with its factory format (spare areas: 23259136 blocks instead of about
+   24438784) in a Panasonic UJ260 over USB, at 2x, filled with 1000 MB
+   files by `udf26fs` (t16): WRITE(10) of 128 KiB took 66 ms each (2.0 MB/s
+   while writing), our FUA read-back 75 ms each (1.7 MB/s), so about
+   0.9 MB/s overall, roughly 19 minutes per gigabyte. Writing and verifying
+   did not step on each other (separate turns); every block was simply
+   verified twice, once by the drive and once by the driver. That is why
+   the hardware spare areas stay off: the driver's verification and its
+   damaged zones already cover what they do. Before a long test or use,
+   check that `udf-drive` reports the full capacity; a BD-RE with spare
+   areas is formatted again quickly without them (format type 31h).
+
 ## Writing
 
 - **Verify after write (default on optical media; `-o noverify`).** After a
