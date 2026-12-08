@@ -37,5 +37,16 @@ for t in mkudf26 udf-inspect udf-drive; do
     $CC $CFLAGS -static -o "$OUT/$t.exe" "tools/$t.c" $objs -lbcrypt 2> "$OBJ/$t.log" || { cat "$OBJ/$t.log"; exit 1; }
     [ -s "$OBJ/$t.log" ] && { cat "$OBJ/$t.log"; warn=1; }
 done
+# udf26fs on WinFsp: its headers (WINFSP_SDK: the "inc" of WinFsp's
+# developer files); its DLL is loaded at run time from WinFsp's installation
+# folder (FspLoad), not linked
+WINFSP_SDK=${WINFSP_SDK:-investigacion/windows/winfsp-sdk}
+if [ -d "$WINFSP_SDK/inc/winfsp" ]; then
+    $CC $CFLAGS -isystem "$WINFSP_SDK/inc" -static -o "$OUT/udf26fs.exe" src/win/udf26fs_win.c $objs \
+        -lbcrypt -ladvapi32 2> "$OBJ/udf26fs.log" || { cat "$OBJ/udf26fs.log"; exit 1; }
+    [ -s "$OBJ/udf26fs.log" ] && { cat "$OBJ/udf26fs.log"; warn=1; }
+else
+    echo "(udf26fs.exe left out: no WinFsp developer files in $WINFSP_SDK)"
+fi
 ls -l "$OUT"/*.exe
 [ $warn -eq 0 ] && echo "== Windows $ARCH $VERSION: built, no warnings" || echo "== Windows $ARCH $VERSION: built WITH WARNINGS"
