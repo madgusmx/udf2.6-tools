@@ -1,5 +1,31 @@
 # Changes
 
+## 0.5.2 (December 2026)
+
+- udf26fs survives a disc taken out or a drive unplugged while writing: the
+  drive is released (its tray opens), everything not yet written stays in
+  RAM, and the same disc is looked for every two seconds at its path and in
+  every optical drive, recognized by a fingerprint of its primary volume
+  descriptor (decrypted, on an encrypted disc). It goes on where it was; a
+  commit the disc went away in is written again whole (what the drive's own
+  buffer held went with it). Another disc is not taken. Writes wait
+  `-o wait_medium=S` (default an hour, 0 no limit), an application's read
+  two minutes. Tested on images (plain and encrypted) and on a real drive
+  with its tray forced open in the middle of a 400 MB write.
+- Nothing is given up on time alone: a medium that went away, a failing
+  commit and unmounting all need six real attempts as well as the time
+  (whichever comes last; after a suspend or hibernation the time may pass
+  with no attempt made); past the time the last looks are 20 s apart.
+- The FUSE mount is named `udf26:/dev/srN`: systemd no longer unmounts it
+  when the disc goes away.
+- A drive becoming ready (a disc just put in) or background-formatting a
+  DVD+RW is waited for, at open and on every command; unmounting does not
+  give up on a drive that is only not ready yet.
+- `sudo udf26fs`: the mount is open to every user (`allow_other`; the
+  kernel still checks permissions) and files with no owner recorded belong
+  to the user who ran sudo.
+- mkudf26: `-L` for the label, as in other `mkfs.*` programs.
+
 ## 0.5.1 (December 2026)
 
 - udf26fs: writers stay throttled while commits fail; after two minutes of

@@ -19,6 +19,7 @@
 #ifndef UDF_DEV_H
 #define UDF_DEV_H
 
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -97,6 +98,27 @@ typedef struct udf_dev {
     uint32_t        crypt_unit;     /* encryption unit (LUKS2 sector size), bytes */
     uint64_t        crypt_tweak;    /* the segment's iv_tweak */
 
+    /* The medium or the drive gone (disc taken out, USB drive unplugged):
+     * the drive is released (its tray can be opened) and the same disc is
+     * waited for, at its path or in another drive, recognized by the
+     * fingerprint of its primary volume descriptor; then work goes on. */
+    char           *path;           /* as opened */
+    pthread_mutex_t absent_mu;
+    bool            absent_mu_ok;
+    atomic_bool     absent;         /* released, waiting for the medium */
+    atomic_bool     stop_waiting;   /* unmounting: wait no more */
+    atomic_uint     generation;     /* +1 each time the medium comes back */
+    unsigned        wait_medium_s;  /* writes wait this long for the medium (0: no limit; default 3600) */
+    unsigned        wait_read_s;    /* an application's read waits this long (default 120) */
+    bool            have_ident;
+    uint64_t        ident_lba;      /* block of the primary volume descriptor */
+    uint8_t         ident[32];      /* its SHA-256 */
+    atomic_uint_fast64_t absences, comebacks;
+    uint64_t        sim_gone_after; /* tests: after this many writes the medium goes away ... */
+    unsigned        sim_gone_s;     /* ... for this long (UDF_TEST_GONE=WRITES:SECONDS) */
+    uint64_t        sim_gone_until; /* monotonic ns */
+    bool            sim_gone_other; /* ... and comes back as another disc (UDF_TEST_GONE=W:S:other) */
+
     /* Statistics */
     atomic_uint_fast64_t reads, writes, blocks_read, blocks_written, errors, syncs;
     atomic_uint_fast64_t ns_read, ns_write, ns_sync;    /* time spent in the medium */
@@ -122,6 +144,14 @@ extern unsigned udf_dev_write_speed_improve;
  * within the limit. */
 int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x);
 
+/* The block of the volume's primary volume descriptor and its contents: the
+ * fingerprint by which a disc that went away is recognized when it comes back. */
+void udf_dev_set_identity(udf_dev_t *dev, uint64_t lba, const void *block);
+/* Unmounting: a medium that is gone is waited for at most 5 more minutes. */
+void udf_dev_stop_waiting(udf_dev_t *dev);
+/* This thread writes (the cache's writer): a medium that went away is waited
+ * for the long time (wait_medium_s), not an application read's wait_read_s. */
+void udf_dev_thread_patient(bool on);
 int  udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t block_size);
 /* DVD-RW written in order: close the session so that any system reads it
  * (see udf_mmc_close_session). 0 if there is nothing to close. */

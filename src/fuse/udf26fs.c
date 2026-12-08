@@ -411,6 +411,7 @@ typedef struct opts {
     char    *spill;
     char    *log;
     char    *keyfile;
+    int      wait_medium;           /* seconds; -1: default */
 } opts_t;
 
 #define OPT(t, p) { t, offsetof(opts_t, p), 1 }
@@ -437,6 +438,7 @@ static const struct fuse_opt OPT_SPEC[] = {
     OPT("spill=%s", spill),
     OPT("log=%s", log),
     OPT("keyfile=%s", keyfile),
+    OPT("wait_medium=%d", wait_medium),
     OPT("-h", show_help),
     OPT("--help", show_help),
     OPT("-V", show_version),
@@ -488,7 +490,8 @@ static void usage(void)
            "  -o speed=N       optical write speed: the fastest the disc offers up to Nx (default: the\n"
            "                   slowest it offers, at most 4x on DVD and BD; 0 = the drive's choice)\n"
            "  -o improve[=N]   N steps (default 1) above the slowest speed offered\n"
-           "  -o uid=N,gid=N   owner shown for files with no owner recorded (default: you)\n"
+           "  -o uid=N,gid=N   owner shown for files with no owner recorded (default: you; under\n"
+           "                   sudo, the user who ran sudo)\n"
            "  -o commit=SEC    commit changes at most SEC seconds after they are made (default 30)\n"
            "  -o cache=MB      changes kept in RAM before writes wait for a commit (default 512)\n"
            "  -o spill=DIR     let changes beyond the RAM limit overflow into a file in DIR\n"
@@ -501,8 +504,11 @@ static void usage(void)
            "  -o read_near=MB    a read this close to where a stream ended continues it (default 2)\n"
            "  -o log=FILE      append messages to FILE (they are discarded in the background)\n"
            "  -o keyfile=FILE  an encrypted medium (LUKS2): the passphrase is FILE's whole contents\n"
+           "  -o wait_medium=S a disc taken out (or a drive unplugged) is waited for this long, then\n"
+           "                   writes fail (default 3600; 0: no limit); the same disc put back, in\n"
+           "                   this or another drive, goes on where it was\n"
            "                   (default: asked at the terminal)\n"
-           "  -o allow_other   let other users access the mount (see fuse(8))\n"
+           "  -o allow_other   let other users access the mount (see fuse(8); always when run as root)\n"
            "  -f               stay in the foreground\n"
            "  -d               debug: foreground, print every FUSE request\n"
            "  -s               single-threaded\n"
@@ -520,7 +526,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     struct fuse_args args = FUSE_ARGS_INIT(argc, argv);
-    opts_t o = { .uid = -1, .gid = -1, .speed = -1 };
+    opts_t o = { .uid = -1, .gid = -1, .speed = -1, .wait_medium = -1 };
     if (fuse_opt_parse(&args, &o, OPT_SPEC, opt_proc) == -1)
         return 2;
     if (o.show_version) {
@@ -540,8 +546,19 @@ int main(int argc, char **argv)
         fuse_opt_add_arg(&args, "-d");
     }
     char fsname[PATH_MAX + 16];
-    snprintf(fsname, sizeof(fsname), "-ofsname=%s,subtype=udf26,default_permissions", o.device);
+    snprintf(fsname, sizeof(fsname), "-ofsname=udf26:%s,subtype=udf26,default_permissions", o.device);
     fuse_opt_add_arg(&args, fsname);
+    /* Mounted by root (sudo udf26fs ...): everyone may enter, as with any
+     * disk (the kernel still checks each file's permissions), and files
+     * with no owner recorded belong to the user who ran sudo. */
+    if (geteuid() == 0) {
+        fuse_opt_add_arg(&args, "-oallow_other");
+        const char *su = getenv("SUDO_UID"), *sg = getenv("SUDO_GID");
+        if (o.uid < 0 && su && *su)
+            o.uid = atoi(su);
+        if (o.gid < 0 && sg && *sg)
+            o.gid = atoi(sg);
+    }
     if (o.ro)
         fuse_opt_add_arg(&args, "-oro");
     if (o.speed >= 0)
@@ -621,6 +638,8 @@ int main(int argc, char **argv)
                 udf_dev_crypt_why()[0] ? udf_dev_crypt_why() : strerror(-err));
         goto report;
     }
+    if (o.wait_medium >= 0)
+        udf_fs_set_wait_medium(g_fs, (unsigned)o.wait_medium);
     if (!o.ro && !udf_fs_writable(g_fs))
         fprintf(stderr, "udf26fs: %s is mounted read-only (see the messages above)\n", o.device);
     if (!udf_fs_writable(g_fs))
@@ -670,6 +689,7 @@ signals:
 destroy:
     fuse_session_destroy(se);
 unmount_udf:
+    udf_fs_stop_waiting(g_fs);              /* a disc taken out: 5 more minutes, then give up */
     err = udf_fs_unmount(g_fs);             /* writes everything, closes the volume */
     if (err) {
         fprintf(stderr, "udf26fs: final commit of %s failed: %s\n", o.device, strerror(-err));

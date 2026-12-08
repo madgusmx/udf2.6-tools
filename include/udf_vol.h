@@ -127,6 +127,7 @@ typedef struct udf_vol {
     uint32_t       mvds_loc, mvds_len, rvds_loc, rvds_len;   /* blocks */
 
     uint8_t       *pvd, *lvd, *iuvd;     /* raw descriptors (one block each) */
+    uint32_t       pvd_lba;              /* where the primary volume descriptor was read */
     uint32_t       lvd_loc;
     udf_part_t     parts[UDF_MAX_PARTS];
     uint32_t       part_loc[UDF_MAX_PARTS];

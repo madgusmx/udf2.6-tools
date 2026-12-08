@@ -67,6 +67,10 @@ typedef int (*udf_fs_filldir_t)(void *ctx, const char *name, const struct stat *
 
 int  udf_fs_mount(const char *path, const udf_fs_options_t *opt, udf_fs_t **out);
 int  udf_fs_unmount(udf_fs_t *fs);          /* commits everything */
+/* A medium that went away: how long writes wait for it (0: no limit), and,
+ * unmounting, that it is waited for at most 5 more minutes. */
+void udf_fs_set_wait_medium(udf_fs_t *fs, unsigned seconds);
+void udf_fs_stop_waiting(udf_fs_t *fs);
 bool udf_fs_writable(const udf_fs_t *fs);
 uint32_t udf_fs_block_size(const udf_fs_t *fs);
 

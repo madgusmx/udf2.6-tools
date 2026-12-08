@@ -109,6 +109,14 @@ How far the stream holding the drive reads ahead (default 4).
 .BI "\-o read_near=" MB
 A read this close to where a stream ended continues that stream (default 2).
 .TP
+.BI "\-o wait_medium=" S
+A disc taken out, or a drive unplugged, while writing: the drive is
+released and the same disc is waited for this long (default 3600 seconds;
+0: no limit). It is recognized by its primary volume descriptor, in this
+drive or another, and work goes on where it was; nothing written is lost.
+Another disc is not taken. An application's read waits two minutes. After
+the wait, writes fail with an I/O error.
+.TP
 .BI "\-o log=" FILE
 Append messages to \fIFILE\fR. In the background they are otherwise
 discarded.
@@ -117,6 +125,10 @@ discarded.
 Let other users access the mount (see
 .BR fuse (8)).
 Permissions are checked by the kernel (default_permissions).
+Always on when udf26fs runs as root: \fBsudo udf26fs /dev/sr0 /mnt\fR is
+open to every user, like any disk; under \fBsudo\fR, files with no owner
+recorded (a freshly made volume's root directory) belong to the user who ran
+it.
 .TP
 .B \-f
 Stay in the foreground.

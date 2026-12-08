@@ -21,6 +21,9 @@
 #define _GNU_SOURCE
 #endif
 
+/* failed attempts before giving up, however much time has passed */
+#define MIN_TRIES 6
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -101,6 +104,7 @@ struct udf_bcache {
     int              last_err;
     uint64_t         last_err_epoch;
     bool             failing;           /* the last commit attempt failed */
+    unsigned         fail_streak;       /* failed commit attempts in a row */
 
     uint64_t         cur_bytes;         /* bytes dirty in the current epoch */
     uint64_t         ram_dirty_bytes;   /* dirty + frozen data held in RAM */
@@ -757,7 +761,9 @@ int udf_bc_throttle(udf_bcache_t *bc, size_t bytes)
             uint64_t now = now_ms();
             if (!since)
                 since = now;
-            else if (now - since >= bc->cfg.throttle_fail_ms) {
+            /* both the time and a few real attempts (whichever comes last):
+             * after a suspend the time may be gone with no attempt made */
+            else if (now - since >= bc->cfg.throttle_fail_ms && bc->fail_streak >= MIN_TRIES) {
                 err = bc->last_err ? bc->last_err : -EIO;
                 break;
             }
@@ -1118,6 +1124,10 @@ static int commit_frozen(udf_bcache_t *bc, uint64_t *written)
     uint64_t sh = bc->dev->align_shift;
     uint64_t maxb = bc->cfg.max_run / bc->bs;
     bool unsynced = false;
+    /* The medium going away and coming back in the middle: what the drive
+     * had taken into its own buffer but not yet recorded is lost with it,
+     * so the whole epoch is written again (it is still all here). */
+    unsigned gen0 = bc->dev ? atomic_load(&bc->dev->generation) : 0;
     int err = 0;
 
     if (fz->n == 0)
@@ -1211,6 +1221,11 @@ static int commit_frozen(udf_bcache_t *bc, uint64_t *written)
 
     if (!err && unsynced)
         err = udf_dev_sync(bc->dev);
+    if (!err && bc->dev && atomic_load(&bc->dev->generation) != gen0) {
+        fprintf(stderr, "udf: the medium came back during a commit: writing all of it again "
+                "(the drive's buffer went with it)\n");
+        err = -EAGAIN;
+    }
 
     if (err)
         mark_failed(fz, 0, fz->n);  /* durability unknown: retry the whole epoch */
@@ -1291,6 +1306,7 @@ static void *writer_main(void *arg)
 {
     udf_bcache_t *bc = arg;
     unsigned stop_failures = 0, stop_attempts = 0;
+    udf_dev_thread_patient(true);       /* a medium that went away: wait the long time */
     uint64_t zones_seen = bc->dev ? udf_dev_zone_blocks(bc->dev) : 0;
 
     pthread_mutex_lock(&bc->mu);
@@ -1365,12 +1381,14 @@ static void *writer_main(void *arg)
             bc->last_err = err;
             bc->last_err_epoch = epoch;
             bc->failing = true;
+            bc->fail_streak++;
             bc->retry_at_ms = now_ms() + bc->backoff_ms;
             bc->backoff_ms = bc->backoff_ms * 2 > bc->cfg.retry_max_ms ? bc->cfg.retry_max_ms
                                                                        : bc->backoff_ms * 2;
         } else {
             bc->committed_epoch = epoch;
             bc->failing = false;
+            bc->fail_streak = 0;
             bc->backoff_ms = bc->cfg.retry_min_ms;
         }
         if (!err && bc->cfg.on_committed) {
@@ -1392,7 +1410,11 @@ static void *writer_main(void *arg)
                 zones_seen = z;
                 stop_failures = 0;
             }
-            if (++stop_failures >= 3 || ++stop_attempts >= 200)
+            /* a drive not ready yet (a disc just put back) is no failure of
+             * the disc: wait for it, within the attempt cap */
+            if (err != -EAGAIN)
+                stop_failures++;
+            if (stop_failures >= MIN_TRIES || ++stop_attempts >= 200)
                 break;
         }
     }
