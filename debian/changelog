@@ -1,3 +1,12 @@
+udf26 (0.5.5-1) trixie; urgency=medium
+
+  * udf26top: the drivers live, as btop shows a system: speed, buffers,
+    commands, errors, what is left to write and its ETA, the messages.
+  * udf26fs answers udf26top on an abstract Unix socket; the module shows
+    its packet devices' counters in /sys/class/pktwrite/stats.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Tue, 08 Dec 2026 12:00:00 -0600
+
 udf26 (0.5.4-1) trixie; urgency=medium
 
   * Debian 12 (Linux 6.1) and 32-bit (i386) systems: the udf26 module

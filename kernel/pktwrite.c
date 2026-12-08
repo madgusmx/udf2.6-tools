@@ -150,6 +150,7 @@ struct pw_dev {
 	atomic_t reads;                         /* reads in flight on the drive below */
 	wait_queue_head_t rwait;
 	u64 absences, comebacks;
+	u64 blocks_read;                        /* asked of this device (udf26top) */
 };
 
 static int pw_major;
@@ -1033,6 +1034,8 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 	case REQ_OP_READ: {
 		struct bio *clone;
 
+		pw->blocks_read += nblk;
+
 		if (pw_overlaps_dirty(pw, blk + pw->coff, nblk) && pw_flush_all(pw)) {
 			st = BLK_STS_IOERR;
 			break;
@@ -1409,12 +1412,41 @@ static ssize_t devices_show(U26_CLASS_CONST struct class *c, U26_CLASS_CONST str
 
 static CLASS_ATTR_WO(add);
 static CLASS_ATTR_WO(remove);
+/* everything udf26top shows, one line per device, as key=value */
+static ssize_t stats_show(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct class_attribute *a, char *buf)
+{
+	int i, len = 0;
+
+	mutex_lock(&pw_ctl);
+	for (i = 0; i < PW_MAX_DEVS; i++) {
+		struct pw_dev *pw = pw_devs[i];
+
+		if (!pw)
+			continue;
+		len += sysfs_emit_at(buf, len,
+				     "name=pktwrite%d lower=%s path=%s profile=%04x packet=%u ro=%d encrypted=%d state=%s "
+				     "blocks=%llu dirty=%u max_dirty=%u written=%llu gathered=%llu filled=%llu verified=%llu "
+				     "rewritten=%llu read=%llu absences=%llu comebacks=%llu error=%d\n",
+				     i, pw->lower_name, pw->path, pw->profile, pw->packet, pw->ro, pw->tfm != NULL,
+				     READ_ONCE(pw->failed) ? "failed" : READ_ONCE(pw->lower) ? "present" : "absent",
+				     pw->disk ? (unsigned long long)(get_capacity(pw->disk) / (PW_BS >> SECTOR_SHIFT)) : 0ULL,
+				     READ_ONCE(pw->ndirty), pw->max_dirty, READ_ONCE(pw->packets_written),
+				     READ_ONCE(pw->blocks_gathered), READ_ONCE(pw->rmw_reads), READ_ONCE(pw->packets_verified),
+				     READ_ONCE(pw->rewrites), READ_ONCE(pw->blocks_read), READ_ONCE(pw->absences),
+				     READ_ONCE(pw->comebacks), READ_ONCE(pw->error));
+	}
+	mutex_unlock(&pw_ctl);
+	return len;
+}
+
 static CLASS_ATTR_RO(devices);
+static CLASS_ATTR_RO(stats);
 
 static struct attribute *pw_class_attrs[] = {
 	&class_attr_add.attr,
 	&class_attr_remove.attr,
 	&class_attr_devices.attr,
+	&class_attr_stats.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(pw_class);

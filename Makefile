@@ -7,7 +7,7 @@
 
 # Project information
 PROJECT_NAME := udf2.6-tools
-VERSION := 0.5.4
+VERSION := 0.5.5
 
 # Compiler and tools
 CC := gcc
@@ -113,7 +113,7 @@ TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/tests/%,$(TEST_SRCS))
 all: $(UDF26FS) tools
 
 # The FUSE driver
-$(UDF26FS): $(OBJ_DIR)/fuse/udf26fs.o $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)
+$(UDF26FS): $(OBJ_DIR)/fuse/udf26fs.o $(OBJ_DIR)/fuse/mon.o $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)
 	$(ECHO) "  LD      $@"
 	$(Q)$(LD) $^ $(LDFLAGS) -o $@
 
@@ -220,7 +220,8 @@ uninstall:
 		rm -f $(BINDIR)/$$(basename $$tool); \
 	done
 	$(Q)rm -f $(DESTDIR)/sbin/mount.udf26
-	$(Q)rm -f $(PREFIX)/share/man/man8/mkudf26.8 $(PREFIX)/share/man/man8/udf26fs.8 $(PREFIX)/share/man/man8/udf26-unlock.8
+	$(Q)rm -f $(PREFIX)/share/man/man8/mkudf26.8 $(PREFIX)/share/man/man8/udf26fs.8 $(PREFIX)/share/man/man8/udf26-unlock.8 \
+		$(PREFIX)/share/man/man8/udf26top.8
 	$(Q)rm -rf $(DOCDIR)
 	$(ECHO) "Uninstallation complete!"
 

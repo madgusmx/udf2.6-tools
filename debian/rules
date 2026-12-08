@@ -17,7 +17,7 @@ override_dh_auto_install:
 	rm -f $(SRC)/kernel/*.o $(SRC)/kernel/*.ko $(SRC)/kernel/*.mod* $(SRC)/kernel/core/*.o \
 		$(SRC)/kernel/modules.order $(SRC)/kernel/Module.symvers
 	install -d debian/udf26/usr/bin debian/udf26/usr/sbin
-	for p in udf26fs mkudf26 udf-drive udf-inspect udf26-unlock; do \
+	for p in udf26fs mkudf26 udf-drive udf-inspect udf26-unlock udf26top; do \
 		ln -s ../lib/udf26/bin/$$p debian/udf26/usr/bin/$$p; done
 	ln -s ../lib/udf26/bin/udf26-unlock debian/udf26/usr/sbin/mount.udf26
 	install -D -m 644 debian/cdrecord-net-archive-keyring.gpg \

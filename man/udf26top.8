@@ -1,0 +1,72 @@
+.TH UDF26TOP 8 "December 2026" "udf2.6-tools" "System Administration"
+.SH NAME
+udf26top \- watch what the udf26 drivers are doing, live
+.SH SYNOPSIS
+.B udf26top
+[\fB\-d\fR \fISECONDS\fR] [\fB\-\-once\fR]
+.SH DESCRIPTION
+Shows, refreshed every second, every
+.BR udf26fs (8)
+mount and every packet device of the
+.B udf26
+kernel module:
+.TP
+.B medium
+the device, the disc or image, the volume and whether it is read-write;
+whether the disc is there or gone (taken out, the drive unplugged) and how
+many times it went and came back; the space used.
+.TP
+.B speed
+what is written to and read from the medium per second, with a graph of
+the last minutes; for udf26fs also what applications write and read.
+.TP
+.B cache and what is left
+what is waiting to be written, how much of the current burst is already on
+the medium, and when the rest will be (ETA, at the recent speed); for
+udf26fs the dirty blocks, the blocks being committed, the RAM and spill
+file they take and the read cache; for the module the packets gathered.
+.TP
+.B commands and errors
+the medium's reads, writes and cache flushes with their average time, the
+busiest filesystem operations with their rate; errors of the medium,
+blocks read back wrong after writing, failed commits, operations answered
+with an error, refusals in damaged zones, waits for room in the cache.
+.TP
+.B messages
+the driver's last messages, coloured: errors red, a disc gone or back
+magenta, warnings yellow.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-delay " " \fISECONDS\fR
+Refresh every \fISECONDS\fR (default 1).
+.TP
+.BR \-1 ", " \-\-once
+Print the state once as plain text and exit (also when the output is not a
+terminal).
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH KEYS
+.TP
+.B q
+Quit.
+.TP
+.BR Tab ", " \(<- ", " \(-> ", " 1 ... 9
+Another mount or packet device.
+.TP
+.B p
+Pause (the screen stays as it is).
+.SH WHERE IT LOOKS
+Each udf26fs listens on the abstract Unix socket
+.I @udf26fs.PID
+(nothing in the filesystem) and answers root, its own user and the owner
+of the mount only. The module's packet devices are read from
+.IR /sys/class/pktwrite/stats ,
+its messages from
+.I /dev/kmsg
+(root, or where dmesg is not restricted).
+.SH SEE ALSO
+.BR udf26fs (8),
+.BR mkudf26 (8),
+.BR udf26\-unlock (8),
+.BR udf\-drive (8)
