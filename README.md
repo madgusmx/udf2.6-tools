@@ -358,7 +358,8 @@ Windows.
 
 <img src="docs/images/paypal-donate-qr.png" alt="PayPal donation QR code" width="128">
 
-In memory of Jörg Schilling, who taught us to burn discs on any Unix.
+In memory of Jörg Schilling, who taught us to burn discs on any Unix.  
+[www.cdrecord.net](https://www.cdrecord.net)
 
 ## License
 
