@@ -6,7 +6,9 @@
  *   udf-drive --close /dev/sr0
  *   udf-drive --reopen /dev/sr0
  *   udf-drive --blank /dev/sr0       (CD-RW: erase, seconds)
- *   udf-drive --format /dev/sr0      (CD-RW: format in fixed packets, ~20 min)
+ *   udf-drive --format /dev/sr0      (CD-RW: format in fixed packets, ~20 min;
+ *                                     BD-RE: format 31h, the whole capacity without
+ *                                     spare areas, quick)
  *   udf-drive --format-full /dev/sr0 (DVD-RW: full format to restricted overwrite;
  *                                     the laser writes the whole disc once, ~15-30 min.
  *                                     Afterwards every block can be rewritten in any
@@ -28,6 +30,10 @@
  * write-once volume: every change is appended) or, formatted in fixed
  * packets with --format (a full format; the drive offers no quick one),
  * in place like a DVD-RW. --blank and --format ERASE the disc.
+ *
+ * A BD-RE formatted with spare areas (most come so from the factory) has
+ * the drive verify every write itself, at half the speed, on top of the
+ * driver's own verification; udf-drive says so, and --format removes them.
  *
  * Part of the UDF FUSE driver. License: GPL-3.0.
  */
@@ -124,6 +130,26 @@ static int close_or_reopen(const char *path, bool do_close)
     return 0;
 }
 
+/* BD-RE: format 31h, without spare areas (ERASES the disc) */
+static int format_bd(int fd, const char *path)
+{
+    uint8_t sk[3] = { 0 };
+    uint32_t n = 0;
+    double t0 = mono();
+    printf("%s: formatting the BD-RE without spare areas (format 31h, no certification)...\n", path);
+    fflush(stdout);
+    int err = udf_mmc_format_bd_nospare(fd, &n, sk);
+    close(fd);
+    if (err) {
+        fprintf(stderr, "udf-drive: %s: failed: %s (drive sense %02X/%02X/%02X)\n", path,
+                err == -EOPNOTSUPP ? "the drive offers no format 31h" : strerror(-err), sk[0], sk[1], sk[2]);
+        return 1;
+    }
+    printf("%s: formatted in %.0f s: %u blocks (%.2f GB), no spare areas; now mkudf26\n", path, mono() - t0, n,
+           n * 2048.0 / 1e9);
+    return 0;
+}
+
 /* CD-RW: blank (minimal) or format in fixed packets of 32 blocks;
  * DVD-RW (full): format 10h in packets of 16 blocks, the whole disc */
 static int blank_or_format(const char *path, bool format, bool full)
@@ -136,8 +162,10 @@ static int blank_or_format(const char *path, bool format, bool full)
     udf_mmc_info_t m;
     int err = udf_mmc_probe(fd, &m);
     bool dvdrw = !err && (m.profile == MMC_PROF_DVD_RW_RO || m.profile == MMC_PROF_DVD_RW_SEQ);
+    if (!err && format && !full && m.profile == MMC_PROF_BD_RE)
+        return format_bd(fd, path);
     if (err || (m.profile != MMC_PROF_CD_RW && !(full && dvdrw))) {
-        fprintf(stderr, "udf-drive: %s: not a %s\n", path, full ? "CD-RW or DVD-RW" : "CD-RW");
+        fprintf(stderr, "udf-drive: %s: not a %s\n", path, full ? "CD-RW or DVD-RW" : "CD-RW or BD-RE");
         close(fd);
         return 1;
     }
@@ -246,6 +274,14 @@ int main(int argc, char **argv)
     printf("\n");
     printf("capacity         %u blocks readable; format descriptor: %u blocks, %s\n",
            m.capacity, m.formatted_blocks, ft[m.formatted_type]);
+    if (m.profile == MMC_PROF_BD_RE && m.formatted_type == 2)
+        printf("spare areas      %s\n", m.spare_areas
+               ? "ON: the drive verifies every write itself (half the speed, on top of the driver's\n"
+                 "                 verification); udf-drive --format removes them (ERASES the disc)"
+               : m.nospare_blocks ? "none (the whole capacity)" : "unknown (the drive offers no format 31h)");
+    if (m.spare_areas)
+        printf("                 %u blocks (%.2f GB) set aside for them\n", m.nospare_blocks - m.formatted_blocks,
+               (m.nospare_blocks - m.formatted_blocks) * 2048.0 / 1e9);
     printf("write unit       %u blocks, aligned from LBA %u\n", m.write_unit, m.align_base);
     if (m.profile == MMC_PROF_DVD_RW_RO)
         printf("quick grow       %s\n", m.fully_formatted ? "not needed (fully formatted: written in any order)"

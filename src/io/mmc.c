@@ -178,7 +178,12 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
                     in->quick_grow = true;
                 else if (f[i + 4] >> 2 == 0x10 && be32(f + i) > in->full_blocks)
                     in->full_blocks = be32(f + i);
+                else if (f[i + 4] >> 2 == 0x31 && be32(f + i) > in->nospare_blocks)
+                    in->nospare_blocks = be32(f + i);
         }
+        if (in->profile == MMC_PROF_BD_RE && in->formatted_type == 2 && in->nospare_blocks &&
+            in->formatted_blocks < in->nospare_blocks)
+            in->spare_areas = true;
         /* a fully formatted DVD-RW reads over its whole size; a quick
          * formatted one only up to what was written */
         if (in->profile == MMC_PROF_DVD_RW_RO && in->disc_status == 2 && in->full_blocks &&
@@ -372,6 +377,35 @@ int udf_mmc_format_packets(int fd, uint32_t packet, uint8_t sense[3])
     uint8_t cdb[6] = { 0x04, 0x11, 0, 0, 0, 0 };
     err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 2, par, sizeof(par), MMC_TIMEOUT, sense);
     return err ? err : udf_mmc_wait_ready(fd, 7200, sense);
+}
+
+int udf_mmc_format_bd_nospare(int fd, uint32_t *blocks, uint8_t sense[3])
+{
+    /* MMC-5 FORMAT UNIT, format type 31h: the largest size offered */
+    uint8_t f[252];
+    uint8_t rf[10] = { 0x23, 0, 0, 0, 0, 0, 0, sizeof(f) >> 8, sizeof(f) & 0xFF, 0 };
+    memset(f, 0, sizeof(f));
+    int err = udf_mmc_cmd(fd, rf, sizeof(rf), 1, f, sizeof(f), MMC_TIMEOUT, sense);
+    if (err)
+        return err;
+    uint32_t n = 0;
+    for (unsigned i = 12; i + 8 <= 4u + f[3] && i + 8 <= sizeof(f); i += 8)
+        if (f[i + 4] >> 2 == 0x31 && be32(f + i) > n)
+            n = be32(f + i);
+    if (!n)
+        return -EOPNOTSUPP;
+    /* header: FOV (the flags are valid), Immed; descriptor: blocks, type
+     * 31h with subtype 0 (no certification), block length 2048 */
+    uint8_t par[12] = { 0, 0x80 | 0x02, 0, 8,
+                        (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n,
+                        0x31 << 2, 0x00, 0x08, 0x00 };
+    uint8_t cdb[6] = { 0x04, 0x11, 0, 0, 0, 0 };
+    err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 2, par, sizeof(par), MMC_TIMEOUT, sense);
+    if (!err)
+        err = udf_mmc_wait_ready(fd, 7200, sense);
+    if (!err && blocks)
+        *blocks = n;
+    return err;
 }
 
 int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3])
