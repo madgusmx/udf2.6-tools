@@ -43,13 +43,10 @@ static inline struct udf26_inode_info *UDF26_I(struct inode *in)
 {
 	return container_of(in, struct udf26_inode_info, vfs_inode);
 }
-static inline unsigned long udf26_ino(u16 pref, u32 lbn)
-{
-	return ((unsigned long)pref << 32 | lbn) + 1;   /* 0 is not a valid inode number */
-}
 
 /* super.c */
 int  udf26_map(struct super_block *sb, u16 pref, u32 lbn, sector_t *block);
+unsigned long udf26_ino(struct super_block *sb, u16 pref, u32 lbn);
 int  udf26_errno(int core_err);
 
 /* inode.c */

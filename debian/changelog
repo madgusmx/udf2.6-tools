@@ -1,3 +1,11 @@
+udf26 (0.5.4-1) trixie; urgency=medium
+
+  * Debian 12 (Linux 6.1) and 32-bit (i386) systems: the udf26 module
+    builds on Linux 6.1 to 6.4 and 6.9 or later, on i386 and amd64.
+  * Recommends the i386 kernel headers as well.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Tue, 08 Dec 2026 10:00:00 -0600
+
 udf26 (0.5.3-1) trixie; urgency=medium
 
   * The udf26 module survives a disc taken out or a drive unplugged while

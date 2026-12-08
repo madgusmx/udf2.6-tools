@@ -20,6 +20,52 @@ and the format of Blu-ray data discs) mount read-only. This project provides:
 The names are chosen so they never collide with `mkudffs`/udftools or with
 other UDF drivers.
 
+## Install
+
+Debian 13 (trixie), 64-bit:
+
+```bash
+sudo sh -c 'wget -qO /usr/share/keyrings/cdrecord-net-archive-keyring.gpg http://debian.cdrecord.net/cdrecord-net-archive-keyring.gpg && printf "Types: deb\nURIs: http://debian.cdrecord.net/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/cdrecord-net-archive-keyring.gpg\n" > /etc/apt/sources.list.d/cdrecord-net.sources && apt-get update && apt-get install -y udf26'
+```
+
+Debian 12 (bookworm), 64-bit or 32-bit (i386):
+
+```bash
+sudo sh -c 'wget -qO /usr/share/keyrings/cdrecord-net-archive-keyring.gpg http://debian.cdrecord.net/cdrecord-net-archive-keyring.gpg && printf "Types: deb\nURIs: http://debian.cdrecord.net/\nSuites: bookworm\nComponents: main\nSigned-By: /usr/share/keyrings/cdrecord-net-archive-keyring.gpg\n" > /etc/apt/sources.list.d/cdrecord-net.sources && apt-get update && apt-get install -y udf26'
+```
+
+The package builds the programs and, with DKMS, the kernel module for the
+running kernel (it needs that kernel's headers: `sudo apt-get install
+linux-headers-$(uname -r)`); later versions come with `apt upgrade`.
+Anywhere else, build from source (see [Building](#building)).
+
+### Distributions
+
+| System | Kernel | 64-bit | 32-bit | udf26fs | Module | Real discs | Status |
+|--------------|--------|:------:|:------:|:-------:|:------:|:----------:|--------|
+| Debian 13 trixie | 6.12 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
+| Debian 12 bookworm | 6.1 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
+| Debian 11 bullseye | 5.10 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | considered: next backport |
+| Debian 10 buster | 4.19 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | considered |
+| Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
+| Ubuntu 24.04 and others on Linux 6.5–6.8 | 6.5–6.8 | ⬜ | ⬜ | ⬜ | ❌ | ⬜ | module refused at build time for now |
+| Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.12) |
+| Windows 11 | | 🔜 | ➖ | | | 🔜 | considered: a driver of its own, next after Linux |
+| Windows 10 | | 🔜 | 🔜 | | | 🔜 | considered |
+| Windows 7 | | 🔜 | 🔜 | | | 🔜 | considered: backport |
+| Windows XP | | 🔜 | 🔜 | | | 🔜 | considered: backport |
+| Windows ME | | ➖ | 🔜 | | | 🔜 | considered: backport |
+| Windows 98 | | ➖ | 🔜 | | | 🔜 | considered: backport |
+| Windows 95 | | ➖ | 🔜 | | | 🔜 | considered: backport |
+
+✅ tested · 🔜 considered, not done yet · ⬜ not considered yet · ❌ not
+supported · ➖ does not exist (Debian 13 has no 32-bit kernel, Windows 11 no
+32-bit edition, Windows 95 to ME no 64-bit one). On Windows the module
+column means its own driver, built on the same portable core. "Tested on
+images" means every test that needs no drive (the module, udf26fs,
+mkudf26, the mount helper, the resilience tests, the unit tests) in
+virtual machines; "real discs" means the optical tests with real drives.
+
 ## Status (December 2026)
 
 Working and tested on disks, USB sticks and image files:
@@ -154,7 +200,8 @@ so that it can be carried back to old kernels where FUSE is not an option.
   volumes, sparable partitions, a duplicate metadata mirror, a volume left
   open
 
-Tested on Debian 13 (Linux 6.12): what the module writes is read the same by
+Tested on Debian 13 (Linux 6.12) and Debian 12 (Linux 6.1), 64-bit and
+32-bit (i386); Linux 6.5 to 6.8 are not supported yet. What the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and
 `udfinfo` finds the volume closed with the free space `df` showed.
 

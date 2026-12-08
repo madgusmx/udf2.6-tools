@@ -13,7 +13,7 @@ Package: udf26
 Architecture: all
 Depends: ${misc:Depends}, gcc, make, libc6-dev, dpkg-dev, libfuse3-dev,
  pkgconf | pkg-config, fuse3, dkms
-Recommends: linux-headers-amd64 | linux-headers-generic, cryptsetup
+Recommends: linux-headers-amd64 | linux-headers-686-pae | linux-headers-686 | linux-headers-generic, cryptsetup
 Description: UDF 2.01/2.50/2.60 read-write for disks and optical discs (built on install)
  The source of udf2.6-tools, built on this machine when the package is
  installed: the programs (into /usr/lib/udf26) and the udf26 kernel module

@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <inttypes.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -262,7 +263,7 @@ static void test_basic_roundtrip(void)
     for (uint64_t l = 90; l < 210; l++) {
         raw_read(f.path, l, b);
         uint32_t want = (l >= 100 && l < 200) ? 1 : 0;
-        CHECK(block_is(b, l, want), "lba %lu has version %u, want %u", l, block_version(b), want);
+        CHECK(block_is(b, l, want), "lba %" PRIu64 " has version %u, want %u", l, block_version(b), want);
     }
     CHECK_OK(fx_close(&f));
 }
@@ -571,10 +572,10 @@ static void test_commit_order(void)
         trace_rec_t *r = &f.trace.v[i];
         if (r->op == UDF_DEV_OP_READ)
             continue;
-        CHECK(k < nw, "unexpected extra device op %d lba %lu", r->op, r->lba);
+        CHECK(k < nw, "unexpected extra device op %d lba %" PRIu64 "", r->op, r->lba);
         if (k < nw)
             CHECK(r->op == want[k].op && r->lba == want[k].lba && r->count == want[k].count,
-                  "op #%zu: got (%d, %lu, %u), want (%d, %lu, %u)", k, r->op, r->lba, r->count,
+                  "op #%zu: got (%d, %" PRIu64 ", %u), want (%d, %" PRIu64 ", %u)", k, r->op, r->lba, r->count,
                   want[k].op, want[k].lba, want[k].count);
         k++;
     }
@@ -601,13 +602,13 @@ static void test_alignment(void)
     for (size_t i = 0; i < f.trace.n; i++) {
         trace_rec_t *r = &f.trace.v[i];
         if (r->op == UDF_DEV_OP_WRITE)
-            CHECK(r->lba % 16 == 0 && r->count % 16 == 0, "unaligned write lba %lu count %u",
+            CHECK(r->lba % 16 == 0 && r->count % 16 == 0, "unaligned write lba %" PRIu64 " count %u",
                   r->lba, r->count);
     }
     for (uint64_t l = 0; l < 128; l++) {
         raw_read(f.path, l, b);
         uint32_t want = (l == 5 || l == 7 || l == 9 || l == 40 || (l >= 60 && l < 100)) ? 1 : 0;
-        CHECK(block_is(b, l, want), "lba %lu has version %u, want %u", l, block_version(b), want);
+        CHECK(block_is(b, l, want), "lba %" PRIu64 " has version %u, want %u", l, block_version(b), want);
     }
     CHECK_OK(fx_close(&f));
 }
@@ -653,7 +654,7 @@ static void test_fill_order(void)
     for (uint64_t l = 0; l < 3100; l++) {
         raw_read(f.path, l, b);
         uint32_t want = (l == 5 || l == 9 || (l >= 100 && l < 3000 && (l - 100) % 37 == 0)) ? 1 : 0;
-        CHECK(block_is(b, l, want), "lba %lu has version %u, want %u", l, block_version(b), want);
+        CHECK(block_is(b, l, want), "lba %" PRIu64 " has version %u, want %u", l, block_version(b), want);
     }
     CHECK_OK(fx_close(&f));
 }
@@ -774,20 +775,20 @@ static void test_spill(void)
     udf_bc_stats_t st;
     udf_bc_get_stats(f.bc, &st);
     note("RAM %lu KiB, spilled %lu KiB", st.ram_dirty_bytes / 1024, st.spill_bytes / 1024);
-    CHECK(st.ram_dirty_bytes <= 1 * MiB, "RAM limit exceeded: %lu", st.ram_dirty_bytes);
-    CHECK(st.spill_bytes >= 7 * MiB, "data did not spill: %lu", st.spill_bytes);
+    CHECK(st.ram_dirty_bytes <= 1 * MiB, "RAM limit exceeded: %" PRIu64 "", st.ram_dirty_bytes);
+    CHECK(st.spill_bytes >= 7 * MiB, "data did not spill: %" PRIu64 "", st.spill_bytes);
 
     for (uint64_t l = 0; l < 4096; l += 7) {
         CHECK_OK(udf_bc_read(f.bc, l, 1, b));
-        CHECK(block_is(b, l, l % 3 ? 1 : 2), "cached lba %lu wrong", l);
+        CHECK(block_is(b, l, l % 3 ? 1 : 2), "cached lba %" PRIu64 " wrong", l);
     }
     CHECK_OK(udf_bc_sync(f.bc));
     udf_bc_get_stats(f.bc, &st);
-    CHECK(st.spill_bytes == 0, "spill not released after commit: %lu", st.spill_bytes);
+    CHECK(st.spill_bytes == 0, "spill not released after commit: %" PRIu64 "", st.spill_bytes);
     for (uint64_t l = 0; l < 4096; l++) {
         raw_read(f.path, l, b);
         if (!block_is(b, l, l % 3 ? 1 : 2)) {
-            CHECK(0, "medium lba %lu has version %u", l, block_version(b));
+            CHECK(0, "medium lba %" PRIu64 " has version %u", l, block_version(b));
             break;
         }
     }
@@ -826,12 +827,12 @@ static void test_throttle(void)
     note("throttle waits: %lu, commits: %lu, RAM in use %lu KiB", st.throttle_waits, st.commits,
          st.ram_dirty_bytes / 1024);
     CHECK(st.throttle_waits > 0, "writer was never throttled");
-    CHECK(st.ram_dirty_bytes <= 1 * MiB + BS, "RAM limit exceeded: %lu", st.ram_dirty_bytes);
+    CHECK(st.ram_dirty_bytes <= 1 * MiB + BS, "RAM limit exceeded: %" PRIu64 "", st.ram_dirty_bytes);
     CHECK_OK(udf_bc_sync(f.bc));
     uint8_t b[BS];
     for (uint64_t l = 0; l < 2048; l += 13) {
         raw_read(f.path, l, b);
-        CHECK(block_is(b, l, 1), "lba %lu has version %u", l, block_version(b));
+        CHECK(block_is(b, l, 1), "lba %" PRIu64 " has version %u", l, block_version(b));
     }
     CHECK_OK(fx_close(&f));
 }
@@ -859,7 +860,7 @@ static void test_throttle_failing(void)
     udf_bc_get_stats(f.bc, &st);
     note("writer stopped after %.2f s with %d, RAM %lu KiB", s, a.err, st.ram_dirty_bytes / 1024);
     CHECK(a.err == -EIO, "the writer got %d, not the medium's error", a.err);
-    CHECK(st.ram_dirty_bytes <= 1 * MiB + BS, "RAM limit exceeded while failing: %lu", st.ram_dirty_bytes);
+    CHECK(st.ram_dirty_bytes <= 1 * MiB + BS, "RAM limit exceeded while failing: %" PRIu64 "", st.ram_dirty_bytes);
     CHECK(s >= 0.3, "the writer did not wait for the medium (%.2f s)", s);
     f.dev.fault_start = f.dev.fault_end = 0;    /* recovers: what was accepted lands */
     for (int i = 0; i < 300; i++) {             /* the background retry, after its back-off */
@@ -1003,7 +1004,7 @@ static void test_destroy_commits(void)
     uint8_t b[BS];
     for (uint64_t l = 0; l < 500; l++) {
         raw_read(f.path, l, b);
-        if (!block_is(b, l, 3)) { CHECK(0, "lba %lu not committed at destroy", l); break; }
+        if (!block_is(b, l, 3)) { CHECK(0, "lba %" PRIu64 " not committed at destroy", l); break; }
     }
     CHECK_OK(fx_close(&f));
 }
@@ -1091,7 +1092,7 @@ static void test_stress(void)
             uint64_t l = (uint64_t)i * STRESS_BLOCKS + (uint64_t)k;
             raw_read(f.path, l, b);
             if (!block_is(b, l, args[i].version[k]) && bad++ < 5)
-                CHECK(0, "medium lba %lu has version %u, want %u", l, block_version(b), args[i].version[k]);
+                CHECK(0, "medium lba %" PRIu64 " has version %u, want %u", l, block_version(b), args[i].version[k]);
         }
     CHECK(bad == 0, "%d blocks wrong on the medium", bad);
     CHECK_OK(fx_close(&f));
@@ -1106,7 +1107,7 @@ static void test_dev_layer(void)
     uint8_t b[BS * 2];
 
     CHECK_OK(udf_dev_open(&d, path, false, BS));
-    CHECK(d.kind == UDF_DEV_IMAGE && d.total_blocks == 100, "kind %d blocks %lu", d.kind, d.total_blocks);
+    CHECK(d.kind == UDF_DEV_IMAGE && d.total_blocks == 100, "kind %d blocks %" PRIu64 "", d.kind, d.total_blocks);
     CHECK(udf_dev_read(&d, 99, 2, b) == -ENOSPC, "read past the end accepted");
     CHECK_OK(udf_dev_read(&d, 98, 2, b));
     CHECK(block_is(b, 98, 0) && block_is(b + BS, 99, 0), "read wrong data");
@@ -1255,7 +1256,7 @@ static void test_dev_write_once(void)
 
     CHECK_OK(udf_dev_open(&d, path, false, BS));
     udf_dev_set_write_once(&d, 40, 200);
-    CHECK(d.total_blocks == 200, "medium did not grow: %lu blocks", d.total_blocks);
+    CHECK(d.total_blocks == 200, "medium did not grow: %" PRIu64 " blocks", d.total_blocks);
     fill_block(b, 10, 5);
     CHECK(udf_dev_write(&d, 10, 1, b) == -EPERM, "rewrite of a written block accepted");
     CHECK(udf_dev_write(&d, 39, 1, b) == -EPERM, "rewrite of the last written block accepted");
@@ -1272,7 +1273,7 @@ static void test_dev_write_once(void)
     udf_dev_close(&d);
 
     CHECK_OK(udf_dev_open(&d, path, true, BS));
-    CHECK(d.total_blocks == 62, "image holds %lu blocks, want 62", d.total_blocks);
+    CHECK(d.total_blocks == 62, "image holds %" PRIu64 " blocks, want 62", d.total_blocks);
     CHECK_OK(udf_dev_read(&d, 50, 1, b));
     CHECK(!memcmp(b, z, BS), "gap not zero-filled");
     CHECK_OK(udf_dev_read(&d, 60, 1, b));

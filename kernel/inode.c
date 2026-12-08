@@ -181,7 +181,7 @@ static int fill_inode(struct inode *in, const u8 *b, const struct u26_fe *fe, u1
 
 struct inode *udf26_iget(struct super_block *sb, u16 pref, u32 lbn)
 {
-	struct inode *in = iget_locked(sb, udf26_ino(pref, lbn));
+	struct inode *in = iget_locked(sb, udf26_ino(sb, pref, lbn));
 	struct buffer_head *bh;
 	struct u26_fe fe;
 	sector_t blk;
@@ -270,7 +270,7 @@ struct inode *udf26_new_inode(struct inode *dir, umode_t mode, u8 ftype)
 		n->f.size = 0;
 		sbi->rw.lv.nfiles++;
 	}
-	in->i_ino = udf26_ino(n->pref, lbn);
+	in->i_ino = udf26_ino(sb, n->pref, lbn);
 	in->i_size = n->f.size;
 	in->i_blocks = 0;
 	udf26_node_from_vfs(in);
