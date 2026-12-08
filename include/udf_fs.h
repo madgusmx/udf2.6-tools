@@ -104,5 +104,9 @@ ssize_t udf_fs_write(udf_fs_t *fs, uint64_t ino, const void *buf, size_t size, o
 
 int  udf_fs_sync(udf_fs_t *fs);             /* commit and wait (fsync) */
 int  udf_fs_statfs(udf_fs_t *fs, struct statvfs *st);
+/* "key value" lines about the volume, the medium and the cache, for
+ * udf26top; never waits for a long operation (the space counts are the
+ * last ones seen then) */
+void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len);
 
 #endif /* UDF_FS_H */

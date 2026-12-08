@@ -16,6 +16,7 @@ and the format of Blu-ray data discs) mount read-only. This project provides:
 | `udf-drive` | Shows what the driver learns from an optical drive (medium, formatting, write unit) |
 | `udf26.ko` | Linux kernel module (experimental): `mount -t udf26`, reads every volume above, writes disks, images and every rewritable disc (DVD-RW and CD-RW through its own packet layer) |
 | `udf26-unlock` | Mounts an encrypted medium (LUKS2) with the kernel module |
+| `udf26top` | Watches the drivers live, as `btop` does: speed, buffers, commands, errors, what is left to write and its ETA, and their messages |
 
 The names are chosen so they never collide with `mkudffs`/udftools or with
 other UDF drivers.
@@ -247,6 +248,19 @@ fusermount3 -u /mnt/stick   # writes everything; wait for udf26fs to exit before
 Options: `-o ro`, `-o force`, `-o uid=N,gid=N` (owner shown for files with
 no owner), `-o commit=SEC`, `-o cache=MB`, `-o spill=DIR`, `-o log=FILE`,
 `-f` (foreground), `-d` (debug). See `man udf26fs` and `man mkudf26`.
+
+### Watching the drivers
+
+```bash
+udf26top            # every udf26fs mount and udf26 packet device; q quits, tab switches
+udf26top --once     # the same once, as plain text (scripts)
+```
+
+It shows the medium (and whether the disc is there or gone), the write
+and read speed with a graph, what is waiting to be written, how much of
+the burst is done and its ETA, the cache, the busiest commands, every
+error counter and the driver's messages in colour. A `udf26fs` mount is
+seen by root and by its owner; the module's messages need root.
 
 ### Encrypted discs (LUKS2)
 

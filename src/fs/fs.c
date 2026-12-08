@@ -879,6 +879,44 @@ int udf_fs_sync(udf_fs_t *fs)
     return fs->rw ? udf_bc_sync(fs->vol->bc) : 0;
 }
 
+void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len)
+{
+    static _Atomic uint64_t total, avail;
+    udf_vol_t *v = fs->vol;
+    udf_dev_t *d = &v->dev;
+    size_t o = 0;
+#define KV(...) do { if (o < len) { int n_ = snprintf(buf + o, len - o, __VA_ARGS__); o += n_ > 0 ? (size_t)n_ : 0; } } while (0)
+#define U(x) ((unsigned long long)(x))
+
+    if (pthread_mutex_trylock(&v->fs_lock) == 0) {
+        total = v->phys_bm.nbits ? v->phys_bm.nbits : v->parts[v->pmaps[v->phys_pref].part].length;
+        avail = udf_vol_data_avail(v);
+        pthread_mutex_unlock(&v->fs_lock);
+    }
+    KV("label %s\nrw %d\nblock_size %u\ntotal_blocks %llu\nfree_blocks %llu\n", v->volume_id, fs->rw ? 1 : 0,
+       fs->bs, U(total), U(avail));
+    KV("medium %s\nwrite_once %d\nmedium_blocks %llu\n",
+       d->have_mmc ? udf_mmc_profile_name(d->mmc.profile) : "image or disk", d->write_once ? 1 : 0, U(d->total_blocks));
+    KV("absent %d\nabsences %llu\ncomebacks %llu\n", atomic_load(&d->absent) ? 1 : 0, U(atomic_load(&d->absences)),
+       U(atomic_load(&d->comebacks)));
+    KV("reads %llu\nwrites %llu\nblocks_read %llu\nblocks_written %llu\nns_read %llu\nns_write %llu\n",
+       U(d->reads), U(d->writes), U(d->blocks_read), U(d->blocks_written), U(d->ns_read), U(d->ns_write));
+    KV("syncs %llu\nns_sync %llu\nerrors %llu\nblocks_verified %llu\nverify_errors %llu\nblocks_filled %llu\n",
+       U(d->syncs), U(d->ns_sync), U(d->errors), U(d->blocks_verified), U(d->verify_errors), U(d->blocks_filled));
+    KV("zone_refusals %llu\nmax_xfer %u\n", U(d->zone_refusals), (unsigned)d->max_xfer);
+    if (v->bc) {
+        udf_bc_stats_t s;
+        udf_bc_get_stats(v->bc, &s);
+        KV("dirty_blocks %llu\nfrozen_blocks %llu\nram_dirty_bytes %llu\nspill_bytes %llu\nclean_bytes %llu\n",
+           U(s.dirty_blocks), U(s.frozen_blocks), U(s.ram_dirty_bytes), U(s.spill_bytes), U(s.clean_bytes));
+        KV("epoch %llu\ncommitted_epoch %llu\ncommits %llu\ncommit_errors %llu\nblocks_committed %llu\n"
+           "throttle_waits %llu\n", U(s.current_epoch), U(s.committed_epoch), U(s.commits), U(s.commit_errors),
+           U(s.blocks_committed), U(s.throttle_waits));
+    }
+#undef KV
+#undef U
+}
+
 int udf_fs_statfs(udf_fs_t *fs, struct statvfs *st)
 {
     LOCK(fs);

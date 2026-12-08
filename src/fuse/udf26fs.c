@@ -35,6 +35,7 @@
 
 #include "udf_dev.h"
 #include "udf_fs.h"
+#include "udf_mon.h"
 
 #ifndef UDF_VERSION
 #define UDF_VERSION "0.4.0"
@@ -44,6 +45,15 @@
 #define MAX_IO  (1u << 20)
 
 static udf_fs_t *g_fs;
+
+/* errors counted for udf26top (a name not found is an answer, not an error) */
+static int mon_reply_err(fuse_req_t req, int err)
+{
+    if (err && err != ENOENT && err != ENODATA)
+        atomic_fetch_add_explicit(&udf_mon_op_errors, 1, memory_order_relaxed);
+    return fuse_reply_err(req, err);
+}
+#define fuse_reply_err mon_reply_err
 
 /* ------------------------------------------------------------------------- */
 /* helpers                                                                   */
@@ -94,6 +104,7 @@ static void op_init(void *userdata, struct fuse_conn_info *conn)
 
 static void op_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
 {
+    udf_mon_op(MON_LOOKUP);
     struct stat st;
     int err = udf_fs_lookup(g_fs, ino_in(parent), name, &st);
     if (err == -ENOENT) {
@@ -109,12 +120,14 @@ static void op_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
 
 static void op_forget(fuse_req_t req, fuse_ino_t ino, uint64_t n)
 {
+    udf_mon_op(MON_FORGET);
     udf_fs_forget(g_fs, ino_in(ino), n);
     fuse_reply_none(req);
 }
 
 static void op_forget_multi(fuse_req_t req, size_t count, struct fuse_forget_data *f)
 {
+    udf_mon_op(MON_FORGET);
     for (size_t i = 0; i < count; i++)
         udf_fs_forget(g_fs, ino_in(f[i].ino), f[i].nlookup);
     fuse_reply_none(req);
@@ -122,6 +135,7 @@ static void op_forget_multi(fuse_req_t req, size_t count, struct fuse_forget_dat
 
 static void op_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_GETATTR);
     (void)fi;
     struct stat st;
     int err = udf_fs_getattr(g_fs, ino_in(ino), &st);
@@ -134,6 +148,7 @@ static void op_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi
 static void op_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to_set,
                        struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_SETATTR);
     (void)fi;
     int set = 0;
     if (to_set & FUSE_SET_ATTR_MODE)      set |= UDF_SET_MODE;
@@ -154,6 +169,7 @@ static void op_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to
 
 static void op_readlink(fuse_req_t req, fuse_ino_t ino)
 {
+    udf_mon_op(MON_READLINK);
     char buf[PATH_MAX + 1];
     int err = udf_fs_readlink(g_fs, ino_in(ino), buf, sizeof(buf));
     if (err)
@@ -164,6 +180,7 @@ static void op_readlink(fuse_req_t req, fuse_ino_t ino)
 
 static void op_mknod(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode, dev_t rdev)
 {
+    udf_mon_op(MON_MKNOD);
     (void)rdev;
     udf_fs_ctx_t c = req_ctx(req);
     struct stat st;
@@ -172,6 +189,7 @@ static void op_mknod(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t
 
 static void op_mkdir(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode)
 {
+    udf_mon_op(MON_MKDIR);
     udf_fs_ctx_t c = req_ctx(req);
     struct stat st;
     reply_entry(req, udf_fs_mkdir(g_fs, &c, ino_in(parent), name, mode, &st), &st);
@@ -179,6 +197,7 @@ static void op_mkdir(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t
 
 static void op_symlink(fuse_req_t req, const char *target, fuse_ino_t parent, const char *name)
 {
+    udf_mon_op(MON_SYMLINK);
     udf_fs_ctx_t c = req_ctx(req);
     struct stat st;
     reply_entry(req, udf_fs_symlink(g_fs, &c, ino_in(parent), name, target, &st), &st);
@@ -186,28 +205,33 @@ static void op_symlink(fuse_req_t req, const char *target, fuse_ino_t parent, co
 
 static void op_link(fuse_req_t req, fuse_ino_t ino, fuse_ino_t newparent, const char *newname)
 {
+    udf_mon_op(MON_LINK);
     struct stat st;
     reply_entry(req, udf_fs_link(g_fs, ino_in(ino), ino_in(newparent), newname, &st), &st);
 }
 
 static void op_unlink(fuse_req_t req, fuse_ino_t parent, const char *name)
 {
+    udf_mon_op(MON_UNLINK);
     fuse_reply_err(req, -udf_fs_unlink(g_fs, ino_in(parent), name));
 }
 
 static void op_rmdir(fuse_req_t req, fuse_ino_t parent, const char *name)
 {
+    udf_mon_op(MON_RMDIR);
     fuse_reply_err(req, -udf_fs_rmdir(g_fs, ino_in(parent), name));
 }
 
 static void op_rename(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_ino_t newparent,
                       const char *newname, unsigned int flags)
 {
+    udf_mon_op(MON_RENAME);
     fuse_reply_err(req, -udf_fs_rename(g_fs, ino_in(parent), name, ino_in(newparent), newname, flags));
 }
 
 static void op_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_OPEN);
     int err = udf_fs_open(g_fs, ino_in(ino), (fi->flags & O_TRUNC) != 0);
     if (err) {
         fuse_reply_err(req, -err);
@@ -220,6 +244,7 @@ static void op_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 static void op_create(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode,
                       struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_CREATE);
     udf_fs_ctx_t c = req_ctx(req);
     struct stat st;
     int err = udf_fs_mknod(g_fs, &c, ino_in(parent), name, (mode & ~S_IFMT) | S_IFREG, &st);
@@ -247,6 +272,7 @@ static void op_create(fuse_req_t req, fuse_ino_t parent, const char *name, mode_
 
 static void op_read(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_READ);
     (void)fi;
     if (size > MAX_IO)
         size = MAX_IO;
@@ -258,24 +284,30 @@ static void op_read(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, stru
     ssize_t n = udf_fs_read(g_fs, ino_in(ino), buf, size, off);
     if (n < 0)
         fuse_reply_err(req, (int)-n);
-    else
+    else {
+        atomic_fetch_add_explicit(&udf_mon_app_read, (uint64_t)n, memory_order_relaxed);
         fuse_reply_buf(req, buf, (size_t)n);
+    }
     free(buf);
 }
 
 static void op_write(fuse_req_t req, fuse_ino_t ino, const char *buf, size_t size, off_t off,
                      struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_WRITE);
     (void)fi;
     ssize_t n = udf_fs_write(g_fs, ino_in(ino), buf, size, off);
     if (n < 0)
         fuse_reply_err(req, (int)-n);
-    else
+    else {
+        atomic_fetch_add_explicit(&udf_mon_app_written, (uint64_t)n, memory_order_relaxed);
         fuse_reply_write(req, (size_t)n);
+    }
 }
 
 static void op_flush(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_FLUSH);
     (void)ino;
     (void)fi;
     fuse_reply_err(req, 0);         /* close(2) does not commit; fsync and unmount do */
@@ -283,12 +315,14 @@ static void op_flush(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 
 static void op_release(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_RELEASE);
     (void)fi;
     fuse_reply_err(req, -udf_fs_release(g_fs, ino_in(ino)));
 }
 
 static void op_fsync(fuse_req_t req, fuse_ino_t ino, int datasync, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_FSYNC);
     (void)ino;
     (void)datasync;
     (void)fi;
@@ -297,6 +331,7 @@ static void op_fsync(fuse_req_t req, fuse_ino_t ino, int datasync, struct fuse_f
 
 static void op_opendir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_OPENDIR);
     struct stat st;
     int err = udf_fs_getattr(g_fs, ino_in(ino), &st);
     if (!err && !S_ISDIR(st.st_mode))
@@ -328,6 +363,7 @@ static int fill_entry(void *ctx, const char *name, const struct stat *st, off_t 
 
 static void op_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_READDIR);
     (void)fi;
     dirbuf_t d = { req, malloc(size), size, 0 };
     if (!d.buf) {
@@ -344,6 +380,7 @@ static void op_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, s
 
 static void op_releasedir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_RELEASEDIR);
     (void)ino;
     (void)fi;
     fuse_reply_err(req, 0);
@@ -351,11 +388,13 @@ static void op_releasedir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info 
 
 static void op_fsyncdir(fuse_req_t req, fuse_ino_t ino, int datasync, struct fuse_file_info *fi)
 {
+    udf_mon_op(MON_FSYNC);
     op_fsync(req, ino, datasync, fi);
 }
 
 static void op_statfs(fuse_req_t req, fuse_ino_t ino)
 {
+    udf_mon_op(MON_STATFS);
     (void)ino;
     struct statvfs sv;
     int err = udf_fs_statfs(g_fs, &sv);
@@ -580,6 +619,7 @@ int main(int argc, char **argv)
      * The block cache starts a writer thread, which a fork would lose: go to
      * the background first, and let the parent report how the mount went.
      */
+    char *mp_abs = realpath(g_mountpoint, NULL);     /* before the background process leaves for / */
     int pfd[2] = { -1, -1 };
     if (!o.foreground) {
         if (pipe(pfd)) {
@@ -674,6 +714,10 @@ int main(int argc, char **argv)
             close(logfd);
     }
 
+    /* after the messages found their place: udf26top follows them from here */
+    if (udf_mon_start(g_fs, o.device, mp_abs ? mp_abs : g_mountpoint, fo.uid))
+        fprintf(stderr, "udf26fs: udf26top will not see this mount\n");
+
     if (o.single) {
         rc = fuse_session_loop(se) ? 1 : 0;
     } else {
@@ -705,5 +749,6 @@ report:
     fuse_opt_free_args(&args);
     free(o.device);
     free(g_mountpoint);
+    free(mp_abs);
     return rc;
 }

@@ -1,5 +1,20 @@
 # Changes
 
+## 0.5.5 (December 2026)
+
+- `udf26top`: watches the drivers live, as `btop` does. For every
+  `udf26fs` mount and every packet device of the module: the medium and
+  whether the disc is there or gone, the write and read speed with a
+  graph, what is waiting to be written, how much of the burst is done and
+  its ETA, the cache (dirty, being committed, RAM, spill file, read
+  cache), the busiest commands with their rate, every error counter and
+  the driver's messages in colour. `--once` prints it as plain text.
+- `udf26fs` answers udf26top on the abstract Unix socket
+  `@udf26fs.<pid>` (root, its user and the mount's owner only) and keeps
+  its last messages; they still go where they went (`-o log=`).
+- The module: `/sys/class/pktwrite/stats`, every packet device's counters
+  as key=value.
+
 ## 0.5.4 (December 2026)
 
 - Debian 12 (Linux 6.1) as well as Debian 13 (6.12), 32-bit (i386) as well
