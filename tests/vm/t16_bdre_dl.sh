@@ -5,6 +5,7 @@
 # Usage: t16_bdre_dl.sh [DRIVE]   (default: the USB MATSHITA BD-MLT UJ260)
 #  - the drive registered again (the kernel sizes the disc anew) and what
 #    the disc says about itself;
+#  - spare areas on (the factory format)? format 31h without them first;
 #  - mkudf26 --check: the whole surface test-written first, damaged
 #    stretches set aside (a quick format otherwise: nothing else erased);
 #  - udf26fs fills it with 1000 MB files of random data until the disc is
@@ -45,6 +46,18 @@ echo "== $DRIVE"
 reregister
 d=$(readlink -f "$DRIVE")
 "$BIN/udf-drive" "$d" 2>&1 | sed 's/^/        /'
+# no hardware spare areas: the drive would verify every write too (half the
+# speed, twice verified); the test erases the disc anyway
+if "$BIN/udf-drive" "$d" 2>&1 | grep -q '^spare areas *ON'; then
+    echo "== spare areas on: format 31h without them, started $(stamp)"
+    if "$BIN/udf-drive" --format "$d" 2>&1 | sed 's/^/        /'; then
+        reregister
+        "$BIN/udf-drive" "$d" 2>&1 | grep -q '^spare areas *none' && ok "spare areas removed (format 31h)" \
+            || bad "still spare areas after format 31h"
+    else
+        bad "format 31h"; exit 1
+    fi
+fi
 blocks=$("$BIN/udf-drive" "$d" 2>&1 | awk '/^capacity/{print $2}')
 echo "        the kernel sizes it at $(blockdev --getsize64 "$d") bytes; layer 0 ends near block $((blocks / 2))"
 

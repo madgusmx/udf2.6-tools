@@ -77,6 +77,9 @@ typedef struct udf_mmc_info {
     uint32_t cd_leadout;        /* CD-R/RW: last possible lead-out start (the physical end), 0 unknown */
     bool     quick_grow;        /* DVD-RW RO: format 13h (quick grow) offered: a closed disc can reopen */
     uint32_t full_blocks;       /* blocks of a full format (10h) the drive offers, 0 unknown */
+    uint32_t nospare_blocks;    /* BD-RE: blocks of format 31h (no spare areas) offered, 0 none */
+    bool     spare_areas;       /* BD-RE formatted with spare areas (fewer blocks than 31h offers):
+                                   the drive verifies every write itself, at half the speed */
     bool     fully_formatted;   /* DVD-RW RO: readable over the whole full-format size (a full
                                    format was done): never quick grown, closed or reformatted */
     const char *why_not;        /* reason when !writable */
@@ -146,5 +149,10 @@ int udf_mmc_blank(int fd, uint8_t sense[3]);
  * blocks (a full format: about 20 minutes at 4x); afterwards it is written
  * in place, anywhere. */
 int udf_mmc_format_packets(int fd, uint32_t packet, uint8_t sense[3]);
+
+/* BD-RE: FORMAT UNIT 31h, the whole capacity without spare areas and
+ * without certification (quick; the drive no longer verifies each write:
+ * the driver does). ERASES the disc. *blocks receives the new capacity. */
+int udf_mmc_format_bd_nospare(int fd, uint32_t *blocks, uint8_t sense[3]);
 
 #endif /* UDF_MMC_H */

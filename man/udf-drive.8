@@ -26,7 +26,12 @@ CD-RW: erase the disc (seconds). ERASES the disc.
 .TP
 .B \-\-format
 CD-RW: format in fixed packets (about 20 minutes), to be written in place
-like a DVD-RW. ERASES the disc.
+like a DVD-RW.
+BD-RE: format 31h, the whole capacity without spare areas and without
+certification (quick). Most BD-RE come from the factory with spare areas:
+the drive then verifies every write itself, at half the speed, on top of
+the driver's own verification; without them the driver's verification and
+its damaged zones do that work. ERASES the disc.
 .TP
 .B \-\-format\-full
 DVD-RW: full format to restricted overwrite (15\(en30 minutes): afterwards
