@@ -1,5 +1,20 @@
 # Changes
 
+## 0.5.6 (December 2026)
+
+- BD-RE with spare areas (the drive's defect table, the factory format):
+  `udf-drive` shows them, and `mkudf26` and `udf-drive --format` say so and
+  remove them (a quick format 31h). With them the drive verifies every
+  write itself, at half the speed, on top of the driver's verification
+  (measured: about 0.9 MB/s at 2x instead of about 2).
+- After a format, blank, close or reopen the kernel is made to read the
+  disc anew (its size and, after a format 31h, the place of every block):
+  the SCSI device is removed and its host scanned again, without
+  ejecting. When it cannot be (not root) the disc is ejected and you are
+  asked to put it back; `--noeject` prevents that. `udf-drive --reread`
+  does it alone. `udf-drive` no longer formats a mounted disc.
+- README: a screenshot of `udf26top`.
+
 ## 0.5.5 (December 2026)
 
 - `udf26top`: watches the drivers live, as `btop` does. For every

@@ -86,9 +86,13 @@ Windows `chkdsk`; volumes written by Windows are read and extended correctly.
 
 Rewritable optical discs (December 2026, tested on real drives):
 
-- **BD-RE**: formatted, with or without spare areas (a quick format without
-  spare, type 31h, gives the most space). `mkudf26` formats it, `udf26fs`
-  writes it in whole 64 KiB clusters; the Linux kernel reads the result.
+- **BD-RE**: `mkudf26` formats it, `udf26fs` writes it in whole 64 KiB
+  clusters; the Linux kernel reads the result. Most BD-RE come from the
+  factory with spare areas (the drive's defect table): the drive then
+  verifies every write itself, at half the speed, on top of the driver's
+  own verification, which also sets damaged zones aside. `mkudf26` and
+  `udf-drive --format` say so and remove them (a quick format 31h, which
+  also gives the most space).
 - **DVD-RW in restricted overwrite**, including a quick-formatted one
   (`dvd+rw-format -f`), which the drive lets you write only in order:
   `udf26fs` extends it as it fills, so no full format is needed. While the
@@ -261,6 +265,22 @@ and read speed with a graph, what is waiting to be written, how much of
 the burst is done and its ETA, the cache, the busiest commands, every
 error counter and the driver's messages in colour. A `udf26fs` mount is
 seen by root and by its owner; the module's messages need root.
+
+![udf26top watching udf26fs while it writes](docs/images/udf26top.png)
+
+### After a format: the kernel reads the disc anew
+
+Removing the spare areas of a BD-RE changes the disc's size and the place
+of every block, and a format, blank, close or reopen changes its size; the
+kernel keeps the old ones (as do the kernel's udf, the module, `blkid` and
+the page cache) until it reads the disc again, and what is written with the
+old geometry is lost once it does. `mkudf26` and `udf-drive` therefore make
+the kernel read the disc anew themselves, without ejecting (the SCSI device
+is removed and its host scanned again; this needs root). When they cannot,
+the disc is ejected and you are asked to put it back; `--noeject` prevents
+that for drives that throw the tray, and then only says what to run.
+`udf-drive --reread /dev/srN` does it on its own. `udf26fs` itself is not
+affected: it asks the drive.
 
 ### Encrypted discs (LUKS2)
 

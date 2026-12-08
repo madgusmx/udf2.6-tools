@@ -9,6 +9,8 @@
 #endif
 
 #include <errno.h>
+#include <limits.h>
+#include <linux/cdrom.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -1671,4 +1673,132 @@ int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_param
     *data_off = l.data_offset / block_size;
     udf_crypt_wipe(&l, sizeof(l));
     return 0;
+}
+
+/* ---- the kernel's view of an optical disc after it changed ---- */
+
+const char *udf_dev_sr_name(const char *path)
+{
+    static __thread char real[PATH_MAX];
+    if (!realpath(path, real))
+        snprintf(real, sizeof(real), "%s", path);
+    return strrchr(real, '/') ? strrchr(real, '/') + 1 : real;
+}
+#define sr_name udf_dev_sr_name
+
+static bool put_sys(const char *file, const char *what)
+{
+    int fd = open(file, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    bool ok = write(fd, what, strlen(what)) == (ssize_t)strlen(what);
+    close(fd);
+    return ok;
+}
+
+int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
+{
+    char real[PATH_MAX], link[PATH_MAX], file[PATH_MAX + 64];
+    if (!realpath(path, real) || strncmp(real, "/dev/sr", 7))
+        return -ENOTSUP;
+    const char *name = real + 5;
+    snprintf(file, sizeof(file), "/sys/block/%s/device", name);
+    char *h = realpath(file, link) ? strstr(link, "/host") : NULL;
+    unsigned hn;
+    if (!h || sscanf(h, "/host%u", &hn) != 1)
+        return -ENOTSUP;
+    if (host)
+        *host = hn;
+    snprintf(file, sizeof(file), "/sys/block/%s/device/delete", name);
+    if (!put_sys(file, "1"))
+        return -EACCES;
+    sleep(2);
+    snprintf(file, sizeof(file), "/sys/class/scsi_host/host%u/scan", hn);
+    put_sys(file, "- - -");
+    for (int i = 0; i < 60 && access(path, F_OK); i++)
+        usleep(500000);
+    sleep(2);                                   /* udev names it */
+    if (bytes) {
+        *bytes = 0;
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            if (ioctl(fd, BLKGETSIZE64, bytes) < 0)
+                *bytes = 0;
+            close(fd);
+        }
+    }
+    return 0;
+}
+
+int udf_dev_eject(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    ioctl(fd, CDROM_LOCKDOOR, 0);
+    int err = ioctl(fd, CDROMEJECT, 0) < 0 ? -errno : 0;
+    close(fd);
+    return err;
+}
+
+int udf_dev_remove_spare(const char *path, const char *who)
+{
+    char real[PATH_MAX];
+    if (!realpath(path, real) || strncmp(real, "/dev/sr", 7))
+        return 0;                               /* not an optical drive (the caller says what is wrong) */
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    udf_mmc_info_t m;
+    if (udf_mmc_probe(fd, &m) || !m.spare_areas) {
+        close(fd);
+        return 0;
+    }
+    fprintf(stderr,
+            "%s: %s: this BD-RE has spare areas (the drive's defect table, %.2f GB set aside): the\n"
+            "  drive then verifies every write itself, at half the speed, on top of this driver's own\n"
+            "  verification, which also sets damaged zones aside. They are removed (format 31h, quick).\n",
+            who, path, (m.nospare_blocks - m.formatted_blocks) * 2048.0 / 1e9);
+    uint8_t sk[3] = { 0 };
+    uint32_t n = 0;
+    int err = udf_mmc_format_bd_nospare(fd, &n, sk);
+    close(fd);
+    if (err) {
+        fprintf(stderr, "%s: %s: format 31h failed: %s (drive sense %02X/%02X/%02X)\n", who, path,
+                err == -EOPNOTSUPP ? "the drive offers no format 31h" : strerror(-err), sk[0], sk[1], sk[2]);
+        return err;
+    }
+    fprintf(stderr, "%s: %s: spare areas removed: %u blocks (%.2f GB)\n", who, path, n, n * 2048.0 / 1e9);
+    return 1;
+}
+
+int udf_dev_spare_done(const char *path, const char *who, bool noeject)
+{
+    /* first make the kernel read it anew (root); only when that cannot be
+     * done is the user asked to take the disc out and put it back */
+    uint64_t bytes = 0;
+    unsigned host = 0;
+    int err = udf_dev_kernel_reread(path, &bytes, &host);
+    if (!err) {
+        fprintf(stderr, "%s: %s: the kernel read the disc anew: %llu bytes\n", who, path,
+                (unsigned long long)bytes);
+        return 0;
+    }
+    if (!noeject) {
+        int e = udf_dev_eject(path);
+        if (!e) {
+            fprintf(stderr, "%s: %s: the disc was ejected: put it back in. Its size and the place of its\n"
+                            "  blocks changed, and the system reads them anew only then.\n", who, path);
+            return -1;
+        }
+        fprintf(stderr, "%s: %s: cannot eject the disc (%s)\n", who, path, strerror(-e));
+    }
+    fprintf(stderr, "%s: %s: the system still has the old size and the old place of every block: before\n"
+                    "  anything else reads or writes the disc, take it out and put it back", who, path);
+    if (err == -EACCES)
+        fprintf(stderr, ", or as root:\n  echo 1 > /sys/block/%s/device/delete; "
+                        "echo '- - -' > /sys/class/scsi_host/host%u/scan\n", sr_name(path), host);
+    else
+        fprintf(stderr, "\n");
+    return -1;
 }

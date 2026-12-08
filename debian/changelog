@@ -1,3 +1,12 @@
+udf26 (0.5.6-1) trixie; urgency=medium
+
+  * BD-RE spare areas shown and removed (format 31h): the drive no longer
+    verifies every write a second time.
+  * The kernel reads the disc anew after a format, blank, close or reopen;
+    the disc is ejected only when that cannot be done (--noeject).
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Tue, 08 Dec 2026 14:00:00 -0600
+
 udf26 (0.5.5-1) trixie; urgency=medium
 
   * udf26top: the drivers live, as btop shows a system: speed, buffers,
