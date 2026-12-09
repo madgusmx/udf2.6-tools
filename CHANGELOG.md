@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.11 (December 2026)
+
+- `udf26top`: the speed line is cut at its panel's edge instead of
+  running into the next one; shorter labels (`% BURST WR`, `% BURST VR`).
+
 ## 0.5.10 (December 2026)
 
 - The RAM held for changes not yet on the medium is a tenth of the

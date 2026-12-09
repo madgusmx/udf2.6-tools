@@ -820,18 +820,31 @@ static void draw(void)
             if (s->hw[i] > max) max = s->hw[i];
             if (s->hr[i] > max) max = s->hr[i];
         }
-        AT(top + 1, c);
+        /* one line each, cut at the panel's edge (never into the next panel) */
+        char ln[160];
+        int x = c, left = w;
+        snprintf(ln, sizeof(ln), "▲ write %s/s", human(s->wr, a, sizeof(a)));
+        AT(top + 1, x);
         FG(C_W);
-        out("▲ write %s/s", human(s->wr, a, sizeof(a)));
-        FG(C_R);
-        out("   ▼ read %s/s", human(s->rd, b, sizeof(b)));
+        text(ln, left);
+        left -= (int)strlen(ln) - 2;    /* ▲ is 3 bytes, 1 column */
+        x = c + w - left;
+        if (left > 3) {
+            if (s->fuse)
+                snprintf(ln, sizeof(ln), "   ▼ read %s/s (fs %s, vr %s)", human(s->rd, a, sizeof(a)),
+                         human(s->rd - s->ver, b, sizeof(b)), human(s->ver, d, sizeof(d)));
+            else
+                snprintf(ln, sizeof(ln), "   ▼ read %s/s", human(s->rd, a, sizeof(a)));
+            AT(top + 1, x);
+            FG(C_R);
+            text(ln, left);
+        }
         if (s->fuse) {
-            FG(C_DIM);
-            out(" (files %s/s, ", human(s->rd - s->ver, a, sizeof(a)));
-            out("verify %s/s)", human(s->ver, b, sizeof(b)));
+            snprintf(ln, sizeof(ln), "apps: wr %s/s, rd %s/s (%.0f s avg)", human(s->appw, a, sizeof(a)),
+                     human(s->appr, b, sizeof(b)), RATE_WIN);
             AT(top + 2, c);
-            out("apps: write %s/s, read %s/s  (%.0f s average)", human(s->appw, a, sizeof(a)),
-                human(s->appr, b, sizeof(b)), RATE_WIN);
+            FG(C_DIM);
+            text(ln, w);
         }
         RESET;
         int gh = (h1 - 4) / 2;
@@ -846,12 +859,12 @@ static void draw(void)
         int r = r2 + 1, c = 2, w = lw - 4;
         double pend = (double)pending_bytes(s), done = burst_done(s);
         double eta = s->avg_w > 1 ? pend / s->avg_w : -1;
-        snprintf(e, sizeof(e), "%s  (%.0f%% of this burst written)", human(pend, a, sizeof(a)), done * 100);
+        snprintf(e, sizeof(e), "%s (%.0f%% BURST WR)", human(pend, a, sizeof(a)), done * 100);
         kv_line(r++, c, w, "to write", e, pend > 0 ? C_WARN : C_OK);
         bar(r++, c, w, done);
         if (s->fuse && num(s, "verify")) {
             double vd = burst_verified(s);
-            snprintf(e, sizeof(e), "%.0f%% of this burst read back right, at %s/s", vd * 100,
+            snprintf(e, sizeof(e), "%.0f%% BURST VR, %s/s", vd * 100,
                      human(s->ver, a, sizeof(a)));
             kv_line(r++, c, w, "verified", e, vd < 1 ? C_WARN : C_OK);
             bar(r++, c, w, vd);
