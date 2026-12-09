@@ -138,6 +138,7 @@ typedef struct udf_bc_stats {
     uint64_t frozen_blocks;     /* being committed */
     uint64_t ram_dirty_bytes;   /* dirty or frozen data held in RAM */
     uint64_t spill_bytes;       /* dirty or frozen data held in the spill file */
+    int      verify;            /* written blocks are read back and compared */
     uint64_t clean_bytes;       /* read cache */
     uint64_t current_epoch;
     uint64_t committed_epoch;   /* highest epoch fully on the medium */

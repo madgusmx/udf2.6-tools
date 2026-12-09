@@ -1,5 +1,14 @@
 # Changes
 
+## 0.5.10 (December 2026)
+
+- The RAM held for changes not yet on the medium is a tenth of the
+  machine's memory, at least 512 MiB and at most 4 GiB (`-o cache=MB`
+  still sets it).
+- `udf26top`: speeds averaged over 4 seconds; the read speed is split
+  into file reads and verification reads; a bar shows how much of the
+  current burst has been read back and found right.
+
 ## 0.5.9 (December 2026)
 
 - `mkfs.udf26` (a link to `mkudf26`): `mkfs -t udf26 DEVICE` works.

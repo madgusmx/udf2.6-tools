@@ -909,6 +909,7 @@ void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len)
         udf_bc_get_stats(v->bc, &s);
         KV("dirty_blocks %llu\nfrozen_blocks %llu\nram_dirty_bytes %llu\nspill_bytes %llu\nclean_bytes %llu\n",
            U(s.dirty_blocks), U(s.frozen_blocks), U(s.ram_dirty_bytes), U(s.spill_bytes), U(s.clean_bytes));
+        KV("verify %d\n", s.verify);
         KV("epoch %llu\ncommitted_epoch %llu\ncommits %llu\ncommit_errors %llu\nblocks_committed %llu\n"
            "throttle_waits %llu\n", U(s.current_epoch), U(s.committed_epoch), U(s.commits), U(s.commit_errors),
            U(s.blocks_committed), U(s.throttle_waits));

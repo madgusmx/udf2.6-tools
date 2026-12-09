@@ -51,6 +51,9 @@
 
 typedef struct { char k[32]; char v[192]; } kv_t;
 
+#define RATE_N   64
+#define RATE_WIN 4.0                   /* seconds the shown rates average over */
+
 typedef struct {
     bool     fuse;                      /* udf26fs; else a packet device of the module */
     int      pid;                       /* udf26fs */
@@ -70,8 +73,13 @@ typedef struct {
     int      nh;
     double   oprate[32];
     /* what is left to write */
-    uint64_t burst_base, burst_pending0;
+    uint64_t burst_base, burst_pending0, burst_vbase;
     bool     in_burst;
+    /* the last few samples, for rates averaged over RATE_WIN seconds */
+    double   rt[RATE_N];
+    uint64_t rwr[RATE_N], rrd[RATE_N], rver[RATE_N];
+    int      rn;
+    double   ver;                       /* verify read rate (bytes/s); rd - ver is the file system's */
     double   avg_w;                     /* write rate, smoothed */
     /* messages */
     uint64_t log_seq;
@@ -326,12 +334,13 @@ static void read_kmsg(void)
 static void derive(src_t *s)
 {
     uint64_t bs = s->fuse ? num(s, "block_size") : 2048;
-    uint64_t wr, rd, pend;
+    uint64_t wr, rd, pend, ver = 0;
     if (!bs)
         bs = 2048;
     if (s->fuse) {
         wr = num(s, "blocks_written") * bs;
         rd = num(s, "blocks_read") * bs;
+        ver = num(s, "blocks_verified") * bs;
         pend = (num(s, "dirty_blocks") + num(s, "frozen_blocks")) * bs;
     } else {
         wr = num(s, "written") * num(s, "packet") * bs;
@@ -340,8 +349,32 @@ static void derive(src_t *s)
     }
     if (s->have_prev && s->t > s->pt) {
         double dt = s->t - s->pt;
-        s->wr = (double)(wr - s->pwr) / dt;
-        s->rd = (double)(rd - s->prd) / dt;
+        /* averaged over the last RATE_WIN seconds: one sample alone swings
+         * between nothing and a whole burst */
+        if (s->rn == RATE_N) {
+            memmove(s->rt, s->rt + 1, (RATE_N - 1) * sizeof(s->rt[0]));
+            memmove(s->rwr, s->rwr + 1, (RATE_N - 1) * sizeof(s->rwr[0]));
+            memmove(s->rrd, s->rrd + 1, (RATE_N - 1) * sizeof(s->rrd[0]));
+            memmove(s->rver, s->rver + 1, (RATE_N - 1) * sizeof(s->rver[0]));
+            s->rn--;
+        }
+        s->rt[s->rn] = s->t, s->rwr[s->rn] = wr, s->rrd[s->rn] = rd, s->rver[s->rn] = ver;
+        s->rn++;
+        int o = 0;
+        while (o < s->rn - 2 && s->t - s->rt[o + 1] >= RATE_WIN)
+            o++;
+        double wdt = s->t - s->rt[o];
+        if (o == s->rn - 1 || wdt <= 0) {     /* the first sample in the window: the previous one */
+            s->wr = (double)(wr - s->pwr) / dt;
+            s->rd = (double)(rd - s->prd) / dt;
+            s->ver = 0;
+        } else {
+            s->wr = (double)(wr - s->rwr[o]) / wdt;
+            s->rd = (double)(rd - s->rrd[o]) / wdt;
+            s->ver = (double)(ver - s->rver[o]) / wdt;
+            if (s->ver > s->rd)
+                s->ver = s->rd;
+        }
         if (s->fuse) {
             s->appw = (double)(num(s, "app_written") - s->pappw) / dt;
             s->appr = (double)(num(s, "app_read") - s->pappr) / dt;
@@ -375,6 +408,7 @@ static void derive(src_t *s)
     if (pend && !s->in_burst) {
         s->in_burst = true;
         s->burst_base = wr;
+        s->burst_vbase = ver;
     } else if (!pend) {
         s->in_burst = false;
     }
@@ -405,6 +439,17 @@ static double burst_done(const src_t *s)
         return 1.0;
     double done = (double)(s->pwr - s->burst_base), left = (double)pending_bytes(s);
     return done + left > 0 ? done / (done + left) : 1.0;
+}
+
+/* How much of this burst has been read back and found right. */
+static double burst_verified(const src_t *s)
+{
+    if (!s->in_burst)
+        return 1.0;
+    uint64_t bs = num(s, "block_size") ? num(s, "block_size") : 2048;
+    double v = (double)(num(s, "blocks_verified") * bs - s->burst_vbase);
+    double done = (double)(s->pwr - s->burst_base), left = (double)pending_bytes(s);
+    return done + left > 0 ? (v < done + left ? v / (done + left) : 1.0) : 1.0;
 }
 
 static void collect(void)
@@ -781,9 +826,12 @@ static void draw(void)
         FG(C_R);
         out("   ▼ read %s/s", human(s->rd, b, sizeof(b)));
         if (s->fuse) {
-            AT(top + 2, c);
             FG(C_DIM);
-            out("apps: write %s/s, read %s/s", human(s->appw, a, sizeof(a)), human(s->appr, b, sizeof(b)));
+            out(" (files %s/s, ", human(s->rd - s->ver, a, sizeof(a)));
+            out("verify %s/s)", human(s->ver, b, sizeof(b)));
+            AT(top + 2, c);
+            out("apps: write %s/s, read %s/s  (%.0f s average)", human(s->appw, a, sizeof(a)),
+                human(s->appr, b, sizeof(b)), RATE_WIN);
         }
         RESET;
         int gh = (h1 - 4) / 2;
@@ -801,6 +849,13 @@ static void draw(void)
         snprintf(e, sizeof(e), "%s  (%.0f%% of this burst written)", human(pend, a, sizeof(a)), done * 100);
         kv_line(r++, c, w, "to write", e, pend > 0 ? C_WARN : C_OK);
         bar(r++, c, w, done);
+        if (s->fuse && num(s, "verify")) {
+            double vd = burst_verified(s);
+            snprintf(e, sizeof(e), "%.0f%% of this burst read back right, at %s/s", vd * 100,
+                     human(s->ver, a, sizeof(a)));
+            kv_line(r++, c, w, "verified", e, vd < 1 ? C_WARN : C_OK);
+            bar(r++, c, w, vd);
+        }
         kv_line(r++, c, w, "ETA", pend > 0 ? dur(eta, d, sizeof(d)) : "nothing waiting", pend > 0 ? C_KEY : C_OK);
         if (s->fuse) {
             snprintf(e, sizeof(e), "%s dirty, %s being committed",
