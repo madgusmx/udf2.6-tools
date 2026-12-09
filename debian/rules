@@ -20,6 +20,9 @@ override_dh_auto_install:
 	for p in udf26fs mkudf26 udf-drive udf-inspect udf26-unlock udf26top; do \
 		ln -s ../lib/udf26/bin/$$p debian/udf26/usr/bin/$$p; done
 	ln -s ../lib/udf26/bin/udf26-unlock debian/udf26/usr/sbin/mount.udf26
+	ln -s ../lib/udf26/bin/mkudf26 debian/udf26/usr/sbin/mkfs.udf26
+	install -d debian/udf26/usr/share/man/man8
+	echo ".so man8/mkudf26.8" > debian/udf26/usr/share/man/man8/mkfs.udf26.8
 	install -D -m 644 debian/cdrecord-net-archive-keyring.gpg \
 		debian/udf26/usr/share/keyrings/cdrecord-net-archive-keyring.gpg
 	sed 's/#MODULE_VERSION#/$(DEB_VERSION_UPSTREAM)/' debian/udf26.dkms.conf > $(SRC)/dkms.conf

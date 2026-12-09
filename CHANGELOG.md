@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.9 (December 2026)
+
+- `mkfs.udf26` (a link to `mkudf26`): `mkfs -t udf26 DEVICE` works.
+- Windows (built separately with `scripts/build-win.sh`, not in the
+  Debian package yet): `udf26fs` on WinFsp, `mkudf26`, `udf-drive`,
+  `udf-inspect`; see docs/WINDOWS.md.
+
 ## 0.5.8 (December 2026)
 
 - DVD-RW in sequential mode (written once, like a DVD-R): `mkudf26` says

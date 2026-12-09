@@ -1,3 +1,9 @@
+udf26 (0.5.9-1) trixie; urgency=medium
+
+  * mkfs.udf26, a link to mkudf26: mkfs -t udf26 works.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Tue, 08 Dec 2026 18:10:00 -0600
+
 udf26 (0.5.8-1) trixie; urgency=medium
 
   * DVD-RW in sequential mode: mkudf26 and udf-drive --format quick-format
