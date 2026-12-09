@@ -7,7 +7,7 @@
 
 # Project information
 PROJECT_NAME := udf2.6-tools
-VERSION := 0.5.8
+VERSION := 0.5.9
 
 # Compiler and tools
 CC := gcc
@@ -206,6 +206,8 @@ install: all
 	$(Q)# mount(8) looks for its helpers in /sbin: mount -t udf26 asks for the passphrase
 	$(Q)$(INSTALL) -d $(DESTDIR)/sbin
 	$(Q)ln -sf $(BINDIR)/udf26-unlock $(DESTDIR)/sbin/mount.udf26
+	$(Q)# mkfs -t udf26 runs mkfs.udf26
+	$(Q)ln -sf $(BINDIR)/mkudf26 $(DESTDIR)/sbin/mkfs.udf26
 	$(Q)$(INSTALL) -d $(PREFIX)/share/man/man8
 	$(Q)$(INSTALL) -m 644 man/*.8 $(PREFIX)/share/man/man8/
 	$(Q)$(INSTALL) -d $(DOCDIR)
@@ -219,7 +221,7 @@ uninstall:
 	$(Q)for tool in $(TOOL_BINS); do \
 		rm -f $(BINDIR)/$$(basename $$tool); \
 	done
-	$(Q)rm -f $(DESTDIR)/sbin/mount.udf26
+	$(Q)rm -f $(DESTDIR)/sbin/mount.udf26 $(DESTDIR)/sbin/mkfs.udf26
 	$(Q)rm -f $(PREFIX)/share/man/man8/mkudf26.8 $(PREFIX)/share/man/man8/udf26fs.8 $(PREFIX)/share/man/man8/udf26-unlock.8 \
 		$(PREFIX)/share/man/man8/udf26top.8
 	$(Q)rm -rf $(DOCDIR)
