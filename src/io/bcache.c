@@ -1432,7 +1432,17 @@ static void *writer_main(void *arg)
 void udf_bc_default_config(udf_bc_config_t *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
+    /* RAM for pending changes: a tenth of the machine's memory, at least
+     * 512 MiB and at most 4 GiB (a lost burst is simply written again). */
     cfg->ram_limit = 512 * MiB;
+    long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && psz > 0) {
+        unsigned long long tenth = (unsigned long long)pages * (unsigned long long)psz / 10;
+        if (tenth > 4ull * GiB)
+            tenth = 4ull * GiB;
+        if (tenth > cfg->ram_limit && tenth <= (size_t)-1)
+            cfg->ram_limit = (size_t)tenth;
+    }
     cfg->clean_limit = 64 * MiB;
     cfg->spill_limit = 16 * GiB;
     cfg->idle_ms = 5000;
@@ -1572,6 +1582,7 @@ void udf_bc_get_stats(udf_bcache_t *bc, udf_bc_stats_t *st)
     st->frozen_blocks = bc->frozen.n;
     st->ram_dirty_bytes = bc->ram_dirty_bytes;
     st->spill_bytes = bc->spill_used;
+    st->verify = bc->vbuf != NULL;
     st->clean_bytes = bc->clean_bytes;
     st->current_epoch = bc->cur_epoch;
     st->committed_epoch = bc->committed_epoch;

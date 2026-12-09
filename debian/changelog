@@ -1,3 +1,11 @@
+udf26 (0.5.10-1) trixie; urgency=medium
+
+  * Write buffer: a tenth of the machine's RAM, 512 MiB to 4 GiB.
+  * udf26top: rates averaged over 4 s; reads split into files and verify;
+    a progress bar for the verification of each burst.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Wed, 09 Dec 2026 14:00:00 -0600
+
 udf26 (0.5.9-1) trixie; urgency=medium
 
   * mkfs.udf26, a link to mkudf26: mkfs -t udf26 works.
