@@ -61,7 +61,8 @@ Anywhere else, build from source (see [Building](#building)).
 | Debian 11 bullseye | 5.10 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | considered: next backport |
 | Debian 10 buster | 4.19 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | considered |
 | Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
-| Ubuntu 24.04 and others on Linux 6.5–6.8 | 6.5–6.8 | ⬜ | ⬜ | ⬜ | ❌ | ⬜ | module refused at build time for now |
+| Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
+| Any other on Linux 6.1 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 6.1–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.12) |
 | Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with DVD-RW and BD-RE (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
 | Windows 10 | | 🔜 | 🔜 | | | 🔜 | considered |
@@ -71,7 +72,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows 98 | | ➖ | 🔜 | | | 🔜 | considered: backport |
 | Windows 95 | | ➖ | 🔜 | | | 🔜 | considered: backport |
 
-✅ tested · 🔜 considered, not done yet · ⬜ not considered yet · ❌ not
+✅ tested · 🔨 builds, not run · 🔜 considered, not done yet · ⬜ not considered yet · ❌ not
 supported · ➖ does not exist (Debian 13 has no 32-bit kernel, Windows 11 no
 32-bit edition, Windows 95 to ME no 64-bit one). On Windows the module
 column means its own driver, built on the same portable core. "Tested on
@@ -217,8 +218,11 @@ so that it can be carried back to old kernels where FUSE is not an option.
   volumes, sparable partitions, a duplicate metadata mirror, a volume left
   open
 
-Tested on Debian 13 (Linux 6.12) and Debian 12 (Linux 6.1), 64-bit and
-32-bit (i386); Linux 6.5 to 6.8 are not supported yet. What the module writes is read the same by
+Tested on Debian 13 (Linux 6.12), Kali (Linux 7.2) and Debian 12 (Linux
+6.1, 64-bit and 32-bit). It builds without warnings on every series from 6.1
+to 7.4 and on what Debian, Ubuntu and Kali ship:
+[docs/KERNELS.md](docs/KERNELS.md), made again every week by
+`scripts/check-kernels.sh`. What the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and
 `udfinfo` finds the volume closed with the free space `df` showed.
 

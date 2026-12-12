@@ -1,5 +1,19 @@
 # Changes
 
+## 0.5.16 (December 2026)
+
+- The kernel module builds on every Linux from 6.1 to 7.4, without gaps:
+  tested on Linux 7.2 (Kali). New: 6.5 to 6.8 (Ubuntu 24.04), 6.15 and later,
+  and the late 6.6 LTS releases, where it had stopped building.
+- `scripts/check-kernels.sh`: finds the kernels that exist (kernel.org's, and
+  what Debian, Ubuntu and Kali ship), gets their headers, builds the module
+  against each and says what changed; `--timer` runs it every week. The
+  result: docs/KERNELS.md.
+- Module: `fsync` also writes the metadata the file depends on (its entry,
+  its directories) before it returns.
+- `mount.udf26` says so when the module is not there for the running kernel,
+  or when the mount point does not exist.
+
 ## 0.5.15 (December 2026)
 
 - Windows: a disk is only written when Windows gives up every volume on it:

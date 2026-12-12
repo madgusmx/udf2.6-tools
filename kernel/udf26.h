@@ -58,6 +58,7 @@ int  udf26_ext_room(struct udf26_inode_info *ui, u32 more);
 void udf26_node_from_vfs(struct inode *in);
 int  udf26_write_inode(struct inode *in, struct writeback_control *wbc);
 void udf26_evict_inode(struct inode *in);
+int  udf26_fsync(struct file *file, loff_t start, loff_t end, int datasync);
 int  udf26_setattr(u26_idmap *idmap, struct dentry *de, struct iattr *attr);
 extern const struct address_space_operations udf26_aops;
 extern const struct file_operations udf26_file_ops;

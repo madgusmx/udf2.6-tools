@@ -189,7 +189,7 @@ struct inode *udf26_iget(struct super_block *sb, u16 pref, u32 lbn)
 
 	if (!in)
 		return ERR_PTR(-ENOMEM);
-	if (!(in->i_state & I_NEW))
+	if (!u26_inode_is_new(in))
 		return in;
 	err = udf26_map(sb, pref, lbn, &blk);
 	if (err)
@@ -351,7 +351,6 @@ void udf26_evict_inode(struct inode *in)
 		}
 		mutex_unlock(&sbi->lock);
 	}
-	invalidate_inode_buffers(in);
 	clear_inode(in);
 }
 
@@ -500,7 +499,7 @@ static void write_failed(struct inode *in, loff_t to)
 	mutex_unlock(&sbi->lock);
 }
 
-static int udf26_write_begin(struct file *file, struct address_space *mapping, loff_t pos, unsigned len,
+static int udf26_write_begin(u26_wbfile *file, struct address_space *mapping, loff_t pos, unsigned len,
 			     u26_wbpage **foliop, void **fsdata)
 {
 	struct inode *in = mapping->host;
@@ -574,12 +573,35 @@ int udf26_setattr(u26_idmap *idmap, struct dentry *de, struct iattr *attr)
 	return 0;
 }
 
+/*
+ * The file's data, its entry, and the volume's changed metadata (the blocks
+ * that say where the data is, the directories naming it) to the medium.
+ */
+int udf26_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+{
+	struct inode *in = file_inode(file);
+	struct block_device *bdev = in->i_sb->s_bdev;
+	int err = file_write_and_wait_range(file, start, end), e;
+
+	e = sync_inode_metadata(in, 1);
+	if (!err)
+		err = e;
+	e = sync_blockdev(bdev);
+	if (!err)
+		err = e;
+	e = blkdev_issue_flush(bdev);
+	if (!err && e != -EOPNOTSUPP)
+		err = e;
+	return err;
+}
+
 const struct file_operations udf26_file_ops = {
 	.llseek       = generic_file_llseek,
 	.read_iter    = generic_file_read_iter,
 	.write_iter   = generic_file_write_iter,
 	.mmap         = generic_file_mmap,
-	.fsync        = generic_file_fsync,
+	.fsync        = udf26_fsync,
+	.setlease     = generic_setlease,
 	.splice_read  = filemap_splice_read,
 	.splice_write = iter_file_splice_write,
 };

@@ -219,7 +219,7 @@ static int add_new(struct inode *dir, struct dentry *de, struct inode *in, u8 ch
 	return 0;
 }
 
-static int udf26_create(u26_idmap *idmap, struct inode *dir, struct dentry *de, umode_t mode, bool excl)
+static int udf26_create(u26_idmap *idmap, struct inode *dir, struct dentry *de, umode_t mode U26_CREATE_EXCL)
 {
 	struct inode *in = udf26_new_inode(dir, S_IFREG | (mode & 07777), U26_FT_FILE);
 
@@ -228,19 +228,19 @@ static int udf26_create(u26_idmap *idmap, struct inode *dir, struct dentry *de, 
 	return add_new(dir, de, in, 0);
 }
 
-static int udf26_mkdir(u26_idmap *idmap, struct inode *dir, struct dentry *de, umode_t mode)
+static u26_mkdir_ret udf26_mkdir(u26_idmap *idmap, struct inode *dir, struct dentry *de, umode_t mode)
 {
 	struct inode *in = udf26_new_inode(dir, S_IFDIR | (mode & 07777), U26_FT_DIR);
 	int err;
 
 	if (IS_ERR(in))
-		return PTR_ERR(in);
+		return U26_MKDIR_RET(PTR_ERR(in));
 	err = add_new(dir, de, in, U26_FIDC_DIRECTORY);
 	if (!err) {
 		inc_nlink(dir);             /* the new directory's parent entry */
 		mark_inode_dirty(dir);
 	}
-	return err;
+	return U26_MKDIR_RET(err);
 }
 
 static int udf26_symlink(u26_idmap *idmap, struct inode *dir, struct dentry *de, const char *target)
@@ -434,7 +434,8 @@ const struct file_operations udf26_dir_ops = {
 	.llseek         = generic_file_llseek,
 	.read           = generic_read_dir,
 	.iterate_shared = udf26_iterate,
-	.fsync          = generic_file_fsync,
+	.fsync          = udf26_fsync,
+	.setlease       = generic_setlease,
 };
 
 const struct inode_operations udf26_dir_iops = {

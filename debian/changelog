@@ -1,3 +1,12 @@
+udf26 (0.5.16-1) trixie; urgency=medium
+
+  * The kernel module builds on Linux 6.1 to 7.4 (Kali 7.2, Ubuntu 24.04,
+    Debian backports), tested on 7.2.
+  * Module: fsync also writes the metadata the file depends on.
+  * mount.udf26 says when the module is missing for the running kernel.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 12 Dec 2026 15:30:00 -0600
+
 udf26 (0.5.15-1) trixie; urgency=medium
 
   * Windows: refuse to write a disk in use (the system's always is), take

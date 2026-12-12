@@ -30,6 +30,7 @@
 #include <linux/loop.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,6 +212,35 @@ static int mount_it(const char *dev, const char *mnt, const char *opts, char *ke
     return r;
 }
 
+/* why a mount(2) failed, beyond its errno: the two cases dmesg says nothing of */
+static const char *mount_hint(const char *mnt)
+{
+    static char hint[400];
+    char line[128];
+    struct utsname u;
+    struct stat st;
+    int known = 0;
+    FILE *f;
+
+    if (stat(mnt, &st) || !S_ISDIR(st.st_mode))
+        return " (the mount point is not an existing directory)";
+    f = fopen("/proc/filesystems", "r");
+    while (f && fgets(line, sizeof(line), f))
+        if (strstr(line, "\tudf26\n"))
+            known = 1;
+    if (f)
+        fclose(f);
+    if (f && !known) {
+        uname(&u);
+        snprintf(hint, sizeof(hint),
+                 "\n  the udf26 kernel module is not there for this kernel (%s): install its headers"
+                 "\n  (linux-headers-%s) and reinstall the package; or mount without it: udf26fs DEVICE DIRECTORY",
+                 u.release, u.release);
+        return hint;
+    }
+    return " (see dmesg)";
+}
+
 static int mount_one(const char *dev, const char *mnt, const char *opts, char *keyfile, int helper)
 {
     unsigned long flags = 0;
@@ -225,7 +255,7 @@ static int mount_one(const char *dev, const char *mnt, const char *opts, char *k
         if (mount(dev, mnt, "udf26", flags, data[0] ? data : NULL)) {
             int e = errno;
             fprintf(stderr, "%s: cannot mount %s on %s: %s%s\n", prog, dev, mnt, strerror(e),
-                    e == ENODEV ? " (is the udf26 module loaded?)" : " (see dmesg)");
+                    mount_hint(mnt));
             return 32;
         }
         return 0;
@@ -272,7 +302,7 @@ static int mount_one(const char *dev, const char *mnt, const char *opts, char *k
     syscall(SYS_keyctl, KEYCTL_INVALIDATE, key);
     if (err) {
         fprintf(stderr, "%s: cannot mount %s on %s: %s%s\n", prog, dev, mnt, strerror(e),
-                e == ENODEV ? " (is the udf26 module loaded?)" : " (see dmesg)");
+                mount_hint(mnt));
         return 32;
     }
     return 0;

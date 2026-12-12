@@ -39,8 +39,7 @@
  * read-only on discs it cannot write.
  *
  * Written for the udf26 project; the MMC behaviour follows the MMC-6
- * specification. Linux 6.x block layer (6.9 or later: queue_limits at
- * allocation, bdev_file_open_by_path).
+ * specification. Linux 6.1 or later (udf26_compat.h).
  */
 #include <linux/module.h>
 #include <linux/blkdev.h>
@@ -180,7 +179,7 @@ static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool
 	sc->allowed = 1;
 	rq->timeout = timeout;
 	if (len)
-		err = blk_rq_map_kern(q, rq, buf, len, GFP_KERNEL);
+		err = u26_rq_map_kern(rq, buf, len, GFP_KERNEL);
 	if (!err) {
 		blk_execute_rq(rq, false);
 		memset(pw->sense, 0, sizeof(pw->sense));
@@ -520,7 +519,7 @@ static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev,
 			u26_force_media_change(pw->lower->bd_disk);
 			kfree(r);
 			pw->lower = saved;
-			u26_lower_close(f, mode);
+			u26_lower_close(f, mode, pw);
 			continue;
 		}
 		kfree(r);
@@ -562,7 +561,7 @@ static void pw_release_lower(struct pw_dev *pw)
 	if (!pw->plain && disk_live(pw->lower->bd_disk))
 		pw_mmc_t(pw, allow, sizeof(allow), false, NULL, 0, 5 * HZ);
 	wait_event(pw->rwait, !atomic_read(&pw->reads));        /* reads in flight below */
-	u26_lower_close(pw->lower_file, pw->lower_mode);
+	u26_lower_close(pw->lower_file, pw->lower_mode, pw);
 	pw->lower_file = NULL;
 	pw->lower = NULL;
 }
@@ -589,7 +588,7 @@ static int pw_reopen(struct pw_dev *pw)
 		bdev = u26_lower_bdev(f);
 		if ((!pw->plain && MAJOR(bdev->bd_dev) != SCSI_CDROM_MAJOR) ||
 		    (pw->ident && (pw_read_block(pw, bdev, pw->ident_lba, b) || memcmp(b, pw->ident, PW_BS)))) {
-			u26_lower_close(f, mode);
+			u26_lower_close(f, mode, pw);
 			continue;
 		}
 		pw->lower_file = f;
@@ -1167,7 +1166,7 @@ static void pw_free(struct pw_dev *pw)
 	if (pw->tfm)
 		crypto_free_sync_skcipher(pw->tfm);
 	if (pw->lower_file)
-		u26_lower_close(pw->lower_file, pw->lower_mode);      /* gives up the exclusive claim now, not later */
+		u26_lower_close(pw->lower_file, pw->lower_mode, pw);      /* gives up the exclusive claim now, not later */
 	kfree(pw);
 }
 

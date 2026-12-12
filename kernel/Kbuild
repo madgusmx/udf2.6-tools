@@ -2,4 +2,8 @@
 obj-m := udf26.o
 udf26-y := super.o inode.o dir.o pktwrite.o core/udf26_core.o
 ccflags-y := -I$(src) -I$(src)/core
+# what the stable series got without a version of its own to test for: the
+# ctime accessors (6.6, and 6.1.y) and the atime and mtime ones (6.7, and 6.6.y)
+ccflags-y += $(if $(shell grep -s inode_set_ctime_current $(srctree)/include/linux/fs.h),-DU26_HAVE_CTIME)
+ccflags-y += $(if $(shell grep -s simple_inode_init_ts $(srctree)/include/linux/fs.h),-DU26_HAVE_AMTIME)
 CFLAGS_udf26_core.o := -std=gnu89 -Wdeclaration-after-statement

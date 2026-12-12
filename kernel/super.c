@@ -308,12 +308,19 @@ static int find_anchor(struct super_block *sb, u32 *ml, u32 *mn, u32 *rl, u32 *r
 	unsigned lbs = bdev_logical_block_size(sb->s_bdev);
 
 	for (int s = 0; s < ARRAY_SIZE(sizes); s++) {
+		u64 n, ss, lb, cand[5];
+
 		if (sizes[s] < lbs || !sb_set_blocksize(sb, sizes[s]))
 			continue;
-		u64 n = bdev_nr_bytes(sb->s_bdev) >> sb->s_blocksize_bits, ss = last_session(sb), lb = last_block(sb);
+		n = bdev_nr_bytes(sb->s_bdev) >> sb->s_blocksize_bits;
+		ss = last_session(sb);
+		lb = last_block(sb);
 		/* the last session's (multi-session discs), the first, near the recorded end, the device's end */
-		u64 cand[5] = { ss ? ss + U26_ANCHOR : 0, U26_ANCHOR, lb > 256 ? lb - 256 : 0,
-				n > 257 ? n - 1 - 256 : 0, n ? n - 1 : 0 };
+		cand[0] = ss ? ss + U26_ANCHOR : 0;
+		cand[1] = U26_ANCHOR;
+		cand[2] = lb > 256 ? lb - 256 : 0;
+		cand[3] = n > 257 ? n - 1 - 256 : 0;
+		cand[4] = n ? n - 1 : 0;
 		for (int c = 0; c < ARRAY_SIZE(cand); c++) {
 			struct buffer_head *bh;
 			bool ok;
@@ -691,25 +698,35 @@ static int u26_set_bdev(struct super_block *s, struct fs_context *fc)
 	return 0;
 }
 
+/* the holder of a mount's device: the file system type up to 6.4 (closed with
+ * the mode it was opened with) and in 6.5 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0)
+#define u26_sb_bdev_get(dev, mode, fc) blkdev_get_by_dev(dev, mode, (fc)->fs_type, NULL)
+#define u26_sb_bdev_put(bdev, mode, fc) blkdev_put(bdev, (fc)->fs_type)
+#else
+#define u26_sb_bdev_get(dev, mode, fc) blkdev_get_by_dev(dev, mode, (fc)->fs_type)
+#define u26_sb_bdev_put(bdev, mode, fc) blkdev_put(bdev, mode)
+#endif
+
 static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
 {
-	fmode_t mode = FMODE_READ | FMODE_EXCL;
+	blk_mode_t mode = BLK_OPEN_READ | BLK_OPEN_EXCL;
 	struct block_device *bdev;
 	struct super_block *s;
 
 	if (!(fc->sb_flags & SB_RDONLY))
-		mode |= FMODE_WRITE;
-	bdev = blkdev_get_by_dev(dev, mode, fc->fs_type);
+		mode |= BLK_OPEN_WRITE;
+	bdev = u26_sb_bdev_get(dev, mode, fc);
 	if (IS_ERR(bdev))
 		return ERR_CAST(bdev);
 	if (bdev_read_only(bdev) && !(fc->sb_flags & SB_RDONLY)) {
-		blkdev_put(bdev, mode);
+		u26_sb_bdev_put(bdev, mode, fc);
 		return ERR_PTR(-EACCES);
 	}
 	mutex_lock(&bdev->bd_fsfreeze_mutex);
 	if (bdev->bd_fsfreeze_count > 0) {
 		mutex_unlock(&bdev->bd_fsfreeze_mutex);
-		blkdev_put(bdev, mode);
+		u26_sb_bdev_put(bdev, mode, fc);
 		return ERR_PTR(-EBUSY);
 	}
 	fc->sb_flags |= SB_NOSEC;
@@ -717,14 +734,16 @@ static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
 	s = sget_fc(fc, u26_test_bdev, u26_set_bdev);
 	mutex_unlock(&bdev->bd_fsfreeze_mutex);
 	if (IS_ERR(s)) {
-		blkdev_put(bdev, mode);
+		u26_sb_bdev_put(bdev, mode, fc);
 		return s;
 	}
 	if (s->s_root) {                /* cannot happen: a new device per mount */
-		blkdev_put(bdev, mode);
+		u26_sb_bdev_put(bdev, mode, fc);
 		return s;
 	}
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)
 	s->s_mode = mode;               /* kill_block_super puts it with this */
+#endif
 	snprintf(s->s_id, sizeof(s->s_id), "%pg", bdev);
 	sb_set_blocksize(s, block_size(bdev));
 	return s;
@@ -954,4 +973,4 @@ module_init(udf26_init);
 module_exit(udf26_exit);
 MODULE_DESCRIPTION("UDF 2.01/2.50/2.60 file system");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.5.9");
+MODULE_VERSION("0.5.16");
