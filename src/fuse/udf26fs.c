@@ -439,7 +439,7 @@ static const struct fuse_lowlevel_ops OPS = {
 
 typedef struct opts {
     char    *device;
-    int      speed, improve, verify;    /* verify: 0 default, 1 on, 2 off */
+    int      speed, improve, verify;    /* verify: 0 default, 1 on, 2 off, 3 on error */
     int      ro, force, close_disc, show_help, show_version, foreground, debug, single;
     int      uid, gid;
     unsigned commit;                /* seconds */
@@ -463,6 +463,7 @@ static const struct fuse_opt OPT_SPEC[] = {
     { "improve", offsetof(opts_t, improve), 1 },
     { "verify", offsetof(opts_t, verify), 1 },
     { "noverify", offsetof(opts_t, verify), 2 },
+    { "verify=onerror", offsetof(opts_t, verify), 3 },
     OPT("uid=%d", uid),
     OPT("gid=%d", gid),
     OPT("commit=%u", commit),
@@ -526,6 +527,8 @@ static void usage(void)
            "  -o close         DVD-RW, BD-R, DVD±R: close the session at unmount so that other systems read it\n"
            "  -o noverify      do not read writes back to check them (default: checked on optical discs)\n"
            "  -o verify        read writes back to check them on any medium\n"
+           "  -o verify=onerror  only after a write fails (new, good media: faster; a bad write\n"
+           "                   the drive reports as done is not caught)\n"
            "  -o speed=N       optical write speed: the fastest the disc offers up to Nx (default: the\n"
            "                   slowest it offers, at most 4x on DVD and BD; 0 = the drive's choice)\n"
            "  -o improve[=N]   N steps (default 1) above the slowest speed offered\n"
@@ -647,7 +650,7 @@ int main(int argc, char **argv)
     udf_bc_config_t cache;
     udf_bc_default_config(&cache);
     if (o.verify)
-        cache.verify = o.verify == 1;
+        cache.verify = o.verify == 1 ? 1 : o.verify == 3 ? UDF_BC_VERIFY_ONERROR : 0;
     if (o.commit) {
         cache.max_age_ms = o.commit * 1000;
         if (cache.idle_ms > cache.max_age_ms)

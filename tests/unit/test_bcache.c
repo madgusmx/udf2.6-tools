@@ -1214,6 +1214,42 @@ static void test_verify(void)
     CHECK_OK(fx_close(&f));
 }
 
+/* verify=onerror: nothing read back until a write fails, then everything. */
+static void test_verify_onerror(void)
+{
+    fixture_t f; fx_config(&f); f.cfg.on_error = on_error; f.cfg.verify = UDF_BC_VERIFY_ONERROR;
+    fx_open(&f, "verify-onerror", 4096, 1);
+    f.dev.max_retries = 0;
+    fx_start(&f);
+    udf_bc_stats_t st;
+
+    for (uint64_t l = 100; l < 110; l++)
+        CHECK_OK(write_version(f.bc, l, 1, UDF_BC_DATA));
+    CHECK_OK(udf_bc_sync(f.bc));
+    CHECK(atomic_load(&f.dev.blocks_verified) == 0, "%lu blocks verified before any failure",
+          (unsigned long)atomic_load(&f.dev.blocks_verified));
+    udf_bc_get_stats(f.bc, &st);
+    CHECK(!st.verify, "verify reported on before any failure");
+
+    CHECK_OK(udf_dev_add_fault(&f.dev, 2003, 1, 0, 1, UDF_FAULT_WRITE));
+    for (uint64_t l = 2000; l < 2008; l++)
+        CHECK_OK(write_version(f.bc, l, 2, UDF_BC_DATA));
+    (void)udf_bc_sync(f.bc);                    /* fails once */
+    f.dev.nfaults = 0;
+    for (int i = 0; i < 300; i++) {             /* the background retry, now verified */
+        udf_bc_get_stats(f.bc, &st);
+        if (st.dirty_blocks == 0 && st.frozen_blocks == 0 && st.commit_errors < st.commits) break;
+        sleep_ms(10);
+    }
+    sleep_ms(50);
+    CHECK_OK(udf_bc_sync(f.bc));
+    CHECK(atomic_load(&f.dev.blocks_verified) >= 8, "%lu blocks verified after a failure, want at least 8",
+          (unsigned long)atomic_load(&f.dev.blocks_verified));
+    udf_bc_get_stats(f.bc, &st);
+    CHECK(st.verify, "verify not reported on after a failure");
+    CHECK_OK(fx_close(&f));
+}
+
 /* Damaged zones: merged, looked up, refused without touching the drive. */
 static void test_dev_zones(void)
 {
@@ -1332,6 +1368,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "read_turns",        test_read_turns },
     { "turn_small_files",  test_turn_small_files },
     { "verify",            test_verify },
+    { "verify_onerror",    test_verify_onerror },
     { "basic_roundtrip",   test_basic_roundtrip },
     { "partial_writes",    test_partial_writes },
     { "commit_order",      test_commit_order },

@@ -107,8 +107,12 @@ typedef struct udf_bc_config {
 
     /* Read every write back from the medium and compare (FUA on optical
      * drives): 1 on, 0 off, -1 (default) on for optical media. A block that
-     * reads back wrong counts as a failed write. */
+     * reads back wrong counts as a failed write. UDF_BC_VERIFY_ONERROR: off
+     * until a write or flush fails, then on for the rest of the mount (for
+     * new media known to be good: faster, but a write the drive reports as
+     * done and that cannot be read is not caught). */
     int         verify;
+#define UDF_BC_VERIFY_ONERROR 2
 
     /*
      * Read turns (optical drives): one stream of reads (each read starting

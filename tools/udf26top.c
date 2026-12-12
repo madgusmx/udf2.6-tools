@@ -90,6 +90,7 @@ typedef struct {
 
 static src_t S[MAXSRC];
 static int nsrc, cur;
+static const char *only;                /* udf26top DEVICE|MOUNTPOINT: just that one */
 static int kmsg_fd = -2;                /* -2 not tried, -1 not readable */
 static char klog[LOGKEEP][LOGLEN];
 static double klog_t[LOGKEEP];
@@ -452,6 +453,57 @@ static double burst_verified(const src_t *s)
     return done + left > 0 ? (v < done + left ? v / (done + left) : 1.0) : 1.0;
 }
 
+/* The device under a source: /dev/srN for udf26fs, the lower device for the module. */
+static const char *src_dev(const src_t *s)
+{
+    return s->fuse ? get(s, "device") : get(s, "lower");
+}
+
+static bool same_path(const char *a, const char *b)
+{
+    char ra[4096], rb[4096];
+    if (!a || !b || !*a || !*b)
+        return false;
+    if (!strcmp(a, b))
+        return true;
+    return realpath(a, ra) && realpath(b, rb) && !strcmp(ra, rb);
+}
+
+static bool wanted(const src_t *s)
+{
+    if (!only)
+        return true;
+    if (!s->nkv)
+        return false;
+    return same_path(only, src_dev(s)) || (s->fuse && same_path(only, get(s, "mountpoint"))) ||
+           (!s->fuse && !strcmp(only, s->name));
+}
+
+/* "MATSHITA BD-MLT UJ260 1.01": the drive's INQUIRY strings, from sysfs. */
+static void drive_name(const src_t *s, char *out, size_t n)
+{
+    char dev[4096], path[4200], v[3][64];
+    static const char *f[3] = { "vendor", "model", "rev" };
+    out[0] = 0;
+    const char *d = src_dev(s);
+    if (!d || !*d || !realpath(d, dev) || strncmp(dev, "/dev/", 5))
+        return;
+    for (int i = 0; i < 3; i++) {
+        v[i][0] = 0;
+        snprintf(path, sizeof(path), "/sys/block/%s/device/%s", dev + 5, f[i]);
+        FILE *fp = fopen(path, "r");
+        if (!fp)
+            return;
+        if (!fgets(v[i], sizeof(v[i]), fp))
+            v[i][0] = 0;
+        fclose(fp);
+        size_t l = strlen(v[i]);
+        while (l && isspace((unsigned char)v[i][l - 1]))
+            v[i][--l] = 0;
+    }
+    snprintf(out, n, "%s %s %s", v[0], v[1], v[2]);
+}
+
 static void collect(void)
 {
     for (int i = 0; i < nsrc; i++)
@@ -479,6 +531,12 @@ static void collect(void)
         }
     }
     read_kmsg();
+    if (only && cur < nsrc && !wanted(&S[cur]))
+        for (int i = 0; i < nsrc; i++)
+            if (wanted(&S[i])) {
+                cur = i;
+                break;
+            }
 }
 
 /* ---------- formatting ---------- */
@@ -516,12 +574,28 @@ static void print_once(void)
 
     if (!nsrc)
         printf("no udf26fs mount and no udf26 packet device\n");
+    bool any = false;
+    for (int i = 0; i < nsrc; i++)
+        any |= wanted(&S[i]);
+    if (nsrc && !any)
+        printf("no udf26fs mount or udf26 packet device on %s\n", only);
     for (int i = 0; i < nsrc; i++) {
         src_t *s = &S[i];
+        if (!wanted(s))
+            continue;
         if (s->fuse && !s->nkv) {
             printf("udf26fs pid %d: not allowed to look (root or the mount's owner)\n", s->pid);
             continue;
         }
+        char dn[200];
+        drive_name(s, dn, sizeof(dn));
+        if (*dn)
+            printf("%s", dn);
+        if (s->fuse && strtoul(get(s, "udf_rev"), NULL, 16))
+            printf("%sUDF %x.%02x", *dn ? ", " : "", (unsigned)(strtoul(get(s, "udf_rev"), NULL, 16) >> 8),
+                   (unsigned)(strtoul(get(s, "udf_rev"), NULL, 16) & 0xFF));
+        if (*dn || (s->fuse && *get(s, "udf_rev")))
+            printf("\n");
         if (s->fuse)
             printf("udf26fs pid %d: %s on %s (%s, %s) label '%s'\n", s->pid, get(s, "device"), get(s, "mountpoint"),
                    get(s, "medium"), num(s, "rw") ? "rw" : "ro", get(s, "label"));
@@ -739,8 +813,13 @@ static void draw(void)
     RESET;
     FG(C_DIM);
     out(" %s ", UDF_VERSION);
+    int tabs = 10 + (int)strlen(UDF_VERSION);
     for (int i = 0; i < nsrc; i++) {
         src_t *s = &S[i];
+        if (!wanted(s))
+            continue;
+        tabs += 4 + (int)strlen(s->fuse ? (s->nkv ? get(s, "mountpoint") : "(not allowed)") : get(s, "lower")) +
+                (s->fuse ? 8 : (int)strlen(s->name));
         if (i == cur) {
             out("\033[7m");
             FG(C_KEY);
@@ -756,6 +835,27 @@ static void draw(void)
     time_t tt = (time_t)tnow;
     struct tm tm;
     localtime_r(&tt, &tm);
+    /* the drive and the UDF revision of the one shown, right of the tabs */
+    if (nsrc && cur < nsrc) {
+        char dn[200], info[260];
+        drive_name(&S[cur], dn, sizeof(dn));
+        unsigned rev = S[cur].fuse ? (unsigned)strtoul(get(&S[cur], "udf_rev"), NULL, 16) : 0;
+        if (rev)
+            snprintf(info, sizeof(info), "%s%sUDF %x.%02x", dn, *dn ? " · " : "", rev >> 8, rev & 0xFF);
+        else
+            snprintf(info, sizeof(info), "%s", dn);
+        int len = 0;
+        for (const unsigned char *p = (const unsigned char *)info; *p; p++)
+            len += (*p & 0xC0) != 0x80;
+        int at = cols - 9 - 2 - len;
+        if (at < tabs + 1)
+            at = tabs + 1;
+        if (*info && at < cols - 11) {
+            AT(0, at);
+            FG(C_KEY);
+            text(info, cols - 11 - at);
+        }
+    }
     AT(0, cols - 9);
     FG(C_DIM);
     out("%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
@@ -1006,12 +1106,13 @@ static void restore(void)
 
 static void usage(void)
 {
-    printf("Usage: udf26top [-d SECONDS] [--once]\n"
+    printf("Usage: udf26top [-d SECONDS] [--once] [DEVICE|MOUNTPOINT]\n"
            "Shows what every udf26fs mount and every udf26 packet device is doing: speed,\n"
            "buffers, commands, errors, what is left to write and its ETA, and the messages.\n"
            "  -d, --delay S   refresh every S seconds (default 1)\n"
            "  -1, --once      print the state once as plain text and exit\n"
            "  -V, --version   show the version\n"
+           "  DEVICE|MOUNTPOINT  watch only that one (e.g. /dev/sr1 or /mnt/dvd)\n"
            "Keys: q quit, tab or arrows another mount, p pause.\n"
            "udf26fs mounts are seen by root and by their owner; the module's messages\n"
            "need root (or dmesg not restricted).\n");
@@ -1035,6 +1136,8 @@ int main(int argc, char **argv)
         default: usage(); return 2;
         }
     }
+    if (optind < argc)
+        only = argv[optind];
 
     if (once || !isatty(1)) {
         collect();
@@ -1083,11 +1186,11 @@ int main(int argc, char **argv)
                 if (k[i] == 'q' || (k[i] == 27 && n == 1))
                     stop = 1;
                 else if (k[i] == '\t' || (k[i] == 27 && i + 2 < n && k[i + 2] == 'C')) {
-                    if (nsrc) cur = (cur + 1) % nsrc;
+                    for (int k = 0; nsrc && k < nsrc; k++) { cur = (cur + 1) % nsrc; if (wanted(&S[cur])) break; }
                     next = 0;
                     i += k[i] == 27 ? 2 : 0;
                 } else if (k[i] == 27 && i + 2 < n && k[i + 2] == 'D') {
-                    if (nsrc) cur = (cur + nsrc - 1) % nsrc;
+                    for (int k = 0; nsrc && k < nsrc; k++) { cur = (cur + nsrc - 1) % nsrc; if (wanted(&S[cur])) break; }
                     next = 0;
                     i += 2;
                 } else if (k[i] == 'p') {

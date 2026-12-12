@@ -1,5 +1,18 @@
 # Changes
 
+## 0.5.12 (December 2026)
+
+- Verify after write: only the last 16 MiB of each burst (what may still be
+  in the drive's buffer) is read with FUA; the rest with plain reads. On a
+  Panasonic UJ260 with 64 KiB commands (USB 2 bridge) writing and verifying
+  256 MiB went from 452 s to 218 s.
+- `udf26fs -o verify=onerror`: no read-back until a write or flush fails,
+  then every write for the rest of the mount. For new discs known to be
+  good; a bad write the drive reports as done is not caught. Not the default.
+- `udf26top`: the drive (vendor, model, firmware) and the UDF revision on
+  the top line; `udf26top DEVICE|MOUNTPOINT` watches only that one.
+- `UDF_MAX_XFER=N` (tests): at most N blocks per command.
+
 ## 0.5.11 (December 2026)
 
 - `udf26top`: the speed line is cut at its panel's edge instead of

@@ -73,9 +73,13 @@ driver spreads the wear and steps around what fails.
 ## Writing
 
 - **Verify after write (default on optical media; `-o noverify`).** After a
-  commit's burst: SYNCHRONIZE CACHE, then read the burst back with FUA
-  (Force Unit Access, so the drive reads the disc, not its buffer) and
-  compare with the RAM copy. Blocks stay in RAM ("written, not verified")
+  commit's burst: SYNCHRONIZE CACHE, then read the burst back and compare
+  with the RAM copy: the last 16 MiB with FUA (Force Unit Access, so the
+  drive reads the disc, not its buffer), the rest with plain reads (it has
+  left the buffer; FUA costs a revolution per command on some drives:
+  a Panasonic UJ260 behind USB 2, 64 KiB commands, verified at 1.3 MB/s with
+  FUA and reads 5.1 MB/s without). `-o verify=onerror` verifies only after
+  a write or flush has failed. Blocks stay in RAM ("written, not verified")
   until verified, so a bad write can still be placed elsewhere. Drives read
   faster than they write: cheaper than the drive's own verification.
 - **A failed write or verify:** the skip unit is discarded (and the next if

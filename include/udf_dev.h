@@ -176,6 +176,8 @@ int  udf_dev_sync(udf_dev_t *dev);
 /* Read [lba, lba+count) back from the medium itself (FUA on optical drives;
  * call after udf_dev_sync) and compare with `expect`; `scratch` holds count
  * blocks. -EIO on a difference, *bad = the first wrong block. */
+int  udf_dev_verify_ex(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *expect, uint8_t *scratch,
+                       uint64_t *bad, bool fua);
 int  udf_dev_verify(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *expect, uint8_t *scratch,
                     uint64_t *bad);
 
