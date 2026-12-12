@@ -78,6 +78,7 @@ typedef struct udf_inode {
 } udf_inode_t;
 
 struct udf_fs {
+    struct udf_fs *live_next;       /* the mounts a monitor may look at (fs.c) */
     udf_vol_t    *vol;
     bool          rw;
     uint32_t      bs;

@@ -1,5 +1,20 @@
 # Changes
 
+## 0.5.14 (December 2026)
+
+- Windows installer (64-bit; `scripts/build-win-installer.sh`, NSIS): the
+  programs, PATH, Start menu, uninstaller, and WinFsp when it is missing or
+  older. It refuses to touch anything while a disc is mounted.
+- Windows `udf26fs`: unmounting (Ctrl+C or `-u`) warns not to remove the disc
+  until it says so.
+- `udf26top` on Windows: the same screen, over the named pipe
+  `\\.\pipe\udf26fs.PID` (Windows 10 or later; `--once` anywhere).
+- `udf26top`: what a commit had written already was still counted as waiting,
+  so "BURST WR" stopped near 50 %; the ETA includes the verification.
+- `udf26fs`: with `udf26top` open, unmounting could read freed memory (with
+  `-o close`, during the whole closing of the session). Fixed.
+- The last messages of `udf26fs` before it ends are no longer lost.
+
 ## 0.5.13 (December 2026)
 
 - Windows `udf26fs`: directory listings showed size 0 for files nobody had

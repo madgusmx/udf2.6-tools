@@ -50,11 +50,13 @@ static bool winfsp_load(void)
 #define FspFileSystemReadDirectoryBuffer    (*p_FspFileSystemReadDirectoryBuffer)
 #define FspFileSystemDeleteDirectoryBuffer  (*p_FspFileSystemDeleteDirectoryBuffer)
 #include <sddl.h>
+#include <winioctl.h>
 #include <string.h>
 #include <wchar.h>
 
 #include "udf_dev.h"
 #include "udf_fs.h"
+#include "udf_mon.h"
 
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE 1
@@ -78,6 +80,9 @@ typedef struct {
 
 static NTSTATUS nt(int err)
 {
+    /* counted for udf26top (a name not found is an answer, not an error) */
+    if (err && err != ENOENT && err != -ENOENT)
+        atomic_fetch_add_explicit(&udf_mon_op_errors, 1, memory_order_relaxed);
     switch (err < 0 ? -err : err) {
     case 0: return STATUS_SUCCESS;
     case ENOENT: return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -208,6 +213,7 @@ static NTSTATUS walk(PCWSTR path, bool parent_only, uint64_t *ino, udf_stat_t *s
 
 static NTSTATUS GetVolumeInfo(FSP_FILE_SYSTEM *f, FSP_FSCTL_VOLUME_INFO *vi)
 {
+    udf_mon_op(MON_STATFS);
     (void)f;
     struct statvfs sv;
     int err = udf_fs_statfs(g_fs, &sv);
@@ -223,6 +229,7 @@ static NTSTATUS GetVolumeInfo(FSP_FILE_SYSTEM *f, FSP_FSCTL_VOLUME_INFO *vi)
 static NTSTATUS GetSecurityByName(FSP_FILE_SYSTEM *f, PWSTR name, PUINT32 attr, PSECURITY_DESCRIPTOR sd,
                                   SIZE_T *sd_len)
 {
+    udf_mon_op(MON_LOOKUP);
     (void)f;
     uint64_t ino;
     udf_stat_t st;
@@ -280,6 +287,7 @@ static NTSTATUS Create(FSP_FILE_SYSTEM *f, PWSTR name, UINT32 copt, UINT32 acces
         udf_fs_forget(g_fs, parent, 1);
         return STATUS_OBJECT_NAME_COLLISION;
     }
+    udf_mon_op((copt & FILE_DIRECTORY_FILE) ? MON_MKDIR : MON_CREATE);
     mode_t mode = (fattr & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666;
     udf_stat_t st;
     int err = (copt & FILE_DIRECTORY_FILE) ? udf_fs_mkdir(g_fs, &g_ctx, parent, last, S_IFDIR | 0777, &st)
@@ -294,6 +302,7 @@ static NTSTATUS Create(FSP_FILE_SYSTEM *f, PWSTR name, UINT32 copt, UINT32 acces
 static NTSTATUS Open(FSP_FILE_SYSTEM *f, PWSTR name, UINT32 copt, UINT32 access, PVOID *pctx,
                      FSP_FSCTL_FILE_INFO *fi)
 {
+    udf_mon_op(MON_OPEN);
     (void)f; (void)copt; (void)access;
     uint64_t ino;
     udf_stat_t st;
@@ -317,6 +326,7 @@ static NTSTATUS GetFileInfo(FSP_FILE_SYSTEM *f, PVOID pc, FSP_FSCTL_FILE_INFO *f
 static NTSTATUS Overwrite(FSP_FILE_SYSTEM *f, PVOID pc, UINT32 fattr, BOOLEAN replace, UINT64 alloc,
                           FSP_FSCTL_FILE_INFO *fi)
 {
+    udf_mon_op(MON_SETATTR);
     (void)fattr; (void)replace; (void)alloc;
     udf_stat_t a, out;
     memset(&a, 0, sizeof(a));
@@ -338,6 +348,7 @@ static void Cleanup(FSP_FILE_SYSTEM *f, PVOID pc, PWSTR name, ULONG flags)
     if (!NT_SUCCESS(walk(name, true, &parent, NULL, &last)))
         return;
     if (last) {
+        udf_mon_op(c->dir ? MON_RMDIR : MON_UNLINK);
         int err = c->dir ? udf_fs_rmdir(g_fs, parent, last) : udf_fs_unlink(g_fs, parent, last);
         if (err)
             fprintf(stderr, "udf26fs: cannot delete: %s\n", strerror(-err));
@@ -348,6 +359,7 @@ static void Cleanup(FSP_FILE_SYSTEM *f, PVOID pc, PWSTR name, ULONG flags)
 
 static void Close(FSP_FILE_SYSTEM *f, PVOID pc)
 {
+    udf_mon_op(MON_RELEASE);
     (void)f;
     ctx_t *c = pc;
     if (!c->dir)
@@ -360,6 +372,7 @@ static void Close(FSP_FILE_SYSTEM *f, PVOID pc)
 
 static NTSTATUS Read(FSP_FILE_SYSTEM *f, PVOID pc, PVOID buf, UINT64 off, ULONG len, PULONG done)
 {
+    udf_mon_op(MON_READ);
     (void)f;
     ssize_t n = udf_fs_read(g_fs, ((ctx_t *)pc)->ino, buf, len, (off_t)off);
     if (n < 0)
@@ -369,12 +382,14 @@ static NTSTATUS Read(FSP_FILE_SYSTEM *f, PVOID pc, PVOID buf, UINT64 off, ULONG 
         return STATUS_END_OF_FILE;
     }
     *done = (ULONG)n;
+    atomic_fetch_add_explicit(&udf_mon_app_read, (uint64_t)n, memory_order_relaxed);
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS Write(FSP_FILE_SYSTEM *f, PVOID pc, PVOID buf, UINT64 off, ULONG len, BOOLEAN at_end,
                       BOOLEAN constrained, PULONG done, FSP_FSCTL_FILE_INFO *fi)
 {
+    udf_mon_op(MON_WRITE);
     ctx_t *c = pc;
     udf_stat_t st;
     int err = udf_fs_getattr(g_fs, c->ino, &st);
@@ -394,11 +409,13 @@ static NTSTATUS Write(FSP_FILE_SYSTEM *f, PVOID pc, PVOID buf, UINT64 off, ULONG
     if (n < 0)
         return nt((int)n);
     *done = (ULONG)n;
+    atomic_fetch_add_explicit(&udf_mon_app_written, (uint64_t)n, memory_order_relaxed);
     return GetFileInfo(f, pc, fi);
 }
 
 static NTSTATUS Flush(FSP_FILE_SYSTEM *f, PVOID pc, FSP_FSCTL_FILE_INFO *fi)
 {
+    udf_mon_op(MON_FSYNC);
     int err = udf_fs_sync(g_fs);
     if (err)
         return nt(err);
@@ -408,6 +425,7 @@ static NTSTATUS Flush(FSP_FILE_SYSTEM *f, PVOID pc, FSP_FSCTL_FILE_INFO *fi)
 static NTSTATUS SetBasicInfo(FSP_FILE_SYSTEM *f, PVOID pc, UINT32 fattr, UINT64 ctime, UINT64 atime,
                              UINT64 mtime, UINT64 chtime, FSP_FSCTL_FILE_INFO *fi)
 {
+    udf_mon_op(MON_SETATTR);
     (void)ctime; (void)chtime;
     ctx_t *c = pc;
     udf_stat_t a, out;
@@ -439,6 +457,7 @@ static NTSTATUS SetBasicInfo(FSP_FILE_SYSTEM *f, PVOID pc, UINT32 fattr, UINT64 
 
 static NTSTATUS SetFileSize(FSP_FILE_SYSTEM *f, PVOID pc, UINT64 size, BOOLEAN alloc, FSP_FSCTL_FILE_INFO *fi)
 {
+    udf_mon_op(MON_SETATTR);
     ctx_t *c = pc;
     udf_stat_t st, a, out;
     int err = udf_fs_getattr(g_fs, c->ino, &st);
@@ -477,6 +496,7 @@ static NTSTATUS SetDelete(FSP_FILE_SYSTEM *f, PVOID pc, PWSTR name, BOOLEAN del)
 
 static NTSTATUS Rename(FSP_FILE_SYSTEM *f, PVOID pc, PWSTR name, PWSTR newname, BOOLEAN replace)
 {
+    udf_mon_op(MON_RENAME);
     (void)f; (void)pc;
     uint64_t op, np;
     char *on, *nn;
@@ -556,6 +576,7 @@ static int gather(void *ctx, const char *name, const udf_stat_t *st, off_t next)
 static NTSTATUS ReadDirectory(FSP_FILE_SYSTEM *f, PVOID pc, PWSTR pattern, PWSTR marker, PVOID buf, ULONG len,
                               PULONG done)
 {
+    udf_mon_op(MON_READDIR);
     (void)f; (void)pattern;
     ctx_t *c = pc;
     NTSTATUS s;
@@ -691,6 +712,35 @@ static void give_letter_back(void)
     g_vol[0] = 0;
 }
 
+/* "Slimtype ES1 1": who made the drive, its model and its firmware, for udf26top */
+static void drive_name(const char *dev)
+{
+    HANDLE h = CreateFileA(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    STORAGE_PROPERTY_QUERY q = { StorageDeviceProperty, PropertyStandardQuery, { 0 } };
+    union { STORAGE_DEVICE_DESCRIPTOR d; char b[1024]; } u;
+    DWORD got;
+    memset(&u, 0, sizeof(u));
+    if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q), &u, sizeof(u) - 1, &got, NULL)) {
+        DWORD at[3] = { u.d.VendorIdOffset, u.d.ProductIdOffset, u.d.ProductRevisionOffset };
+        size_t n = 0;
+        for (int i = 0; i < 3; i++) {
+            if (!at[i] || at[i] >= sizeof(u))
+                continue;
+            for (const char *p = u.b + at[i]; *p && n < sizeof(udf_mon_drive) - 2; p++)
+                if (*p != ' ' || (n && udf_mon_drive[n - 1] != ' '))    /* padded with spaces */
+                    udf_mon_drive[n++] = *p;
+            if (n && udf_mon_drive[n - 1] != ' ')
+                udf_mon_drive[n++] = ' ';
+        }
+        while (n && udf_mon_drive[n - 1] == ' ')
+            n--;
+        udf_mon_drive[n] = 0;
+    }
+    CloseHandle(h);
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -738,6 +788,8 @@ int main(int argc, char **argv)
             }
             SetEvent(h);
             CloseHandle(h);
+            printf("udf26fs: unmounting %s; do NOT remove the disc until the udf26fs that mounted it ends\n"
+                   "         (it is still writing and checking)\n", argv[i + 1]);
             return 0;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage();
@@ -779,6 +831,8 @@ int main(int argc, char **argv)
     udf_bc_default_config(&cache);
     cache.verify = verify;
     fo.cache = &cache;
+    if (!strncmp(dev, "\\\\.\\", 4))
+        drive_name(dev);
     int err = udf_fs_mount(dev, &fo, &g_fs);
     if (err == -EROFS && !ro) {             /* a pressed or closed disc: read it */
         fprintf(stderr, "udf26fs: %s cannot be written: mounted read-only\n", dev);
@@ -848,13 +902,16 @@ int main(int argc, char **argv)
     printf("udf26fs: %s on %s%s; Ctrl+C unmounts\n", dev, where, ro ? " (read-only)" : "");
     fflush(stdout);
 
+    if (udf_mon_start(g_fs, dev, where, 0))
+        fprintf(stderr, "udf26fs: udf26top will not see this mount\n");
+
     g_stop = unmount_event(mnt, true);
     if (!g_stop)
         g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     SetConsoleCtrlHandler(on_ctrl, TRUE);
     WaitForSingleObject(g_stop, INFINITE);
 
-    printf("udf26fs: unmounting (writing everything)...\n");
+    printf("udf26fs: unmounting (writing everything); do NOT remove the disc yet...\n");
     fflush(stdout);
     ULONGLONG t0 = GetTickCount64();
     FspFileSystemStopDispatcher(fsp);
@@ -863,6 +920,7 @@ int main(int argc, char **argv)
     err = udf_fs_unmount(g_fs);
     ULONGLONG t2 = GetTickCount64();
     give_letter_back();                     /* after the disc is let go */
+    udf_mon_stop();
     printf("udf26fs: unmount took %.1f s (Windows let go %.1f s, writing %.1f s, letter %.1f s)\n",
            (GetTickCount64() - t0) / 1e3, (t1 - t0) / 1e3, (t2 - t1) / 1e3, (GetTickCount64() - t2) / 1e3);
     LocalFree(g_sd);
@@ -870,6 +928,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "udf26fs: unmount: %s\n", strerror(-err));
         return 1;
     }
-    printf("udf26fs: unmounted\n");
+    printf("udf26fs: unmounted; the disc can be removed now\n");
     return 0;
 }

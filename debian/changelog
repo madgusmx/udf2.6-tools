@@ -1,3 +1,15 @@
+udf26 (0.5.14-1) trixie; urgency=medium
+
+  * udf26fs: with udf26top open, unmounting could read freed memory (with
+    -o close, during the whole closing of the session).
+  * udf26top: what a commit has written no longer counts as waiting (the
+    write bar stopped near 50 %); the ETA includes the verification.
+  * udf26fs: its last messages before ending are no longer lost.
+  * Windows: udf26top, an installer, and a warning not to remove the disc
+    while unmounting.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 12 Dec 2026 12:05:00 -0600
+
 udf26 (0.5.13-1) trixie; urgency=medium
 
   * Windows udf26fs: file sizes in directory listings (were 0 for files not

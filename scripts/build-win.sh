@@ -33,7 +33,7 @@ for f in $CORE; do
     fi
     objs="$objs $o"
 done
-for t in mkudf26 udf-inspect udf-drive; do
+for t in mkudf26 udf-inspect udf-drive udf26top; do
     $CC $CFLAGS -static -o "$OUT/$t.exe" "tools/$t.c" $objs -lbcrypt 2> "$OBJ/$t.log" || { cat "$OBJ/$t.log"; exit 1; }
     [ -s "$OBJ/$t.log" ] && { cat "$OBJ/$t.log"; warn=1; }
 done
@@ -42,7 +42,7 @@ done
 # folder (FspLoad), not linked
 WINFSP_SDK=${WINFSP_SDK:-investigacion/windows/winfsp-sdk}
 if [ -d "$WINFSP_SDK/inc/winfsp" ]; then
-    $CC $CFLAGS -isystem "$WINFSP_SDK/inc" -static -o "$OUT/udf26fs.exe" src/win/udf26fs_win.c $objs \
+    $CC $CFLAGS -isystem "$WINFSP_SDK/inc" -static -o "$OUT/udf26fs.exe" src/win/udf26fs_win.c src/fuse/mon.c $objs \
         -lbcrypt -ladvapi32 2> "$OBJ/udf26fs.log" || { cat "$OBJ/udf26fs.log"; exit 1; }
     [ -s "$OBJ/udf26fs.log" ] && { cat "$OBJ/udf26fs.log"; warn=1; }
 else

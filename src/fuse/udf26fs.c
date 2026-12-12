@@ -743,6 +743,7 @@ unmount_udf:
         rc = 1;
     }
 report:
+    udf_mon_stop();
     if (pfd[1] >= 0) {
         char st = 1;
         if (write(pfd[1], &st, 1) != 1)

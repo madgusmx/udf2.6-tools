@@ -17,6 +17,8 @@
 #endif
 
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1275,6 +1277,57 @@ static void test_foreign(void)
     free(b);
 }
 
+/* udf26top asks from its own thread at any moment, also while the volume
+ * is closed and after. */
+typedef struct { udf_fs_t *fs; atomic_bool stop; atomic_uint answers, empty; atomic_bool over; } mon_t;
+
+static void *mon_main(void *arg)
+{
+    mon_t *m = arg;
+    char b[8192];
+    while (!atomic_load(&m->stop)) {
+        udf_fs_monitor(m->fs, b, sizeof(b));
+        atomic_fetch_add(b[0] ? &m->answers : &m->empty, 1);
+        unsigned long long fz = 0, wr = 0;
+        char *p = strstr(b, "\nfrozen_blocks "), *q = strstr(b, "\nfrozen_written ");
+        if (p && q && sscanf(p, " frozen_blocks %llu", &fz) == 1 && sscanf(q, " frozen_written %llu", &wr) == 1 && wr > fz)
+            atomic_store(&m->over, true);
+    }
+    return NULL;
+}
+
+static void test_monitor(void)
+{
+    char img[512];
+    make_image(img, sizeof(img), "monitor", &FORMATS[2], 64ull << 20);
+    uint8_t *d = malloc(8 << 20);
+    pattern(d, 8 << 20, 5);
+    for (int round = 0; round < 5; round++) {
+        udf_fs_t *fs = mount_fs(img);
+        if (!fs)
+            break;
+        mon_t m = { .fs = fs };
+        pthread_t t;
+        CHECK(pthread_create(&t, NULL, mon_main, &m) == 0, "thread");
+        struct stat st;
+        char name[16];
+        snprintf(name, sizeof(name), "f%d", round);
+        CHECK_OK(udf_fs_mknod(fs, &CTX, UDF_FS_ROOT_INO, name, S_IFREG | 0644, &st));
+        CHECK(udf_fs_write(fs, st.st_ino, d, 8 << 20, 0) == 8 << 20, "write");
+        udf_fs_forget(fs, st.st_ino, 1);
+        CHECK_OK(udf_fs_unmount(fs));
+        unsigned e0 = atomic_load(&m.empty);
+        for (int i = 0; i < 2000 && atomic_load(&m.empty) < e0 + 3; i++)
+            usleep(1000);                   /* it still asks: nothing to tell */
+        atomic_store(&m.stop, true);
+        pthread_join(t, NULL);
+        CHECK(atomic_load(&m.answers) > 0, "the monitor never answered");
+        CHECK(atomic_load(&m.empty) > e0, "the monitor answers about a mount that ended");
+        CHECK(!atomic_load(&m.over), "more written than there was to write");
+    }
+    free(d);
+}
+
 /* ------------------------------------------------------------------------- */
 
 static const struct { const char *name; void (*fn)(void); } tests[] = {
@@ -1289,6 +1342,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "random",    test_random },
     { "foreign",   test_foreign },
     { "relocate",  test_relocate },
+    { "monitor",   test_monitor },
 };
 
 int main(int argc, char **argv)

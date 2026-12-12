@@ -31,7 +31,9 @@ and released apart.
      `FSCTL_DISMOUNT_VOLUME`) before writing; images and disks with
      `CreateFile`/`ReadFile`/`WriteFile`.
    - A small POSIX shim: `pread`/`pwrite`, `fsync`, `statvfs`, time.
-   - `udf26top`: a named pipe instead of the abstract Unix socket.
+   - `udf26top`: a named pipe (`\\.\pipe\udf26fs.PID`) instead of the
+     abstract Unix socket; the account that mounted and administrators may
+     look. Done; the screen needs the console of Windows 10 or later.
    - `mkudf26`, `udf-drive`, `udf-inspect`: the same programs over the
      ported device layer (these also serve 32-bit Windows and XP).
 2. **32-bit Windows 7 and 10: a native NT file system driver**, the base
@@ -56,6 +58,18 @@ alone when the same or a newer version is there); its driver is signed by
 its author, so Windows 10/11 install it without warnings (Windows 7 needs
 the SHA-2 updates KB4474419 and KB4490628).
 
+The installer (`windows/installer.nsi`, NSIS) is built on Linux:
+
+```
+WINFSP_MSI=winfsp-2.2.26323.msi scripts/build-win-installer.sh   # build/udf26-VERSION-x64.exe
+```
+
+`/S` installs silently, `/D=C:\dir` (last, unquoted) elsewhere; exit code 2
+means it could not, 3010 that Windows must restart. It is not signed:
+SmartScreen warns about a program downloaded from the Internet. While
+something is mounted with `udf26fs` it changes nothing. Uninstalling leaves
+WinFsp in place.
+
 ## Test machines
 
 - Windows 11 Enterprise evaluation: a linked clone of the template starts
@@ -76,3 +90,6 @@ the SHA-2 updates KB4474419 and KB4490628).
   after a remount, and files written on Linux read the same. Directory
   listings load inodes not yet in RAM (sizes showed as 0 before). The
   unmount reports how long each step took.
+- The installer, on Windows 11: install, over itself, use from the PATH,
+  uninstall (PATH back as it was), refusal while mounted, and WinFsp brought
+  to a machine without it. Not tried yet on Windows 7 and 10.

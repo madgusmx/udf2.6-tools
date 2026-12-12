@@ -140,6 +140,7 @@ typedef struct udf_bc_config {
 typedef struct udf_bc_stats {
     uint64_t dirty_blocks;      /* in the current epoch */
     uint64_t frozen_blocks;     /* being committed */
+    uint64_t frozen_written;    /* of those, written already (perhaps not verified yet) */
     uint64_t ram_dirty_bytes;   /* dirty or frozen data held in RAM */
     uint64_t spill_bytes;       /* dirty or frozen data held in the spill file */
     int      verify;            /* written blocks are read back and compared */
@@ -163,6 +164,10 @@ int  udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **ou
  * Returns the result of the final commit (0 or -errno).
  */
 int  udf_bc_destroy(udf_bcache_t *bc);
+
+/* The first half of it: commit everything and stop the writer thread; only
+ * the counters may be asked for afterwards, until udf_bc_destroy. */
+int  udf_bc_finish(udf_bcache_t *bc);
 
 /* Read count blocks (newest version: dirty, frozen, cached or medium). */
 int  udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf);

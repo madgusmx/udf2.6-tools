@@ -8,7 +8,8 @@
  *
  * Sources:
  *   udf26fs     the abstract Unix socket "@udf26fs.<pid>" each one opens
- *               (stats and messages; root or the mount's owner)
+ *               (stats and messages; root or the mount's owner); on
+ *               Windows, the named pipe "\\.\pipe\udf26fs.<pid>"
  *   the module  /sys/class/pktwrite/stats (each packet device), the udf26
  *               mounts in /proc/mounts, and its messages in /dev/kmsg
  *               (readable by root, or where dmesg is not restricted)
@@ -21,7 +22,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -30,12 +30,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
+#ifndef _WIN32
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <termios.h>
-#include <time.h>
-#include <unistd.h>
+#endif
 
 #ifndef UDF_VERSION
 #define UDF_VERSION "0.5"
@@ -46,6 +49,9 @@
 #define MAXSRC   16
 #define LOGKEEP  400
 #define LOGLEN   240
+
+/* a connection to udf26fs: a socket; on Windows, a HANDLE of its pipe */
+typedef intptr_t conn_t;
 
 /* ---------- sources ---------- */
 
@@ -58,7 +64,7 @@ typedef struct {
     bool     fuse;                      /* udf26fs; else a packet device of the module */
     int      pid;                       /* udf26fs */
     char     name[32];                  /* pktwriteN */
-    int      fd;                        /* udf26fs: connected socket */
+    conn_t   fd;                        /* udf26fs: connected socket, or pipe */
     bool     seen, gone, denied, ever;
     kv_t     kv[MAXKV];
     int      nkv;
@@ -80,7 +86,7 @@ typedef struct {
     uint64_t rwr[RATE_N], rrd[RATE_N], rver[RATE_N];
     int      rn;
     double   ver;                       /* verify read rate (bytes/s); rd - ver is the file system's */
-    double   avg_w;                     /* write rate, smoothed */
+    double   avg_w, avg_v;              /* write and verify rates while there are any, smoothed */
     /* messages */
     uint64_t log_seq;
     char     log[LOGKEEP][LOGLEN];
@@ -125,19 +131,50 @@ static void push_log(char (*log)[LOGLEN], double *lt, int *n, const char *text, 
     (*n)++;
 }
 
+#ifdef _WIN32
+static int conn_send(conn_t c, const char *b, size_t n)
+{
+    DWORD w;
+    return WriteFile((HANDLE)c, b, (DWORD)n, &w, NULL) && w == n ? 0 : -1;
+}
+/* what there is to read, waiting up to 2 s for it */
+static ssize_t conn_recv(conn_t c, char *b, size_t n)
+{
+    ULONGLONG t0 = GetTickCount64();
+    for (;;) {
+        DWORD have = 0, r;
+        if (!PeekNamedPipe((HANDLE)c, NULL, 0, NULL, &have, NULL))
+            return -1;
+        if (have)
+            return ReadFile((HANDLE)c, b, (DWORD)(have < n ? have : n), &r, NULL) ? (ssize_t)r : -1;
+        if (GetTickCount64() - t0 > 2000)
+            return -1;
+        Sleep(5);
+    }
+}
+static void conn_close(conn_t c) { CloseHandle((HANDLE)c); }
+#else
+static int conn_send(conn_t c, const char *b, size_t n) { return send((int)c, b, n, MSG_NOSIGNAL) < 0 ? -1 : 0; }
+static ssize_t conn_recv(conn_t c, char *b, size_t n)
+{
+    struct pollfd p = { (int)c, POLLIN, 0 };
+    if (poll(&p, 1, 2000) <= 0)
+        return -1;
+    return recv((int)c, b, n, 0);
+}
+static void conn_close(conn_t c) { close((int)c); }
+#endif
+
 /* one request to udf26fs: the answer's lines up to "end" */
 static int ask(src_t *s, const char *req, void (*line)(src_t *, char *))
 {
     char buf[16384];
     size_t have = 0;
 
-    if (send(s->fd, req, strlen(req), MSG_NOSIGNAL) < 0)
+    if (conn_send(s->fd, req, strlen(req)))
         return -1;
     for (;;) {
-        struct pollfd p = { s->fd, POLLIN, 0 };
-        if (poll(&p, 1, 2000) <= 0)
-            return -1;
-        ssize_t n = recv(s->fd, buf + have, sizeof(buf) - 1 - have, 0);
+        ssize_t n = conn_recv(s->fd, buf + have, sizeof(buf) - 1 - have);
         if (n <= 0)
             return -1;
         have += (size_t)n;
@@ -196,7 +233,41 @@ static src_t *find_src(bool fuse, int pid, const char *name)
     return s;
 }
 
-static int connect_fuse(int pid)
+#ifdef _WIN32
+static conn_t connect_fuse(int pid, bool *busy)
+{
+    char name[64];
+    snprintf(name, sizeof(name), "\\\\.\\pipe\\udf26fs.%d", pid);
+    HANDLE h = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    *busy = h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY;     /* ask again later */
+    return h == INVALID_HANDLE_VALUE ? -1 : (conn_t)h;
+}
+
+/* the udf26fs mounts: their pipes */
+static void scan_fuse(void)
+{
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA("\\\\.\\pipe\\*", &fd);
+
+    if (f == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        int pid = strncmp(fd.cFileName, "udf26fs.", 8) ? 0 : atoi(fd.cFileName + 8);
+        src_t *s = pid > 0 ? find_src(true, pid, NULL) : NULL;
+        if (!s)
+            continue;
+        s->seen = true;
+        if (s->fd < 0 && !s->gone && !s->denied) {
+            bool busy;
+            s->fd = connect_fuse(pid, &busy);
+            if (s->fd < 0 && !busy)
+                s->denied = true;
+        }
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+}
+#else
+static conn_t connect_fuse(int pid)
 {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
@@ -237,6 +308,7 @@ static void scan_fuse(void)
     }
     fclose(f);
 }
+#endif
 
 static void sample_fuse(src_t *s)
 {
@@ -244,7 +316,7 @@ static void sample_fuse(src_t *s)
         return;
     s->nkv = 0;
     if (ask(s, "stats\n", stat_line)) {
-        close(s->fd);
+        conn_close(s->fd);
         s->fd = -1;
         if (s->ever)
             s->gone = true;             /* it ended */
@@ -260,6 +332,10 @@ static void sample_fuse(src_t *s)
     s->t = now_s();
 }
 
+#ifdef _WIN32                           /* the module is Linux's */
+static void scan_kernel(void) { }
+static void read_kmsg(void) { kmsg_fd = -1; }
+#else
 /* the module's packet devices */
 static void scan_kernel(void)
 {
@@ -330,6 +406,7 @@ static void read_kmsg(void)
         push_log(klog, klog_t, &nklog, msg, t);
     }
 }
+#endif
 
 /* rates, history, and what is left to write */
 static void derive(src_t *s)
@@ -398,7 +475,10 @@ static void derive(src_t *s)
         s->hw[s->nh] = s->wr;
         s->hr[s->nh] = s->rd;
         s->nh++;
-        s->avg_w = s->avg_w ? s->avg_w * 0.9 + s->wr * 0.1 : s->wr;
+        if (s->wr > 0)
+            s->avg_w = s->avg_w ? s->avg_w * 0.9 + s->wr * 0.1 : s->wr;
+        if (s->ver > 0)
+            s->avg_v = s->avg_v ? s->avg_v * 0.9 + s->ver * 0.1 : s->ver;
     } else if (s->fuse) {
         int k = 0;
         for (int i = 0; i < s->nkv && k < 32; i++)
@@ -427,10 +507,13 @@ static void derive(src_t *s)
     s->have_prev = true;
 }
 
+/* still to be written (what a commit has written already is not, though it
+ * is kept until it has been verified) */
 static uint64_t pending_bytes(const src_t *s)
 {
     if (s->fuse)
-        return (num(s, "dirty_blocks") + num(s, "frozen_blocks")) * (num(s, "block_size") ? num(s, "block_size") : 2048);
+        return (num(s, "dirty_blocks") + num(s, "frozen_blocks") - num(s, "frozen_written")) *
+               (num(s, "block_size") ? num(s, "block_size") : 2048);
     return (uint64_t)num(s, "dirty") * num(s, "packet") * 2048;
 }
 
@@ -453,6 +536,26 @@ static double burst_verified(const src_t *s)
     return done + left > 0 ? (v < done + left ? v / (done + left) : 1.0) : 1.0;
 }
 
+/* Seconds until everything waiting is on the medium, and read back if it is
+ * verified; < 0 when the speed is not known yet. */
+static double burst_eta(const src_t *s)
+{
+    double left = (double)pending_bytes(s), t = 0;
+    if (left > 0) {
+        if (s->avg_w <= 1)
+            return -1;
+        t = left / s->avg_w;
+    }
+    if (s->fuse && s->in_burst && num(s, "verify")) {
+        double v = s->avg_v > 1 ? s->avg_v : s->avg_w;
+        double all = (double)(s->pwr - s->burst_base) + left;
+        if (v <= 1)
+            return -1;
+        t += (1 - burst_verified(s)) * all / v;
+    }
+    return t;
+}
+
 /* The device under a source: /dev/srN for udf26fs, the lower device for the module. */
 static const char *src_dev(const src_t *s)
 {
@@ -466,7 +569,15 @@ static bool same_path(const char *a, const char *b)
         return false;
     if (!strcmp(a, b))
         return true;
+#ifdef _WIN32
+    if (!strncmp(a, "\\\\.\\", 4))          /* "\\.\D:" is D: */
+        a += 4;
+    if (!strncmp(b, "\\\\.\\", 4))
+        b += 4;
+    return realpath(a, ra) && realpath(b, rb) && !stricmp(ra, rb);
+#else
     return realpath(a, ra) && realpath(b, rb) && !strcmp(ra, rb);
+#endif
 }
 
 static bool wanted(const src_t *s)
@@ -484,7 +595,7 @@ static void drive_name(const src_t *s, char *out, size_t n)
 {
     char dev[4096], path[4200], v[3][64];
     static const char *f[3] = { "vendor", "model", "rev" };
-    out[0] = 0;
+    snprintf(out, n, "%s", get(s, "drive"));
     const char *d = src_dev(s);
     if (!d || !*d || !realpath(d, dev) || strncmp(dev, "/dev/", 5))
         return;
@@ -621,7 +732,6 @@ static int rows = 24, cols = 80;
 static char *fb;
 static size_t fbn, fbcap;
 static volatile sig_atomic_t resized = 1, stop;
-static struct termios tio0;
 static bool tty_raw;
 
 static void out(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -958,7 +1068,7 @@ static void draw(void)
     {
         int r = r2 + 1, c = 2, w = lw - 4;
         double pend = (double)pending_bytes(s), done = burst_done(s);
-        double eta = s->avg_w > 1 ? pend / s->avg_w : -1;
+        double eta = burst_eta(s);
         snprintf(e, sizeof(e), "%s (%.0f%% BURST WR)", human(pend, a, sizeof(a)), done * 100);
         kv_line(r++, c, w, "to write", e, pend > 0 ? C_WARN : C_OK);
         bar(r++, c, w, done);
@@ -969,7 +1079,7 @@ static void draw(void)
             kv_line(r++, c, w, "verified", e, vd < 1 ? C_WARN : C_OK);
             bar(r++, c, w, vd);
         }
-        kv_line(r++, c, w, "ETA", pend > 0 ? dur(eta, d, sizeof(d)) : "nothing waiting", pend > 0 ? C_KEY : C_OK);
+        kv_line(r++, c, w, "ETA", s->in_burst ? dur(eta, d, sizeof(d)) : "nothing waiting", s->in_burst ? C_KEY : C_OK);
         if (s->fuse) {
             snprintf(e, sizeof(e), "%s dirty, %s being committed",
                      human((double)num(s, "dirty_blocks") * num(s, "block_size"), a, sizeof(a)),
@@ -1044,7 +1154,7 @@ static void draw(void)
             snprintf(e, sizeof(e), "%s medium, %s read back wrong, %s commits, %s answered", get(s, "errors"),
                      get(s, "verify_errors"), get(s, "commit_errors"), get(s, "op_errors"));
             kv_line(r++, c, w, "errors", e, errs ? C_BAD : C_OK);
-            snprintf(e, sizeof(e), "%s refused in damaged zones, %s waits for room, %s MB verified",
+            snprintf(e, sizeof(e), "%s refused in damaged zones, %s waits for room, %s verified",
                      get(s, "zone_refusals"), get(s, "throttle_waits"),
                      human((double)num(s, "blocks_verified") * num(s, "block_size"), a, sizeof(a)));
             kv_line(r++, c, w, "also", e, num(s, "zone_refusals") ? C_WARN : C_DIM);
@@ -1092,15 +1202,113 @@ keys:
     fflush(stdout);
 }
 
-static void on_winch(int sig) { (void)sig; resized = 1; }
 static void on_stop(int sig) { (void)sig; stop = 1; }
+
+#ifdef _WIN32
+static HANDLE con_in, con_out;
+static DWORD in0, out0;
+static UINT cp0;
+
+static bool term_raw(void)
+{
+    con_in = GetStdHandle(STD_INPUT_HANDLE);
+    con_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!GetConsoleMode(con_in, &in0) || !GetConsoleMode(con_out, &out0))
+        return false;
+    if (!SetConsoleMode(con_out, out0 | ENABLE_PROCESSED_OUTPUT | 0x0004 /* ..._VIRTUAL_TERMINAL_PROCESSING */))
+        return false;                   /* a console older than Windows 10's */
+    cp0 = GetConsoleOutputCP();
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleMode(con_in, ENABLE_PROCESSED_INPUT | ENABLE_WINDOW_INPUT | 0x0080 /* ENABLE_EXTENDED_FLAGS */);
+    setvbuf(stdout, NULL, _IOFBF, 1 << 16);
+    return true;
+}
+
+static void term_restore(void)
+{
+    SetConsoleMode(con_in, in0);
+    SetConsoleMode(con_out, out0);
+    SetConsoleOutputCP(cp0);
+}
+
+static void term_size(void)
+{
+    CONSOLE_SCREEN_BUFFER_INFO i;
+    if (!GetConsoleScreenBufferInfo(con_out, &i))
+        return;
+    int r = i.srWindow.Bottom - i.srWindow.Top + 1, c = i.srWindow.Right - i.srWindow.Left + 1;
+    if (r > 0 && c > 0) {
+        rows = r;
+        cols = c;
+    }
+}
+
+/* keys pressed within 100 ms, as a terminal sends them */
+static int term_keys(char *k, int n)
+{
+    int have = 0;
+    INPUT_RECORD ev;
+    DWORD got;
+    if (WaitForSingleObject(con_in, 100) != WAIT_OBJECT_0)
+        return 0;
+    while (have + 3 <= n && PeekConsoleInputW(con_in, &ev, 1, &got) && got && ReadConsoleInputW(con_in, &ev, 1, &got)) {
+        if (ev.EventType == WINDOW_BUFFER_SIZE_EVENT)
+            resized = 1;
+        if (ev.EventType != KEY_EVENT || !ev.Event.KeyEvent.bKeyDown)
+            continue;
+        WORD v = ev.Event.KeyEvent.wVirtualKeyCode;
+        WCHAR ch = ev.Event.KeyEvent.uChar.UnicodeChar;
+        if (v == VK_LEFT || v == VK_RIGHT) {
+            k[have++] = 27;
+            k[have++] = '[';
+            k[have++] = v == VK_RIGHT ? 'C' : 'D';
+        } else if (ch && ch < 128) {
+            k[have++] = (char)ch;
+        }
+    }
+    return have;
+}
+#else
+static struct termios tio0;
+static void on_winch(int sig) { (void)sig; resized = 1; }
+
+static bool term_raw(void)
+{
+    tcgetattr(0, &tio0);
+    struct termios t = tio0;
+    t.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+    t.c_cc[VMIN] = 0;
+    t.c_cc[VTIME] = 0;
+    tcsetattr(0, TCSANOW, &t);
+    signal(SIGWINCH, on_winch);
+    return true;
+}
+
+static void term_restore(void) { tcsetattr(0, TCSANOW, &tio0); }
+
+static void term_size(void)
+{
+    struct winsize ws;
+    if (!ioctl(1, TIOCGWINSZ, &ws) && ws.ws_row && ws.ws_col) {
+        rows = ws.ws_row;
+        cols = ws.ws_col;
+    }
+}
+
+/* keys pressed within 100 ms */
+static int term_keys(char *k, int n)
+{
+    struct pollfd p = { 0, POLLIN, 0 };
+    return poll(&p, 1, 100) > 0 ? (int)read(0, k, (size_t)n) : 0;
+}
+#endif
 
 static void restore(void)
 {
     if (tty_raw) {
-        tcsetattr(0, TCSANOW, &tio0);
         printf("\033[0m\033[?25h\033[?1049l");
         fflush(stdout);
+        term_restore();
     }
 }
 
@@ -1147,15 +1355,12 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    tcgetattr(0, &tio0);
-    struct termios t = tio0;
-    t.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
-    t.c_cc[VMIN] = 0;
-    t.c_cc[VTIME] = 0;
-    tcsetattr(0, TCSANOW, &t);
+    if (!term_raw()) {
+        fprintf(stderr, "udf26top: this console cannot draw it (Windows 10 or later); udf26top --once shows it as text\n");
+        return 1;
+    }
     tty_raw = true;
     atexit(restore);
-    signal(SIGWINCH, on_winch);
     signal(SIGINT, on_stop);
     signal(SIGTERM, on_stop);
     printf("\033[?1049h\033[?25l");
@@ -1164,12 +1369,8 @@ int main(int argc, char **argv)
     double next = 0;
     while (!stop) {
         if (resized) {
-            struct winsize ws;
-            if (!ioctl(1, TIOCGWINSZ, &ws) && ws.ws_row && ws.ws_col) {
-                rows = ws.ws_row;
-                cols = ws.ws_col;
-            }
             resized = 0;
+            term_size();
             next = 0;
         }
         if (now_s() >= next) {
@@ -1178,11 +1379,10 @@ int main(int argc, char **argv)
             draw();
             next = now_s() + delay;
         }
-        struct pollfd p = { 0, POLLIN, 0 };
-        if (poll(&p, 1, 100) > 0) {
-            char k[8];
-            ssize_t n = read(0, k, sizeof(k));
-            for (ssize_t i = 0; i < n; i++) {
+        char k[8];
+        int n = term_keys(k, sizeof(k));
+        {
+            for (int i = 0; i < n; i++) {
                 if (k[i] == 'q' || (k[i] == 27 && n == 1))
                     stop = 1;
                 else if (k[i] == '\t' || (k[i] == 27 && i + 2 < n && k[i + 2] == 'C')) {
