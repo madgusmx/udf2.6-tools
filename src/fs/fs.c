@@ -75,6 +75,30 @@ static void fs_snapshot(udf_vol_t *vol, void *arg)
 /* mount                                                                     */
 /* ------------------------------------------------------------------------- */
 
+/* The mounts udf_fs_monitor may look at: another thread asks at any moment,
+ * also while the last commit and the closing of the session run. */
+static pthread_mutex_t live_mu = PTHREAD_MUTEX_INITIALIZER;
+static udf_fs_t *live;
+
+static void live_add(udf_fs_t *fs)
+{
+    pthread_mutex_lock(&live_mu);
+    fs->live_next = live;
+    live = fs;
+    pthread_mutex_unlock(&live_mu);
+}
+
+static void live_remove(udf_fs_t *fs)
+{
+    pthread_mutex_lock(&live_mu);
+    for (udf_fs_t **p = &live; *p; p = &(*p)->live_next)
+        if (*p == fs) {
+            *p = fs->live_next;
+            break;
+        }
+    pthread_mutex_unlock(&live_mu);
+}
+
 int udf_fs_mount(const char *path, const udf_fs_options_t *opt, udf_fs_t **out)
 {
     udf_fs_options_t defaults = { .uid = 0, .gid = 0 };
@@ -115,6 +139,7 @@ int udf_fs_mount(const char *path, const udf_fs_options_t *opt, udf_fs_t **out)
         vol->fs_relocate = fs_relocate_unit;
     }
     UNLOCK(fs);
+    live_add(fs);
     if (err) {
         fprintf(stderr, "udf: cannot read the root directory: %s\n", strerror(-err));
         udf_fs_unmount(fs);
@@ -138,7 +163,9 @@ int udf_fs_unmount(udf_fs_t *fs)
 {
     if (!fs)
         return 0;
-    int err = udf_vol_close(fs->vol);           /* final commit runs fs_snapshot */
+    int err = udf_vol_finish(fs->vol);          /* final commit runs fs_snapshot */
+    live_remove(fs);                            /* udf26top watched until here */
+    udf_vol_close(fs->vol);
     for (uint32_t i = 0; i < fs->itab_size; i++)
         for (udf_inode_t *in = fs->itab[i], *n; in; in = n) {
             n = in->hnext;
@@ -882,6 +909,16 @@ int udf_fs_sync(udf_fs_t *fs)
 void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len)
 {
     static _Atomic uint64_t total, avail;
+    if (len)
+        buf[0] = 0;
+    pthread_mutex_lock(&live_mu);
+    const udf_fs_t *l = live;
+    while (l && l != fs)
+        l = l->live_next;
+    if (!l) {                               /* unmounted already */
+        pthread_mutex_unlock(&live_mu);
+        return;
+    }
     udf_vol_t *v = fs->vol;
     udf_dev_t *d = &v->dev;
     size_t o = 0;
@@ -908,13 +945,14 @@ void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len)
     if (v->bc) {
         udf_bc_stats_t s;
         udf_bc_get_stats(v->bc, &s);
-        KV("dirty_blocks %llu\nfrozen_blocks %llu\nram_dirty_bytes %llu\nspill_bytes %llu\nclean_bytes %llu\n",
-           U(s.dirty_blocks), U(s.frozen_blocks), U(s.ram_dirty_bytes), U(s.spill_bytes), U(s.clean_bytes));
+        KV("dirty_blocks %llu\nfrozen_blocks %llu\nfrozen_written %llu\nram_dirty_bytes %llu\nspill_bytes %llu\nclean_bytes %llu\n",
+           U(s.dirty_blocks), U(s.frozen_blocks), U(s.frozen_written), U(s.ram_dirty_bytes), U(s.spill_bytes), U(s.clean_bytes));
         KV("verify %d\n", s.verify);
         KV("epoch %llu\ncommitted_epoch %llu\ncommits %llu\ncommit_errors %llu\nblocks_committed %llu\n"
            "throttle_waits %llu\n", U(s.current_epoch), U(s.committed_epoch), U(s.commits), U(s.commit_errors),
            U(s.blocks_committed), U(s.throttle_waits));
     }
+    pthread_mutex_unlock(&live_mu);
 #undef KV
 #undef U
 }

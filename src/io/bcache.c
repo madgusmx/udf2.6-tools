@@ -136,6 +136,7 @@ struct udf_bcache {
     size_t           runbuf_blocks;
 
     uint64_t         commits, commit_errors, blocks_committed, throttle_waits;
+    _Atomic uint64_t frozen_written;        /* blocks of the frozen epoch written so far */
 };
 
 /* ------------------------------------------------------------------------- */
@@ -1215,6 +1216,7 @@ static int commit_frozen(udf_bcache_t *bc, uint64_t *written)
             }
             if ((err = write_group(bc, &G[g], fbuf ? fbuf + (G[g].fill_off - G[g0].fill_off) * bc->bs : NULL)) == 0) {
                 *written += G[g].j - G[g].i;
+                atomic_store(&bc->frozen_written, *written);
                 unsynced = true;
             }
         }
@@ -1386,6 +1388,7 @@ static void *writer_main(void *arg)
         uint64_t written = 0;
         int err = commit_frozen(bc, &written);
         pthread_mutex_lock(&bc->mu);
+        atomic_store(&bc->frozen_written, 0);
         bc->blocks_committed += written;
 
         finish_commit(bc);
@@ -1548,7 +1551,7 @@ fail:
     return -ENOMEM;
 }
 
-int udf_bc_destroy(udf_bcache_t *bc)
+int udf_bc_finish(udf_bcache_t *bc)
 {
     if (!bc)
         return 0;
@@ -1560,10 +1563,19 @@ int udf_bc_destroy(udf_bcache_t *bc)
     pthread_mutex_unlock(&bc->mu);
     if (bc->thread_started)
         pthread_join(bc->thread, NULL);
+    bc->thread_started = false;
 
-    int err = 0;
     if (bc->cur.n > 0)
-        err = bc->last_err ? bc->last_err : -EIO;   /* changes that never reached the medium */
+        return bc->last_err ? bc->last_err : -EIO;  /* changes that never reached the medium */
+    return 0;
+}
+
+int udf_bc_destroy(udf_bcache_t *bc)
+{
+    if (!bc)
+        return 0;
+
+    int err = udf_bc_finish(bc);
 
     for (size_t i = 0; i < bc->hsize; i++) {
         for (bc_entry_t *e = bc->htab[i], *next; e; e = next) {
@@ -1596,6 +1608,9 @@ void udf_bc_get_stats(udf_bcache_t *bc, udf_bc_stats_t *st)
     pthread_mutex_lock(&bc->mu);
     st->dirty_blocks = bc->cur.n;
     st->frozen_blocks = bc->frozen.n;
+    st->frozen_written = atomic_load(&bc->frozen_written);
+    if (st->frozen_written > st->frozen_blocks)
+        st->frozen_written = st->frozen_blocks;
     st->ram_dirty_bytes = bc->ram_dirty_bytes;
     st->spill_bytes = bc->spill_used;
     st->verify = bc->vbuf != NULL && atomic_load(&bc->verify_now);

@@ -201,6 +201,7 @@ typedef struct udf_vol {
     bool           changed;         /* something changed since mount */
     bool           lvid_marked_open;
     bool           closing;
+    bool           finished;        /* udf_vol_finish was done */
     bool             close_disc;    /* close the DVD-RW at unmount */
     void         (*fs_snapshot)(struct udf_vol *vol, void *arg);   /* filesystem layer hook */
     void          *fs_snapshot_arg;
@@ -222,6 +223,9 @@ typedef struct udf_vol_options {
 /* Mount / unmount. Return 0 or -errno; error details go to stderr. */
 int  udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out);
 int  udf_vol_close(udf_vol_t *vol);
+/* The first half of closing: the final commit and the closing of the session;
+ * nothing is freed, so that a monitor can still look. udf_vol_close follows. */
+int  udf_vol_finish(udf_vol_t *vol);
 
 /*
  * Translate (pref, lbn) to a medium block. *contig receives how many

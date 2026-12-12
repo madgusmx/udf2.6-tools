@@ -1115,10 +1115,11 @@ static void bitmap_free(udf_bitmap_t *bm)
     memset(bm, 0, sizeof(*bm));
 }
 
-int udf_vol_close(udf_vol_t *vol)
+int udf_vol_finish(udf_vol_t *vol)
 {
-    if (!vol)
+    if (!vol || vol->finished)
         return 0;
+    vol->finished = true;
     if (vol->bc && vol->rw && vol->lvid && vol->phys_bm.avail) {
         /* Record the volume as closed; the final commit writes it last. */
         pthread_mutex_lock(&vol->fs_lock);
@@ -1127,7 +1128,7 @@ int udf_vol_close(udf_vol_t *vol)
             udf_vol_write_lvid(vol, true);
         pthread_mutex_unlock(&vol->fs_lock);
     }
-    int err = vol->bc ? udf_bc_destroy(vol->bc) : 0;
+    int err = vol->bc ? udf_bc_finish(vol->bc) : 0;
     if (!err && vol->close_disc && vol->rw && (vol->dev.seq_grow || (vol->dev.write_once && vol->dev.have_mmc))) {
         fprintf(stderr, "udf: closing the session so that other systems read the disc...\n");
         int e = udf_dev_close_disc(&vol->dev);
@@ -1143,6 +1144,16 @@ int udf_vol_close(udf_vol_t *vol)
         udf_dev_stats(&vol->dev, st, sizeof(st));
         fprintf(stderr, "udf: I/O %s\n", st);
     }
+    return err;
+}
+
+int udf_vol_close(udf_vol_t *vol)
+{
+    if (!vol)
+        return 0;
+    int err = udf_vol_finish(vol);
+    if (vol->bc)
+        udf_bc_destroy(vol->bc);
     udf_dev_close(&vol->dev);
     udf_vol_space_fini(vol);
     pthread_mutex_destroy(&vol->fs_lock);

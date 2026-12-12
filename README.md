@@ -51,7 +51,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
 | Ubuntu 24.04 and others on Linux 6.5–6.8 | 6.5–6.8 | ⬜ | ⬜ | ⬜ | ❌ | ⬜ | module refused at build time for now |
 | Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.12) |
-| Windows 11 | | 🔜 | ➖ | | | 🔜 | considered: a driver of its own, next after Linux |
+| Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with a DVD-RW (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
 | Windows 10 | | 🔜 | 🔜 | | | 🔜 | considered |
 | Windows 7 | | 🔜 | 🔜 | | | 🔜 | considered: backport |
 | Windows XP | | 🔜 | 🔜 | | | 🔜 | considered: backport |
