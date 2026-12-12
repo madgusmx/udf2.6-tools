@@ -70,3 +70,9 @@ the SHA-2 updates KB4474419 and KB4490628).
   mounted as `X:` in Windows 11 and read by Windows (December 2026).
   WinFsp answers "Incorrect function" for an operation the file system
   leaves out (`open`), where libfuse assumes success.
+- `udf26fs.exe` writes to a real drive (Slimtype ES1 over USB, DVD-RW,
+  Windows 11, December 2026): 64 MiB copied, committed and verified in
+  44 s (19 s writing), 21 s with `-o verify=onerror`; the hash matches
+  after a remount, and files written on Linux read the same. Directory
+  listings load inodes not yet in RAM (sizes showed as 0 before). The
+  unmount reports how long each step took.

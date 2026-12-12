@@ -4,7 +4,7 @@
  * over the inode-based udf_fs_* API, the same core as the Linux FUSE
  * front end.
  *
- *   udf26fs [-o ro] [-o speed=N] DEVICE|IMAGE X:
+ *   udf26fs [-o ro] [-o speed=N] [-o verify|noverify|verify=onerror] DEVICE|IMAGE X:
  *
  * WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
  * (https://github.com/winfsp/winfsp), used under its FLOSS exception: its
@@ -576,9 +576,14 @@ static NTSTATUS ReadDirectory(FSP_FILE_SYSTEM *f, PVOID pc, PWSTR pattern, PWSTR
                     memset(&u.d, 0, sizeof(u.d));
                     u.d.Size = (UINT16)(sizeof(FSP_FSCTL_DIR_INFO) + (size_t)(n - 1) * sizeof(WCHAR));
                     udf_stat_t full = l.e[k].st;
-                    /* the listing gives the type; the rest from the inode */
-                    if (strcmp(name, ".") && strcmp(name, ".."))
-                        udf_fs_getattr(g_fs, full.st_ino, &full);
+                    /* the listing gives the type; the rest from the inode, loaded
+                     * if it is not in RAM yet (getattr only sees loaded ones: a
+                     * file nobody had opened was listed with size 0) */
+                    udf_stat_t got;
+                    if (strcmp(name, ".") && strcmp(name, "..") && udf_fs_lookup(g_fs, c->ino, name, &got) == 0) {
+                        full = got;
+                        udf_fs_forget(g_fs, got.st_ino, 1);
+                    }
                     file_info(&full, &u.d.FileInfo);
                     memcpy(u.d.FileNameBuf, wname, (size_t)(n - 1) * sizeof(WCHAR));
                     if (!FspFileSystemFillDirectoryBuffer(&c->dirbuf, &u.d, &fs) && NT_SUCCESS(fs))
@@ -689,12 +694,14 @@ static void give_letter_back(void)
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: udf26fs [-o ro] [-o speed=N] DEVICE|IMAGE [X:]\n"
+            "usage: udf26fs [-o ro] [-o speed=N] [-o verify|noverify|verify=onerror] DEVICE|IMAGE [X:]\n"
             "       udf26fs -u X:   unmount (from another console)\n"
             "  DEVICE  D: (an optical drive or a disk's partition), \\\\.\\PhysicalDriveN, or an image file\n"
             "  X:      where it appears: by default the drive's own letter (D: stays D:, given back\n"
             "          at unmount; needs an administrator); another free letter, * for any,\n"
             "          or an empty folder\n"
+            "  -o noverify       do not read writes back (default: checked on optical discs)\n"
+            "  -o verify=onerror read writes back only after a write fails (new, good discs)\n"
             "  Ctrl+C unmounts (everything is written first).\n"
             "udf26fs %s. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos\n"
             "  (https://github.com/winfsp/winfsp)\n", UDF_VERSION);
@@ -703,6 +710,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     bool ro = false;
+    int verify = -1;                    /* -1 default, 0 off, 1 on, UDF_BC_VERIFY_ONERROR */
     const char *dev = NULL, *mnt = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) {
@@ -710,6 +718,12 @@ int main(int argc, char **argv)
             for (char *t = strtok(o, ","); t; t = strtok(NULL, ","))
                 if (!strcmp(t, "ro"))
                     ro = true;
+                else if (!strcmp(t, "verify"))
+                    verify = 1;
+                else if (!strcmp(t, "noverify"))
+                    verify = 0;
+                else if (!strcmp(t, "verify=onerror"))
+                    verify = UDF_BC_VERIFY_ONERROR;
                 else if (!strncmp(t, "speed=", 6))
                     udf_dev_write_speed_x = (unsigned)atoi(t + 6), udf_dev_write_speed_auto = false;
                 else {
@@ -761,6 +775,10 @@ int main(int argc, char **argv)
     udf_fs_options_t fo;
     memset(&fo, 0, sizeof(fo));
     fo.read_only = ro;
+    udf_bc_config_t cache;
+    udf_bc_default_config(&cache);
+    cache.verify = verify;
+    fo.cache = &cache;
     int err = udf_fs_mount(dev, &fo, &g_fs);
     if (err == -EROFS && !ro) {             /* a pressed or closed disc: read it */
         fprintf(stderr, "udf26fs: %s cannot be written: mounted read-only\n", dev);
@@ -838,10 +856,15 @@ int main(int argc, char **argv)
 
     printf("udf26fs: unmounting (writing everything)...\n");
     fflush(stdout);
+    ULONGLONG t0 = GetTickCount64();
     FspFileSystemStopDispatcher(fsp);
     FspFileSystemDelete(fsp);
+    ULONGLONG t1 = GetTickCount64();
     err = udf_fs_unmount(g_fs);
+    ULONGLONG t2 = GetTickCount64();
     give_letter_back();                     /* after the disc is let go */
+    printf("udf26fs: unmount took %.1f s (Windows let go %.1f s, writing %.1f s, letter %.1f s)\n",
+           (GetTickCount64() - t0) / 1e3, (t1 - t0) / 1e3, (t2 - t1) / 1e3, (GetTickCount64() - t2) / 1e3);
     LocalFree(g_sd);
     if (err) {
         fprintf(stderr, "udf26fs: unmount: %s\n", strerror(-err));
