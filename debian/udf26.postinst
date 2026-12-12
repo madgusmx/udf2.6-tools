@@ -36,6 +36,7 @@ add_repository() {
     codename=$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}")
     case "$codename" in
         bookworm|trixie) ;;
+        kali-rolling) codename=trixie ;;
         *) echo "udf26: no package repository for '${codename:-this system}' yet"; return 0 ;;
     esac
     if [ ! -e "$list" ]; then

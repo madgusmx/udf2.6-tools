@@ -106,7 +106,15 @@ static inline int fsync(int fd)
 }
 #define fdatasync fsync
 
-static inline time_t timegm(struct tm *tm) { return _mkgmtime(tm); }
+/* (msvcrt's _mkgmtime is not in Windows XP) days since 1970 of a date of the
+ * Gregorian calendar, years counted from March */
+static inline time_t timegm(struct tm *tm)
+{
+    long long y = tm->tm_year + 1900LL + (tm->tm_mon < 2 ? -1 : 0);
+    int m = (tm->tm_mon + 10) % 12;                     /* March = 0 */
+    long long days = 365 * y + y / 4 - y / 100 + y / 400 + (m * 306 + 5) / 10 + tm->tm_mday - 1 - 719468;
+    return (time_t)(((days * 24 + tm->tm_hour) * 60 + tm->tm_min) * 60 + tm->tm_sec);
+}
 static inline struct tm *gmtime_r(const time_t *t, struct tm *out) { return gmtime_s(out, t) ? NULL : out; }
 static inline struct tm *localtime_r(const time_t *t, struct tm *out) { return localtime_s(out, t) ? NULL : out; }
 static inline char *realpath(const char *p, char *out) { return _fullpath(out, p, out ? MAX_PATH : 0); }

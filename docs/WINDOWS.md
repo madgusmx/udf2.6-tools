@@ -37,11 +37,17 @@ and released apart.
    - `mkudf26`, `udf-drive`, `udf-inspect`: the same programs over the
      ported device layer (these also serve 32-bit Windows and XP).
 2. **32-bit Windows 7 and 10: a native NT file system driver**, the base
-   for going back in time: XP shares its kernel model. Built with the WDK
-   7.1 (free from Microsoft; it targets XP, 7 and later) in a Windows VM.
+   for going back in time: XP shares its kernel model. Built on Linux with
+   mingw-w64, like everything else: its `ddk` headers and import libraries
+   are enough (a driver built that way loads and unloads on Windows XP SP3;
+   sections must be aligned to 4096, files to 512, or XP refuses it).
    Not signed: 32-bit Windows warns and the user accepts. On 64-bit
    Windows only if a user asks for it (test mode, Secure Boot off).
-3. **Windows XP**: the same native driver, ported back.
+3. **Windows XP**: the same native driver. `mkudf26`, `udf-drive`,
+   `udf-inspect` and `udf26top` (32-bit) already run there, encryption
+   included (AES from the CryptoAPI where there is no CNG);
+   `scripts/check-win-imports.py` tells what a program needs that an old
+   system lacks. Test VM with SSH in one command: `tools/vm/xp/xp-new.sh`.
 4. **Windows 95, 98, ME**: not NT; a VxD on IFSMgr with the Windows 98 DDK,
    over the same core. VM templates exist for each.
 

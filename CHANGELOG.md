@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.17 (not released)
+
+- Windows XP: the 32-bit tools (`mkudf26`, `udf-drive`, `udf-inspect`,
+  `udf26top`) run there, with encryption. The native driver comes next.
+- Kali: the package adds its repository by itself, as on Debian.
+
 ## 0.5.16 (December 2026)
 
 - The kernel module builds on every Linux from 6.1 to 7.4, without gaps:

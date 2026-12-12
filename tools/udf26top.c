@@ -140,14 +140,14 @@ static int conn_send(conn_t c, const char *b, size_t n)
 /* what there is to read, waiting up to 2 s for it */
 static ssize_t conn_recv(conn_t c, char *b, size_t n)
 {
-    ULONGLONG t0 = GetTickCount64();
+    DWORD t0 = GetTickCount();
     for (;;) {
         DWORD have = 0, r;
         if (!PeekNamedPipe((HANDLE)c, NULL, 0, NULL, &have, NULL))
             return -1;
         if (have)
             return ReadFile((HANDLE)c, b, (DWORD)(have < n ? have : n), &r, NULL) ? (ssize_t)r : -1;
-        if (GetTickCount64() - t0 > 2000)
+        if (GetTickCount() - t0 > 2000)
             return -1;
         Sleep(5);
     }
