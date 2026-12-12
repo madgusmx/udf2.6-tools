@@ -3,7 +3,12 @@
 ## 0.5.17 (not released)
 
 - Windows XP: the 32-bit tools (`mkudf26`, `udf-drive`, `udf-inspect`,
-  `udf26top`) run there, with encryption. The native driver comes next.
+  `udf26top`) run there, with encryption.
+- Windows XP: `udf26.sys`, a native file system driver (`windows/nt/`, built
+  on Linux by `scripts/build-nt.sh`): reads every UDF revision, disks and
+  optical discs, VAT and sparable volumes; writes disks and USB sticks
+  (no optical writing yet). Not in a package yet.
+- Debian and Ubuntu: `apt install udf26-tools` works too (it installs `udf26`).
 - Kali: the package adds its repository by itself, as on Debian.
 
 ## 0.5.16 (December 2026)

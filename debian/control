@@ -29,3 +29,11 @@ Description: UDF 2.01/2.50/2.60 read-write for disks and optical discs (built on
  disks, images and rewritable discs, DVD-RW and CD-RW through its own
  packet layer; /usr/sbin/mount.udf26 asks for the passphrase of an
  encrypted medium, so one mount opens it.
+
+Package: udf26-tools
+Architecture: all
+Depends: udf26 (= ${source:Version}), ${misc:Depends}
+Description: UDF 2.01/2.50/2.60 read-write (installs udf26)
+ The name of the project, udf2.6-tools, as a package: it is empty and
+ installs udf26, which holds the programs (udf26fs, mkudf26, udf-drive,
+ udf-inspect, udf26top) and the kernel module.

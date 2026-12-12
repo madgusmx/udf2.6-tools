@@ -43,6 +43,18 @@ and released apart.
    sections must be aligned to 4096, files to 512, or XP refuses it).
    Not signed: 32-bit Windows warns and the user accepts. On 64-bit
    Windows only if a user asks for it (test mode, Secure Boot off).
+   First stage done, in `windows/nt/` (`scripts/build-nt.sh`): it mounts and
+   reads every volume the Linux module does, over the same portable core;
+   programs run from it; discs can be swapped; XP formats and remounts.
+   Tested under Driver Verifier with `tests/vm/ntread.c` (buffered,
+   unbuffered, mapped and overlapped reads at once).
+   Second stage done: writing to disks (`windows/nt/write.c`). The volume is
+   marked open before the first change and closed again a few seconds after
+   the last one, at shutdown, and when it is locked or dismounted; one found
+   open is mounted read-only. Tested with `tests/vm/ntwrite.c` (names, and
+   random buffered, unbuffered and mapped writes from four threads) and
+   `tests/vm/spacecheck.c` (on Linux: is the space as the files say?).
+   Still to do: optical writing, and an installer.
 3. **Windows XP**: the same native driver. `mkudf26`, `udf-drive`,
    `udf-inspect` and `udf26top` (32-bit) already run there, encryption
    included (AES from the CryptoAPI where there is no CNG);
