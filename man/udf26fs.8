@@ -51,13 +51,21 @@ for the disc; the 4x limit of DVD and BD does not apply, a speed given with
 .TP
 .B \-o noverify
 Do not read each commit back to check it. By default, on optical discs,
-every block written is read back from the disc itself (Force Unit Access,
-not the drive's buffer) and compared; a block that reads back wrong counts
+every block written is read back from the disc itself and compared: the
+last 16 MiB of each burst with Force Unit Access (they may still be in the
+drive's buffer), the rest with plain reads (they have left it; FUA costs a
+disc revolution per command on some drives). A block that reads back wrong counts
 as a failed write: its area is set aside (see DAMAGED ZONES) and the data
 written elsewhere.
 .TP
 .B \-o verify
 Read writes back to check them on any medium, not only optical discs.
+.TP
+.B \-o verify=onerror
+Do not read writes back until a write or a flush fails; from then on, for
+the rest of the mount, read every write back (the failed one included).
+For new discs known to be good: writing is faster, but a bad write that the
+drive reports as done is not caught. Not the default.
 .TP
 .B \-o close
 DVD-RW written in order (quick-formatted, restricted overwrite), BD-R,

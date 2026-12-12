@@ -344,6 +344,10 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
             chunk &= chunk - 1;
         if (chunk >= dev->write_unit)
             chunk -= chunk % dev->write_unit;
+        /* tests: a smaller limit, as behind a USB 2 bridge (UDF_MAX_XFER=32) */
+        const char *mx = getenv("UDF_MAX_XFER");
+        if (mx && atoi(mx) > 0 && (uint32_t)atoi(mx) < chunk)
+            chunk = (uint32_t)atoi(mx);
         atomic_store(&dev->max_xfer, chunk ? chunk : 1);
         /* A quick-formatted DVD-RW (restricted overwrite, intermediate state)
          * is written in order: anything below the next writable address may
@@ -1325,7 +1329,17 @@ int udf_dev_write(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *buf)
 int udf_dev_verify(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *expect, uint8_t *scratch,
                    uint64_t *bad)
 {
-    tls_fua = dev->have_mmc;
+    return udf_dev_verify_ex(dev, lba, count, expect, scratch, bad, true);
+}
+
+/* fua false: plain reads, for blocks written long enough ago to have left
+ * the drive's buffer. FUA costs a disc revolution per command on some drives
+ * (measured on a Panasonic UJ260: 64 KiB reads 1.27 MB/s with FUA, 5.1 MB/s
+ * without), and behind a USB 2 bridge commands are that small. */
+int udf_dev_verify_ex(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *expect, uint8_t *scratch,
+                      uint64_t *bad, bool fua)
+{
+    tls_fua = dev->have_mmc && fua;
     int err = xfer(dev, false, lba, count, scratch);
     tls_fua = false;
     *bad = lba;

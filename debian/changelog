@@ -1,3 +1,13 @@
+udf26 (0.5.12-1) trixie; urgency=medium
+
+  * Verify after write: FUA only for the last 16 MiB of each burst, plain
+    reads for the rest (about twice as fast behind USB 2 bridges).
+  * udf26fs -o verify=onerror: read writes back only after a write fails.
+  * udf26top: drive model and firmware and the UDF revision on the top line;
+    a DEVICE or MOUNTPOINT argument to watch just that one.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 12 Dec 2026 12:00:00 -0600
+
 udf26 (0.5.11-1) trixie; urgency=medium
 
   * udf26top: the speed line stays inside its panel; shorter texts.

@@ -3,8 +3,12 @@
 udf26top \- watch what the udf26 drivers are doing, live
 .SH SYNOPSIS
 .B udf26top
-[\fB\-d\fR \fISECONDS\fR] [\fB\-\-once\fR]
+[\fB\-d\fR \fISECONDS\fR] [\fB\-\-once\fR] [\fIDEVICE\fR|\fIMOUNTPOINT\fR]
 .SH DESCRIPTION
+With a \fIDEVICE\fR (e.g. /dev/sr1) or \fIMOUNTPOINT\fR only that mount is
+shown. The top line shows the drive (vendor, model, firmware, from sysfs)
+and the UDF revision of the volume.
+.PP
 Shows, refreshed every second, every
 .BR udf26fs (8)
 mount and every packet device of the

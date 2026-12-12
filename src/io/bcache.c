@@ -38,6 +38,8 @@
 
 #define MiB (1024ull * 1024ull)
 #define GiB (1024ull * MiB)
+/* more than any optical drive's buffer (2-8 MiB) */
+#define VERIFY_FUA_TAIL (16 * MiB)
 #define MAX_MISS_RUN 256            /* blocks per medium read on a cache miss */
 #define MAX_INFLIGHT 16             /* medium reads in progress that others wait for */
 
@@ -130,6 +132,7 @@ struct udf_bcache {
     uint8_t         *scratch2;      /* one block, used under mu */
     uint8_t         *runbuf;        /* writer thread only */
     uint8_t         *vbuf;          /* read-back buffer for verification (NULL: no verification) */
+    atomic_bool      verify_now;    /* read writes back (verify on, or onerror after a failure) */
     size_t           runbuf_blocks;
 
     uint64_t         commits, commit_errors, blocks_committed, throttle_waits;
@@ -1088,7 +1091,14 @@ static int verify_groups(udf_bcache_t *bc, const bc_group_t *G, size_t g0, size_
 {
     entvec_t *fz = &bc->frozen;
     int err = 0;
+    /* Only the last VERIFY_FUA_TAIL written can still be in the drive's
+     * buffer: those are read with FUA, the rest with plain reads (groups are
+     * written in the order g0..g1). */
+    uint64_t tail = VERIFY_FUA_TAIL / bc->bs, after = 0;
+    for (size_t g = g0; g < g1; g++)
+        after += G[g].b - G[g].a;
     for (size_t g = g0; g < g1 && !err; g++) {
+        after -= G[g].b - G[g].a;           /* blocks written after this group */
         const uint8_t *fill = fbuf ? fbuf + (G[g].fill_off - G[g0].fill_off) * bc->bs : NULL;
         size_t k = G[g].i;
         for (uint64_t l = G[g].a; l < G[g].b && !err; l++) {
@@ -1106,7 +1116,8 @@ static int verify_groups(udf_bcache_t *bc, const bc_group_t *G, size_t g0, size_
         }
         uint64_t bad = G[g].a;
         if (!err)
-            err = udf_dev_verify(bc->dev, G[g].a, (uint32_t)(G[g].b - G[g].a), bc->runbuf, bc->vbuf, &bad);
+            err = udf_dev_verify_ex(bc->dev, G[g].a, (uint32_t)(G[g].b - G[g].a), bc->runbuf, bc->vbuf, &bad,
+                                    after < tail);
         if (err) {
             fprintf(stderr, "udf: block %llu reads back wrong after writing it (%s)\n", (unsigned long long)bad,
                     strerror(-err));
@@ -1208,7 +1219,7 @@ static int commit_frozen(udf_bcache_t *bc, uint64_t *written)
             }
         }
         /* verification: the batch on the disc itself, before anything later */
-        if (!err && bc->vbuf) {
+        if (!err && bc->vbuf && atomic_load(&bc->verify_now)) {
             if ((err = udf_dev_sync(bc->dev)) == 0) {
                 unsynced = false;
                 err = verify_groups(bc, G, g0, g1, fbuf, ix, grp_of);
@@ -1229,6 +1240,10 @@ static int commit_frozen(udf_bcache_t *bc, uint64_t *written)
 
     if (err)
         mark_failed(fz, 0, fz->n);  /* durability unknown: retry the whole epoch */
+    if (err && err != -EAGAIN && bc->vbuf && !atomic_load(&bc->verify_now)) {
+        atomic_store(&bc->verify_now, true);      /* verify=onerror: from now on, and the retry */
+        fprintf(stderr, "udf: a write failed: reading every write back from now on (verify=onerror)\n");
+    }
     return err;
 }
 
@@ -1503,6 +1518,7 @@ int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out
         bc->cfg.verify = dev->kind == UDF_DEV_OPTICAL && !dev->read_only;
     if (bc->cfg.verify)
         bc->vbuf = malloc(bc->runbuf_blocks * bc->bs);
+    atomic_store(&bc->verify_now, bc->cfg.verify && bc->cfg.verify != UDF_BC_VERIFY_ONERROR);
     if (!bc->htab || !bc->scratch || !bc->scratch2 || !bc->runbuf || (bc->cfg.verify && !bc->vbuf))
         goto fail;
 
@@ -1582,7 +1598,7 @@ void udf_bc_get_stats(udf_bcache_t *bc, udf_bc_stats_t *st)
     st->frozen_blocks = bc->frozen.n;
     st->ram_dirty_bytes = bc->ram_dirty_bytes;
     st->spill_bytes = bc->spill_used;
-    st->verify = bc->vbuf != NULL;
+    st->verify = bc->vbuf != NULL && atomic_load(&bc->verify_now);
     st->clean_bytes = bc->clean_bytes;
     st->current_epoch = bc->cur_epoch;
     st->committed_epoch = bc->committed_epoch;
