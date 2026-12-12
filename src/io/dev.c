@@ -246,8 +246,14 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
     }
     dev->kind = wk == UDF_WIN_OPTICAL ? UDF_DEV_OPTICAL : wk == UDF_WIN_BLOCK ? UDF_DEV_BLOCK : UDF_DEV_IMAGE;
     /* Windows' own file system lets go of a disc or disk to be written */
-    if (!read_only && dev->kind != UDF_DEV_IMAGE)
+    if (!read_only && dev->kind == UDF_DEV_OPTICAL)
         udf_win_lock_volume(fd);
+    if (!read_only && dev->kind == UDF_DEV_BLOCK && (werr = udf_win_claim_disk(fd))) {
+        fprintf(stderr, "udf: %s is in use by Windows: close what is open on it (the disk Windows runs from "
+                "is never written)\n", path);
+        close(fd);
+        return werr;
+    }
 #else
     if (S_ISBLK(st.st_mode)) {
         if (major(st.st_rdev) == SCSI_MAJOR_CDROM) {

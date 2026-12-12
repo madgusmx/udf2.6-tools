@@ -1,5 +1,17 @@
 # Changes
 
+## 0.5.15 (December 2026)
+
+- Windows: a disk is only written when Windows gives up every volume on it:
+  `mkudf26 C:`, the system's disk, or a disk with something open are refused,
+  also with `--force`.
+- Windows: every program takes `D:` (only `udf26fs` did: `mkudf26 D:`
+  answered "Invalid argument").
+- Windows: `mkudf26` formats disks with blocks of the disk's sector size (it
+  used 2048, which Windows does not mount on a disk), and to their last
+  sector (it waited forever there).
+- README: downloads of the binaries.
+
 ## 0.5.14 (December 2026)
 
 - Windows installer (64-bit; `scripts/build-win-installer.sh`, NSIS): the

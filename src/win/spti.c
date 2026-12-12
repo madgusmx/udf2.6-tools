@@ -120,6 +120,19 @@ int udf_win_sector_size(int fd)
     return -udf_win_errno(GetLastError());
 }
 
+uint32_t udf_win_default_block_size(const char *path)
+{
+    int fd = open(path, O_RDONLY), kind = 0, ss = 0;
+    uint64_t bytes;
+    unsigned kb;
+    if (fd < 0)
+        return 2048;
+    if (!udf_win_classify(fd, &kind, &bytes, &kb) && kind == UDF_WIN_BLOCK)
+        ss = udf_win_sector_size(fd);
+    close(fd);
+    return ss >= 512 && ss <= 4096 ? (uint32_t)ss : 2048;
+}
+
 int udf_win_lock_volume(int fd)
 {
     /* Windows' own file system (udfs.sys, cdfs.sys) lets go of the disc */
@@ -129,6 +142,73 @@ int udf_win_lock_volume(int fd)
         return -udf_win_errno(GetLastError());
     DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &got, NULL);
     return 0;
+}
+
+/* the disk numbers a volume lies on; how many (0: not known) */
+static unsigned volume_disks(HANDLE v, DWORD *disk, unsigned max)
+{
+    union { VOLUME_DISK_EXTENTS e; char b[sizeof(VOLUME_DISK_EXTENTS) + 31 * sizeof(DISK_EXTENT)]; } u;
+    DWORD got;
+    unsigned n = 0;
+    if (DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &u, sizeof(u), &got, NULL))
+        for (; n < u.e.NumberOfDiskExtents && n < max; n++)
+            disk[n] = u.e.Extents[n].DiskNumber;
+    return n;
+}
+
+int udf_win_claim_disk(int fd)
+{
+    HANDLE h = udf_win_handle(fd);
+    DWORD got, on[32];
+    STORAGE_DEVICE_NUMBER dn;
+
+    if (!DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &dn, sizeof(dn), &got, NULL) ||
+        volume_disks(h, on, 32) > 0 || dn.PartitionNumber != 0) {
+        /* one volume ("\\.\X:") */
+        if (udf_win_lock_volume(fd))
+            return -EBUSY;
+        /* also the last sectors, past the end of the file system that was
+         * there (NTFS leaves one out): refused otherwise */
+        DeviceIoControl(h, FSCTL_ALLOW_EXTENDED_DASD_IO, NULL, 0, NULL, 0, &got, NULL);
+        return 0;
+    }
+    /* a whole disk: every volume on it, with a letter or not. They are kept
+     * locked (their handles open) until the program ends: Windows refuses
+     * writes to the place of a volume nobody locked. */
+    HANDLE held[64];
+    unsigned nheld = 0;
+    WCHAR name[MAX_PATH];
+    HANDLE f = FindFirstVolumeW(name, MAX_PATH);
+    int err = f == INVALID_HANDLE_VALUE ? -EBUSY : 0;
+    while (!err) {
+        size_t l = wcslen(name);
+        if (l && name[l - 1] == L'\\')
+            name[l - 1] = 0;                /* without it: the volume, not its root folder */
+        HANDLE v = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        if (v != INVALID_HANDLE_VALUE) {
+            unsigned n = volume_disks(v, on, 32);
+            bool here = false;
+            for (unsigned i = 0; i < n; i++)
+                here |= on[i] == dn.DeviceNumber;
+            if (here && (nheld == 64 || !DeviceIoControl(v, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &got, NULL)))
+                err = -EBUSY;
+            if (here && !err)
+                held[nheld++] = v;
+            else
+                CloseHandle(v);
+        }
+        if (!err && !FindNextVolumeW(f, name, MAX_PATH))
+            break;
+    }
+    if (f != INVALID_HANDLE_VALUE)
+        FindVolumeClose(f);
+    for (unsigned i = 0; i < nheld; i++)
+        if (err)
+            CloseHandle(held[i]);
+        else
+            DeviceIoControl(held[i], FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &got, NULL);
+    return err;
 }
 
 int udf_win_eject(int fd)

@@ -58,7 +58,8 @@ alone when the same or a newer version is there); its driver is signed by
 its author, so Windows 10/11 install it without warnings (Windows 7 needs
 the SHA-2 updates KB4474419 and KB4490628).
 
-The installer (`windows/installer.nsi`, NSIS) is built on Linux:
+Download: https://www.cdrecord.net/downloads/udf26-latest-x64.exe (and
+`.sha256`). The installer (`windows/installer.nsi`, NSIS) is built on Linux:
 
 ```
 WINFSP_MSI=winfsp-2.2.26323.msi scripts/build-win-installer.sh   # build/udf26-VERSION-x64.exe
@@ -90,6 +91,11 @@ WinFsp in place.
   after a remount, and files written on Linux read the same. Directory
   listings load inodes not yet in RAM (sizes showed as 0 before). The
   unmount reports how long each step took.
+- BD-RE on a Panasonic UJ260 (USB), Windows 11: formatted, 1 GiB and 300
+  small files written at 9 MB/s and verified (290 s in all), read back equal
+  after a remount, and read by Windows itself.
+- Disks (a virtual one): formatted as a partition and whole, mounted by
+  Windows as UDF; `C:`, the system's disk and volumes in use refused.
 - The installer, on Windows 11: install, over itself, use from the PATH,
   uninstall (PATH back as it was), refusal while mounted, and WinFsp brought
   to a machine without it. Not tried yet on Windows 7 and 10.

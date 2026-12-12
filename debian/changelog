@@ -1,3 +1,11 @@
+udf26 (0.5.15-1) trixie; urgency=medium
+
+  * Windows: refuse to write a disk in use (the system's always is), take
+    "D:" in every program, format disks with their sector size.
+  * No change on Linux other than the documentation.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 12 Dec 2026 12:40:00 -0600
+
 udf26 (0.5.14-1) trixie; urgency=medium
 
   * udf26fs: with udf26top open, unmounting could read freed memory (with

@@ -21,6 +21,18 @@ and the format of Blu-ray data discs) mount read-only. This project provides:
 The names are chosen so they never collide with `mkudffs`/udftools or with
 other UDF drivers.
 
+## Downloads
+
+| System | Binaries |
+|--------|----------|
+| Windows 11, 64-bit (7 and 10 not tried yet) | [udf26-latest-x64.exe](https://www.cdrecord.net/downloads/udf26-latest-x64.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x64.exe.sha256)); not signed, Windows warns |
+| Debian 13 and 12 | the signed apt repository, below |
+
+More on each system: [cdrecord.net, Setup](https://www.cdrecord.net/cms/setup-en/).
+The Windows programs run on [WinFsp](https://github.com/winfsp/winfsp)
+(WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos),
+which the installer carries.
+
 ## Install
 
 Debian 13 (trixie), 64-bit:
@@ -51,7 +63,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
 | Ubuntu 24.04 and others on Linux 6.5–6.8 | 6.5–6.8 | ⬜ | ⬜ | ⬜ | ❌ | ⬜ | module refused at build time for now |
 | Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.12) |
-| Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with a DVD-RW (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
+| Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with DVD-RW and BD-RE (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
 | Windows 10 | | 🔜 | 🔜 | | | 🔜 | considered |
 | Windows 7 | | 🔜 | 🔜 | | | 🔜 | considered: backport |
 | Windows XP | | 🔜 | 🔜 | | | 🔜 | considered: backport |

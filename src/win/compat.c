@@ -35,6 +35,13 @@ int udf_win_open(const char *path, int flags, ...)
         mode = va_arg(ap, int);
         va_end(ap);
     }
+    /* "D:" or "D:\" is the drive */
+    char drive[8];
+    if (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':' &&
+        (!path[2] || (path[2] == '\\' && !path[3]))) {
+        snprintf(drive, sizeof(drive), "\\\\.\\%c:", path[0]);
+        path = drive;
+    }
     if (strncmp(path, "\\\\.\\", 4) && strncmp(path, "//./", 4))
         return _open(path, flags | O_BINARY | O_NOINHERIT, mode ? mode : _S_IREAD | _S_IWRITE);
     /* a device: shared with Windows (its own UDF driver may hold it too) */

@@ -14,8 +14,13 @@ enum { UDF_WIN_IMAGE = 1, UDF_WIN_BLOCK, UDF_WIN_OPTICAL };
 int udf_win_classify(int fd, int *kind, uint64_t *bytes, unsigned *max_xfer_kb);
 /* bytes per sector of a disk */
 int udf_win_sector_size(int fd);
+/* the block size for a new file system on path: a disk's sector, else 2048 */
+uint32_t udf_win_default_block_size(const char *path);
 /* Windows' own file system lets go of the volume (lock and dismount) */
 int udf_win_lock_volume(int fd);
+/* A disk (or one of its partitions) is about to be written: Windows must give
+ * up every volume on it. -EBUSY when one is in use (the system's always is). */
+int udf_win_claim_disk(int fd);
 int udf_win_eject(int fd);
 /* the disc sized anew after a format */
 int udf_win_reread(int fd, uint64_t *bytes);

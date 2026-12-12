@@ -26,6 +26,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef _WIN32
+#include "../win/udf_win.h"
+#endif
 #include "udf_dev.h"
 #include "udf_mkfs.h"
 #include "udf_ondisk.h"
@@ -852,6 +855,9 @@ static int write_volume(mk_t *m)
 
 static uint32_t default_block_size(const char *path)
 {
+#ifdef _WIN32
+    return udf_win_default_block_size(path);
+#else
     struct stat st;
     if (stat(path, &st) == 0 && S_ISBLK(st.st_mode)) {
         int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -867,6 +873,7 @@ static uint32_t default_block_size(const char *path)
             return (uint32_t)ss;
     }
     return 2048;
+#endif
 }
 
 int udf_mkfs(const char *path, const udf_mkfs_opts_t *opt, udf_mkfs_layout_t *lay)
