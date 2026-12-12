@@ -1,3 +1,10 @@
+udf26 (0.5.13-1) trixie; urgency=medium
+
+  * Windows udf26fs: file sizes in directory listings (were 0 for files not
+    opened yet); -o verify, noverify, verify=onerror; unmount timings.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 12 Dec 2026 15:00:00 -0600
+
 udf26 (0.5.12-1) trixie; urgency=medium
 
   * Verify after write: FUA only for the last 16 MiB of each burst, plain

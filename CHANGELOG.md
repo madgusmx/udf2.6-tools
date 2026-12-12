@@ -1,5 +1,14 @@
 # Changes
 
+## 0.5.13 (December 2026)
+
+- Windows `udf26fs`: directory listings showed size 0 for files nobody had
+  opened since mounting (their inodes were not loaded); now loaded.
+- Windows `udf26fs`: `-o verify`, `-o noverify`, `-o verify=onerror`, as on
+  Linux; the unmount says how long each step took.
+- Tested writing to a real drive from Windows 11 (USB DVD-RW drive): 64 MiB
+  in 44 s with verification, 21 s with `verify=onerror`.
+
 ## 0.5.12 (December 2026)
 
 - Verify after write: only the last 16 MiB of each burst (what may still be
