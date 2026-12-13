@@ -59,6 +59,9 @@ struct vol {
 	u8 plen;                                /* sectors in a packet; 0: not one of those */
 	u8 held, blind, suspect, flushing, failed;
 	u16 profile;
+	u8 closed;                              /* a DVD-RW: to be opened again before it is written */
+	u32 end;                                /* sectors from here on were never written: in order only */
+	u32 pbuffer;                            /* bytes the drive keeps */
 	u32 pmax;                               /* sectors in one command */
 	u32 sense;                              /* of the last command that failed */
 	u8 *pbuf, *pcmd;                        /* 64 KB, and a page for commands */
@@ -140,9 +143,11 @@ void all_clean(struct vol *v);
 /* pkt.c: optical discs */
 int pkt_start(struct vol *v);
 void pkt_end(struct vol *v);
+void pkt_finish(struct vol *v);
 void pkt_hold(struct vol *v, int hold);
 int pkt_flush(struct vol *v);
 int pkt_same(struct vol *v);
+int pkt_read(struct vol *v, u32 first, u32 count, u8 *buf);
 
 /* vol.c */
 int __cdecl fs_mount(struct ioreq *r);

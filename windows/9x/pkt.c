@@ -11,6 +11,13 @@
  * UNIT ACCESS) and compares; what differs is written once more. The same
  * scheme as kernel/pktwrite.c on Linux and windows/nt/pkt.c.
  *
+ * A DVD-RW formatted quickly is written in order past what it has ever held
+ * (v->end): a gap is filled with zeros, and what was never written reads as
+ * zeros. In that state drives answer that the disc has no capacity, and old
+ * systems do not take it: it is closed (half a minute) whenever the volume is,
+ * and opened again only for a write past its end: within it, a closed one is
+ * written as any other.
+ *
  * The tray is locked while the volume is marked open. After the drive's "unit
  * attention" nothing is written until the disc proved to be the same one.
  */
@@ -52,6 +59,7 @@ struct srb {                                    /* a SCSI request block */
 #define SRB_OUT         0x80
 #define SRB_NO_FREEZE   0x100
 #define SRB_OK          1
+#define SRB_LENGTH      0x12
 #define SRB_HAS_SENSE   0x80
 
 #define TOO_BIG         -2                      /* the adapter does not take that much at once */
@@ -121,6 +129,8 @@ static int command(struct vol *v, const u8 *cdb, u32 n, int dir, void *buf, u32 
 	for (n = ms_now(); !s->status && ms_now() - n < (seconds + 10) * 1000; )
 		ilb.wait();
 	err = (s->status & 0x3F) != SRB_OK || s->scsi;
+	if ((s->status & 0x3F) == SRB_LENGTH && !s->scsi && dir == 1 && cdb[0] != 0x28)
+		err = 0;                                /* a shorter answer than there was room for */
 	if (err && (s->status & SRB_HAS_SENSE || v->pcmd[2]))
 		v->sense = (u32)(v->pcmd[2] & 15) << 16 | (u32)v->pcmd[12] << 8 | v->pcmd[13];
 	if (err && v->sense >> 8 != 0x0204)
@@ -277,7 +287,8 @@ static int slow_down(struct vol *v, u8 *b)
 		i = 8 + ((u32)b[6] << 8 | b[7]);
 		if (i + 30 <= 72 && (b[i] & 0x3F) == 0x2A && b[i + 1] >= 28) {
 			w = (u32)b[i + 28] << 8 | b[i + 29];
-			trace("udf26: write speed asked for: %u kB/s, selected: %u\n", pick, w);
+			v->pbuffer = ((u32)b[i + 12] << 8 | b[i + 13]) << 10;
+			trace("udf26: write speed asked for: %u kB/s, selected: %u; the drive's buffer: %u KB\n", pick, w, v->pbuffer >> 10);
 			if (w > limit)
 				return -1;
 		}
@@ -314,29 +325,45 @@ static int cd_packets(struct vol *v, u8 *b)
 	return scsi(v, set, 10, 2, b, 8 + n, 30);
 }
 
+/* The track: how far it is written. */
+static int track(struct vol *v, u8 *b, u32 *fixed, u32 *start, u32 *size)
+{
+	static const u8 c[10] = { 0x52, 1, 0, 0, 0, 1, 0, 0, 36, 0 };
+	u32 left;
+
+	v->end = 0xFFFFFFFF;                            /* all of it can be written, in any order */
+	memset(b, 0, 36);
+	if (scsi(v, c, 10, 1, b, 36, 30))
+		return -1;
+	*fixed = (b[6] & 0x30) == 0x30;
+	*start = be32(b + 8);
+	left = be32(b + 16);
+	*size = be32(b + 20);
+	if (left && b[7] & 1)
+		v->end = be32(b + 12);
+	trace("udf26: disc profile %x, %spackets of %u from %u, %u sectors not written yet", v->profile,
+	      *fixed ? "fixed " : "", *size, *start, left);
+	trace(", next %x\n", v->end);
+	return left && !(b[7] & 1) ? -1 : 0;
+}
+
 static int probe(struct vol *v, u8 *b)
 {
 	static const u8 config[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };
-	static const u8 track[10] = { 0x52, 1, 0, 0, 0, 1, 0, 0, 36, 0 };
-	u32 size = 0, start = 0, left = 0, fixed = 0;
+	u32 size = 0, start = 0, fixed = 0, capacity;
 
 	if (scsi(v, config, 10, 1, b, 8, 30))
 		return -1;
 	v->profile = (u16)(b[6] << 8 | b[7]);
-	memset(b, 0, 36);
-	if (!scsi(v, track, 10, 1, b, 36, 30)) {
-		fixed = (b[6] & 0x30) == 0x30;
-		start = be32(b + 8);
-		left = be32(b + 16);
-		size = be32(b + 20);
-	}
-	trace("udf26: disc profile %x, %spackets of %u from %u, %u sectors not written yet\n", v->profile,
-	      fixed ? "fixed " : "", size, start, left);
+	if (track(v, b, &fixed, &start, &size) && v->profile == 0x13)
+		return -1;
+	capacity = size;
 	switch (v->profile) {
 	case 0x13:                                      /* DVD-RW, restricted overwrite */
-		if (left)
-			return -1;                      /* quick format: written in order up to its end */
-		v->plen = fixed && size ? (u8)size : 16;
+		v->plen = 16;
+		v->closed = v->end == 0xFFFFFFFF && capacity < (u32)v->blocks * (v->vol.bs / SECT);
+		if (v->closed)
+			v->end = capacity;
 		break;
 	case 0x0A:                                      /* CD-RW */
 		if (!fixed || size > 32)
@@ -357,6 +384,60 @@ static int probe(struct vol *v, u8 *b)
 	if (v->profile == 0x0A && cd_packets(v, b))
 		return -1;
 	return slow_down(v, b);
+}
+
+/* A DVD-RW closed after a quick format, for writing again: as growisofs does it */
+static int reopen(struct vol *v)
+{
+	static const u8 c[6] = { 0x04, 0x11 }, ready[6] = { 0 };
+	static const u8 par[12] = { 0, 2, 0, 8, 0, 0, 0, 0, 0x13 << 2, 0, 0, 16 };
+	u32 fixed, start, size, end = v->end;
+
+	if (!v->closed)
+		return 0;
+	memcpy(v->pbuf, par, 12);
+	if (scsi(v, c, 6, 2, v->pbuf, 12, 120) || scsi(v, ready, 6, 0, NULL, 0, 30) ||
+	    track(v, v->pbuf, &fixed, &start, &size) || v->end == 0xFFFFFFFF) {
+		v->end = end;
+		return E_WRITE_FAULT;
+	}
+	trace("udf26: the closed DVD-RW is open for writing\n");
+	v->closed = 0;
+	return 0;
+}
+
+/* The volume is closed: the disc too, if it was being written in order. */
+void pkt_finish(struct vol *v)
+{
+	static const u8 c[10] = { 0x5B, 1, 2 }, ready[6] = { 0 };
+	u32 fixed, start, size, t = ms_now();
+
+	if (!v->plen || v->profile != 0x13 || v->closed || v->end == 0xFFFFFFFF || v->gone || pkt_same(v))
+		return;
+	if (scsi(v, c, 10, 0, NULL, 0, 120) || scsi(v, ready, 6, 0, NULL, 0, 30) || track(v, v->pbuf, &fixed, &start, &size)) {
+		trace("udf26: the DVD-RW cannot be closed\n");
+		return;
+	}
+	if (v->end == 0xFFFFFFFF) {
+		v->closed = 1;
+		v->end = size;
+	}
+	trace("udf26: the DVD-RW is closed, in %u ms\n", ms_now() - t);
+}
+
+/* Sectors for the cache; those never written are zeros. */
+int pkt_read(struct vol *v, u32 first, u32 count, u8 *buf)
+{
+	u32 have = first >= v->end ? 0 : v->end - first;
+
+	if (v->suspect && pkt_same(v)) {
+		v->gone = 1;
+		return E_WRONG_DISK;
+	}
+	if (have > count)
+		have = count;
+	memset(buf + have * SECT, 0, (count - have) * SECT);
+	return have && transfer(v, 0x28, 0, first, have, buf) ? E_READ_FAULT : 0;
 }
 
 /* At mount: can this disc be written? If so, everything for it. */
@@ -408,13 +489,13 @@ static int complete(struct vol *v, struct line *l)
 		;
 	if (i == n)
 		return 0;
-	bad = transfer(v, 0x28, 0, l->no * PER, PER, v->pbuf);
+	bad = pkt_read(v, l->no * PER, PER, v->pbuf);
 	for (i = 0; i < n; i++) {
 		if (l->valid[0] >> i & 1)
 			continue;
 		for (k = 0; bad && k < 1u << ratio; k++) {
 			u32 at = (i << ratio) + k;
-			if (!transfer(v, 0x28, 0, l->no * PER + at, 1, v->pbuf + at * SECT))
+			if (!pkt_read(v, l->no * PER + at, 1, v->pbuf + at * SECT))
 				continue;
 			if (v->sense >> 16 != 3)
 				return E_READ_FAULT;            /* not unreadable: gone, or worse */
@@ -436,6 +517,14 @@ static int put(struct vol *v, u32 no)
 
 	if (!a || (v->plen == 32 && !b))
 		return E_WRITE_FAULT;
+	if (v->closed && no * PER >= v->end && (pkt_same(v) || reopen(v)))
+		return E_WRITE_FAULT;
+	while (v->end < no * PER) {                     /* (a DVD-RW: pbuf is free) */
+		memset(v->pbuf, 0, LINE);
+		if (pkt_same(v) || transfer(v, 0x2A, 0, v->end, PER, v->pbuf))
+			return E_WRITE_FAULT;
+		v->end += PER;
+	}
 	for (i = 0; i < 2; i++) {
 		err = pkt_same(v);
 		if (err)
@@ -446,19 +535,24 @@ static int put(struct vol *v, u32 no)
 			memcpy(from, a->data, LINE);
 			memcpy(from + LINE, b->data, LINE);
 		}
-		if (!transfer(v, 0x2A, 0, no * PER, v->plen, from))
+		if (!transfer(v, 0x2A, 0, no * PER, v->plen, from)) {
+			if (v->end == no * PER)
+				v->end += PER;
 			return 0;
+		}
 		err = E_WRITE_FAULT;
 	}
 	return err;
 }
 
-/* Are the two pieces from no on (a: the first; b: the second, or none) on the disc as they should? */
-static int check(struct vol *v, u32 no, struct line *a, struct line *b)
+/* Are the two pieces from no on (a: the first; b: the second, or none) on the disc as they should?
+ * after: bytes written after them; more than the drive's buffer holds, and what it answers comes from the disc also
+ * without being forced to, which is twice as fast. */
+static int check(struct vol *v, u32 no, struct line *a, struct line *b, u32 after)
 {
 	if (v->blind)
 		return 1;
-	if (transfer(v, 0x28, 8, no * PER, b ? 2 * PER : PER, v->pbuf)) {
+	if (transfer(v, 0x28, v->pbuffer && after > v->pbuffer + v->pbuffer / 4 + 131072 ? 0 : 8, no * PER, b ? 2 * PER : PER, v->pbuf)) {
 		if (v->sense >> 16 != 5)
 			return 0;
 		trace("udf26: the drive does not read back from the disc: no verification\n");
@@ -471,7 +565,7 @@ static int check(struct vol *v, u32 no, struct line *a, struct line *b)
 /* Every changed piece of the volume to the disc, and only then they are clean. */
 int pkt_flush(struct vol *v)
 {
-	u32 step = v->plen / PER, at, packets = 0, again = 0, t = ms_now(), t1, t2, t3;
+	u32 step = v->plen / PER, at, packets = 0, again = 0, seen = 0, t = ms_now(), t1, t2, t3;
 	struct line *l;
 	int err = 0;
 
@@ -498,16 +592,17 @@ int pkt_flush(struct vol *v)
 	for (at = 0; !err && (l = dirty_from(v, at)); ) {
 		u32 no = l->no & ~(step - 1);
 		struct line *a = line_of(v, no), *b = line_of(v, no + 1);
-		if (step == 1 && b && b->dirty[0] && check(v, no, a, b)) {
+		if (step == 1 && b && b->dirty[0] && check(v, no, a, b, (packets - seen - 2) * LINE)) {
+			seen += 2;
 			at = no + 2;                    /* two packets in one command: twice as fast */
 			continue;
 		}
 		if (step == 1)
 			b = NULL;
-		if (!check(v, no, a, b)) {
+		if (!check(v, no, a, b, (packets - ++seen) * v->plen * SECT)) {
 			again++;
 			err = put(v, no);
-			if (!err && (record(v) || !check(v, no, a, b)))
+			if (!err && (record(v) || !check(v, no, a, b, 0)))
 				err = E_WRITE_FAULT;
 		}
 		at = no + step;

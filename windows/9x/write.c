@@ -171,8 +171,10 @@ int vol_sync(struct vol *v, int close)
 		err = one;
 	v->open = !(close && !err);
 	v->synced = ms_now();
-	if (!v->open)
+	if (!v->open) {
+		pkt_finish(v);
 		pkt_hold(v, 0);
+	}
 	trace("udf26: synced%s: %d\n", v->open ? "" : ", closed", err);
 	return err;
 }

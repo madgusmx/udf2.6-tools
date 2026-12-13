@@ -304,6 +304,11 @@ static struct line *line_get(struct vol *v, u32 no)
 	return l;
 }
 
+static int read_in(struct vol *v, u32 sector, u32 count, u8 *buf)
+{
+	return v->plen ? pkt_read(v, sector, count, buf) : dev_io(v, IOR_READ, sector, count, buf);
+}
+
 /* What the line lacks, from the disc; block i is the one that matters. */
 static int line_read(struct line *l, u32 i)
 {
@@ -315,13 +320,9 @@ static int line_read(struct line *l, u32 i)
 
 	if (left < n)
 		n = (u32)left;
-	if (v->suspect && pkt_same(v)) {
-		v->gone = 1;
-		return E_WRONG_DISK;
-	}
-	err = dev_io(v, IOR_READ, (l->no * (LINE >> v->vol.bits)) << ratio, n << ratio, to);
+	err = read_in(v, (l->no * (LINE >> v->vol.bits)) << ratio, n << ratio, to);
 	if (err && err != E_NOT_READY && err != E_WRONG_DISK) {         /* a bad neighbour is not our problem */
-		err = dev_io(v, IOR_READ, (l->no * (LINE >> v->vol.bits) + i) << ratio, 1u << ratio, l->data + i * bs);
+		err = read_in(v, (l->no * (LINE >> v->vol.bits) + i) << ratio, 1u << ratio, l->data + i * bs);
 		if (!err)
 			SET(l->valid, i);
 	} else if (!err) {
