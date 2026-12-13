@@ -13,6 +13,8 @@
 - Windows: the right button on a drive (USB sticks too) offers to check and
   repair it, and to format it as UDF 2.60, 2.50 or 2.01. On Windows 11 under
   "Show more options".
+- One ISO image with every version (`scripts/build-iso.sh`): `setup.exe` picks
+  the installer for the Windows it runs on, `install.sh` the Debian package.
 - Fixed, `udf26fs`: the volume was marked open on the medium only at the end
   of the first commit; a cut right then left a volume that looked closed and
   was not whole. It is marked first now. The kernel module always did.

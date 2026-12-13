@@ -1,0 +1,26 @@
+udf2.6-tools @VERSION@ - all versions on one disc
+=================================================
+
+Reads and writes UDF 2.01, 2.50 and 2.60 (DVD-RW, DVD+RW, DVD-RAM, BD-RE,
+USB sticks, disks), formats them, and repairs them after a power cut.
+
+  Windows   run setup.exe: it picks the version for this Windows
+  Linux     sudo sh install.sh
+
+WIN64       Windows 7, 10 and 11, 64-bit (on WinFsp, inside the installer)
+WIN32       Windows XP SP3, 7 and 10, 32-bit (its own driver, not signed)
+LINUX       Debian 12 and later and relatives: the package (apt brings
+            what it needs to build from the network); the source for the rest
+tools       in WIN64 and WIN32: the programs alone, to run without installing
+
+What has been tested where: https://github.com/madgusmx/udf2.6-tools
+
+Copy this disc, give it away, and put it in the box: makers and sellers of
+DVD and BD drives are welcome to ship it with them, on a disc or a stick,
+as it is and at no charge. The license (LICENSE.txt, GNU GPL version 3 or
+later) asks that the source goes along: it is in LINUX.
+
+With no warranty: keep another copy of what matters to you.
+
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
+https://github.com/winfsp/winfsp
