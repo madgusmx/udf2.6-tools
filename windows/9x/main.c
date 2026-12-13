@@ -220,6 +220,18 @@ int __cdecl control_c(u32 msg, u32 ebx, void *params)
 	case KERNEL32_SHUTDOWN:
 		sync_all();
 		return 1;
+	case DESTROY_PROCESS:
+		/* (Windows 98 and later.) A program ends: what it wrote, to the disk now. Many a Windows 98 hangs while
+		 * it shuts down, before KERNEL32_SHUTDOWN, but after ending its programs. */
+		if (try_enter()) {
+			struct vol *v;
+
+			for (v = vols; v; v = v->next)
+				if (v->open)
+					vol_sync(v, 1);
+			leave();
+		}
+		return 1;
 	case W32_DEVICEIOCONTROL:
 		return 1;                               /* (an error: nothing to control yet) */
 	}

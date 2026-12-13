@@ -67,6 +67,8 @@ Section "udf2.6-tools"
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\Uninstall.lnk" "$INSTDIR\uninstall.exe"
     WriteRegStr HKLM "${UNINST}" "DisplayName" "udf2.6-tools ${VERSION}"
     WriteRegStr HKLM "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+    ; the registry to the disk now: many a Windows 98 hangs while it shuts down
+    System::Call 'advapi32::RegFlushKey(i 0x80000002)'
     SetRebootFlag true
     SetErrorLevel 3010
 SectionEnd
@@ -82,5 +84,6 @@ Section "Uninstall"
     Delete "$INSTDIR\uninstall.exe"
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "${UNINST}"
+    System::Call 'advapi32::RegFlushKey(i 0x80000002)'
     SetRebootFlag true
 SectionEnd

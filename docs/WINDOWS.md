@@ -91,14 +91,20 @@ aliases. Built on Linux by `scripts/build-9x.sh` with Open Watcom 2;
 - `vol.c`, `node.c`, `name.c`, `fs.c`, `write.c`: volumes, directories,
   names, the entry points of IFSMgr, writing.
 - Written data goes to the disk within seconds and the volume is closed
-  after three seconds without writes, and when Windows shuts down. One found
-  open opens read-only.
+  after three seconds without writes, when a program ends (98 and later) and
+  when Windows shuts down. The second is for the many copies of Windows 98
+  that hang at the end of a shutdown, before telling the drivers: our test VM
+  is one. A volume found open opens read-only.
 
 Tested in VMs with Windows 98 SE and 95 OSR2, on disk and CD images:
 `tests/vm/t21_w9x.sh` (reads a tree, writes another, fills the disk, checks
 all of it on Linux; UDF 2.60, 2.50 and 2.01, blocks of 2048, 4096 and 512
-bytes) and `tests/vm/t22_w9x_discs.sh` (discs changed while in use, CDFS
-among them). Not tried: Windows ME, real drives and disks.
+bytes), `tests/vm/t22_w9x_discs.sh` (discs changed while in use, CDFS among
+them) and `tests/vm/t23_w9x_shutdown.sh` (Windows shut down right after
+writing). Installed by `setup.exe` from a disc, with a restart. After any
+program called "setup", Windows 98 looks for system files older than its own
+and may list some: none is of this installer, that only adds `udf26.vxd`.
+Not tried: Windows ME, real drives and disks.
 
 Limits:
 
