@@ -102,7 +102,14 @@ ssize_t udf_win_pwrite(int fd, const void *buf, size_t n, int64_t off);
 
 static inline int fsync(int fd)
 {
-    return FlushFileBuffers(udf_win_handle(fd)) ? 0 : (errno = udf_win_errno(GetLastError()), -1);
+    if (FlushFileBuffers(udf_win_handle(fd)))
+        return 0;
+    /* Windows 7's RAW file system (a partition never formatted) has no such
+     * request; what is written to a volume is not cached by Windows anyway */
+    if (GetLastError() == ERROR_INVALID_FUNCTION)
+        return 0;
+    errno = udf_win_errno(GetLastError());
+    return -1;
 }
 #define fdatasync fsync
 

@@ -1,5 +1,18 @@
 # Changes
 
+## 0.5.18 (December 2026)
+
+- 32-bit Windows, XP SP3 and 7: `udf26.sys`, a native file system driver
+  (`windows/nt/`), with an installer (`udf26-VERSION-x86.exe`). Explorer and
+  every program open UDF 2.01, 2.50 and 2.60: disks and USB sticks to read
+  and write, optical discs to read (VAT and sparable ones too). Windows 11's
+  `chkdsk` finds no problems in what it writes. A stick pulled out after a
+  few idle seconds is clean; one pulled out while writing opens read-only.
+- `mkudf26` on Windows 7: a partition never formatted before was left half
+  done, without a message. It is finished now, and a device that does not
+  confirm its writes is always reported.
+- No change on Linux other than that message.
+
 ## 0.5.17 (December 2026)
 
 - Fixed, kernel module: new files and directories had tag serial number 0
@@ -13,10 +26,6 @@
   anchor it leaves near the end (`chkdsk` reported a mismatch).
 - Windows XP: the 32-bit tools (`mkudf26`, `udf-drive`, `udf-inspect`,
   `udf26top`) run there, with encryption.
-- Windows XP: `udf26.sys`, a native file system driver (`windows/nt/`, built
-  on Linux by `scripts/build-nt.sh`): reads every UDF revision, disks and
-  optical discs, VAT and sparable volumes; writes disks and USB sticks
-  (no optical writing yet). Not in a package yet.
 - Debian and Ubuntu: `apt install udf26-tools` works too (it installs `udf26`).
 - Kali: the package adds its repository by itself, as on Debian.
 

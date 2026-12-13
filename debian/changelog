@@ -1,3 +1,11 @@
+udf26 (0.5.18-1) trixie; urgency=medium
+
+  * mkudf26 says it when the device does not confirm what was written.
+  * A driver and an installer for 32-bit Windows (XP, 7); nothing else
+    changes on Linux.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 12 Dec 2026 19:10:00 -0600
+
 udf26 (0.5.17-1) trixie; urgency=medium
 
   * Module: new files get the volume's tag serial number; without it

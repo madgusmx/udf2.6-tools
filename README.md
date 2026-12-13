@@ -26,10 +26,11 @@ other UDF drivers.
 | System | Binaries |
 |--------|----------|
 | Windows 11, 64-bit (7 and 10 not tried yet) | [udf26-latest-x64.exe](https://www.cdrecord.net/downloads/udf26-latest-x64.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x64.exe.sha256)); not signed, Windows warns |
+| Windows XP SP3 and 7, 32-bit | [udf26-latest-x86.exe](https://www.cdrecord.net/downloads/udf26-latest-x86.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x86.exe.sha256)): a native driver, new; disks and USB sticks read and write, optical discs read only; not signed |
 | Debian 13 and 12 | the signed apt repository, below |
 
 More on each system: [cdrecord.net, Setup](https://www.cdrecord.net/cms/setup-en/).
-The Windows programs run on [WinFsp](https://github.com/winfsp/winfsp)
+The 64-bit Windows programs run on [WinFsp](https://github.com/winfsp/winfsp)
 (WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos),
 which the installer carries.
 
@@ -66,8 +67,8 @@ Anywhere else, build from source (see [Building](#building)).
 | Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.12) |
 | Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with DVD-RW and BD-RE (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
 | Windows 10 | | 🔜 | 🔜 | | | 🔜 | considered |
-| Windows 7 | | 🔜 | 🔜 | | | 🔜 | considered: backport |
-| Windows XP | | 🔜 | 🔜 | | | 🔜 | considered: backport |
+| Windows 7 | | 🔜 | ✅ | ➖ | ✅ | 🔜 | 32-bit: own driver, new, tested on disks (VM); no optical writing yet |
+| Windows XP | | 🔜 | ✅ | ➖ | ✅ | 🔜 | 32-bit, SP3: the same driver, tested on disks, USB and disc images (VM); no optical writing yet |
 | Windows ME | | ➖ | 🔜 | | | 🔜 | considered: backport |
 | Windows 98 | | ➖ | 🔜 | | | 🔜 | considered: backport |
 | Windows 95 | | ➖ | 🔜 | | | 🔜 | considered: backport |

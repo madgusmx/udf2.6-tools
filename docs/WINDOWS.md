@@ -54,7 +54,10 @@ and released apart.
    open is mounted read-only. Tested with `tests/vm/ntwrite.c` (names, and
    random buffered, unbuffered and mapped writes from four threads) and
    `tests/vm/spacecheck.c` (on Linux: is the space as the files say?).
-   Still to do: optical writing, and an installer.
+   On Windows 7, 32-bit, the same file works. A USB stick pulled out in the
+   middle of a write harms neither Windows nor what was on it.
+   Installer: `scripts/build-nt-installer.sh` (`windows/installer-nt.nsi`).
+   Still to do: optical writing.
 3. **Windows XP**: the same native driver. `mkudf26`, `udf-drive`,
    `udf-inspect` and `udf26top` (32-bit) already run there, encryption
    included (AES from the CryptoAPI where there is no CNG);

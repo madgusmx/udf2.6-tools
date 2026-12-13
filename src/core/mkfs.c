@@ -298,6 +298,14 @@ static bool phys_used(const udf_mkfs_layout_t *L, bool meta, bool dup, uint64_t 
 /* writing                                                                   */
 /* ------------------------------------------------------------------------- */
 
+static int sync_dev(mk_t *m)
+{
+    int err = udf_dev_sync(&m->dev);
+    if (err)
+        fprintf(stderr, "mkudf26: the device did not confirm that everything is written: %s\n", strerror(-err));
+    return err;
+}
+
 static int wr(mk_t *m, uint64_t lba, uint32_t count, const void *buf)
 {
     int err = udf_dev_write(&m->dev, lba, count, buf);
@@ -773,7 +781,7 @@ static int write_once_volume(mk_t *m)
             0, 1, sizeof(vat), 0, vat, sizeof(vat));
     int err = wr(m, m->wo_skip, (uint32_t)(L->written - m->wo_skip), all + (size_t)m->wo_skip * bs);
     if (!err)
-        err = udf_dev_sync(&m->dev);
+        err = sync_dev(m);
     free(all);
     /* an image ends with its VAT, where a reader looks for it */
     if (!err && m->dev.kind == UDF_DEV_IMAGE && ftruncate(m->dev.fd, (off_t)((L->written + m->dev.crypt_off) * bs)) < 0)
@@ -826,11 +834,11 @@ static int write_volume(mk_t *m)
         err = write_partition(m);
     if (L->open_end) {
         if (!err)
-            err = udf_dev_sync(&m->dev);
+            err = sync_dev(m);
         if (!err)
             err = wr(m, 0, L->part_start, head);
         if (!err)
-            err = udf_dev_sync(&m->dev);
+            err = sync_dev(m);
         free(head);
         return err;
     }
@@ -852,11 +860,11 @@ static int write_volume(mk_t *m)
     if (!err)
         err = wr(m, tail_start, tail_n, tail);
     if (!err)
-        err = udf_dev_sync(&m->dev);
+        err = sync_dev(m);
     if (!err)
         err = wr(m, 0, L->part_start, head);
     if (!err)
-        err = udf_dev_sync(&m->dev);
+        err = sync_dev(m);
     free(head);
     free(tail);
     return err;
