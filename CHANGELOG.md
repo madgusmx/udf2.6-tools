@@ -1,5 +1,22 @@
 # Changes
 
+## 0.5.19 (December 2026)
+
+- 32-bit Windows, XP SP3 and 7: the native driver writes rewritable optical
+  discs: DVD+RW, DVD-RAM, BD-RE, fully formatted DVD-RW and CD-RW in fixed
+  packets. Explorer copies to them as to any disk. What is written is
+  gathered in memory into whole packets, read back from the disc and
+  compared; the tray stays locked until the volume is closed, and "Eject"
+  first writes everything. Tested on XP with a DVD+RW and a BD-RE in real
+  drives on USB. Write-once discs and quick-formatted DVD-RW are still read
+  only there.
+- The same write speed rule as on Linux: the slowest the drive offers, on
+  DVD and BD never above 4x; to allow more, `Speed` (a DWORD, Nx) in
+  `HKLM\SYSTEM\CurrentControlSet\Services\udf26\Parameters`.
+- Windows 10, 64-bit (1803): tested; the installer and `udf26fs` work as on
+  Windows 11.
+- No change on Linux.
+
 ## 0.5.18 (December 2026)
 
 - 32-bit Windows, XP SP3 and 7: `udf26.sys`, a native file system driver

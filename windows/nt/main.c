@@ -392,7 +392,7 @@ static NTSTATUS read_piece(struct vcb *v, PIRP irp, u64 pos, u32 at, u32 *n)
 	b = p ? ExAllocatePoolWithTag(NonPagedPool, len, TAG) : NULL;
 	if (!b)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	st = dev_read(v->target, (LONGLONG)(pos - skew), b, len, FALSE);
+	st = vol_read_np(v, (LONGLONG)(pos - skew), b, len, FALSE);
 	if (NT_SUCCESS(st))
 		memcpy(p + at, b + skew, *n);
 	pfree(b);
@@ -449,7 +449,7 @@ static NTSTATUS read_data(struct fcb *f, PIRP irp, LONGLONG off, ULONG len)
 		pos = (blk << v->vol.bits) + in;
 		if (!((u32)pos & (v->sector - 1)) && n >= v->sector) {
 			n &= ~(v->sector - 1);
-			st = dev_io(v->target, IRP_MJ_READ, (LONGLONG)pos, irp->MdlAddress, at, n, FALSE);
+			st = vol_read(v, (LONGLONG)pos, irp->MdlAddress, at, n, FALSE);
 		} else {
 			st = read_piece(v, irp, pos, at, &n);
 		}
@@ -496,7 +496,8 @@ NTSTATUS raw_io(struct vcb *v, PIRP irp, PIO_STACK_LOCATION sp)
 		return st;
 	for (at = 0; at < len && NT_SUCCESS(st); at += n) {
 		n = len - at < 65536 ? len - at : 65536;
-		st = dev_io(v->target, sp->MajorFunction, off + at, irp->MdlAddress, at, n, v->dead);
+		st = rd && !v->dead ? vol_read(v, off + at, irp->MdlAddress, at, n, FALSE) :
+		     dev_io(v->target, sp->MajorFunction, off + at, irp->MdlAddress, at, n, v->dead);
 	}
 	irp->IoStatus.Information = NT_SUCCESS(st) ? len : 0;
 	if (NT_SUCCESS(st) && (sp->FileObject->Flags & FO_SYNCHRONOUS_IO))
@@ -971,14 +972,28 @@ static NTSTATUS NTAPI dispatch(PDEVICE_OBJECT dev, PIRP irp)
 	int tries;
 
 	FsRtlEnterFileSystem();
+#ifdef TRACE
+	if (sp->MajorFunction == IRP_MJ_CREATE && sp->FileObject->FileName.Length == 28 &&
+	    !memcmp(sp->FileObject->FileName.Buffer, L"\\udf26-threads", 28))
+		trace_threads();
+#endif
 	if (dev == g.cd || dev == g.disk) {
 		st = on_driver(irp, sp);
 	} else if (sp->MajorFunction == IRP_MJ_DEVICE_CONTROL) {
 		/* the drive's business, for whoever opened the volume */
 		if (sp->FileObject && FCB(sp->FileObject))
 			st = complete(irp, STATUS_INVALID_PARAMETER);
-		else
+		else {
+			ULONG code = sp->Parameters.DeviceIoControl.IoControlCode;
+			if (v->plen && (code == IOCTL_STORAGE_EJECT_MEDIA || code == IOCTL_DISK_EJECT_MEDIA ||
+					code == CTL_CODE(IOCTL_CDROM_BASE, 0x202, METHOD_BUFFERED, FILE_READ_ACCESS))) {
+				ExAcquireResourceExclusiveLite(&v->res, TRUE);
+				if (!v->dead)           /* everything to the disc first; that unlocks the tray */
+					vol_sync(v, TRUE, TRUE);
+				ExReleaseResourceLite(&v->res);
+			}
 			st = pass_down(v, irp);
+		}
 	} else if (sp->MajorFunction == IRP_MJ_PNP) {
 		if (sp->MinorFunction == IRP_MN_QUERY_REMOVE_DEVICE && v->handles) {
 			st = complete(irp, STATUS_ACCESS_DENIED);

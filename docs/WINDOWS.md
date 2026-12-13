@@ -57,7 +57,18 @@ and released apart.
    On Windows 7, 32-bit, the same file works. A USB stick pulled out in the
    middle of a write harms neither Windows nor what was on it.
    Installer: `scripts/build-nt-installer.sh` (`windows/installer-nt.nsi`).
-   Still to do: optical writing.
+   Rewritable optical discs are written in whole packets by `pkt.c`, with
+   the drive's own commands through the SCSI pass-through of Windows' CD-ROM
+   driver, whatever bus the drive is on. Turning from reading to writing and
+   back costs a drive about three seconds each time (ASUS DRW-24F1ST), so:
+   batches as large as memory allows, every read a batch needs before its
+   first write, and reads of the disc wait for the batch to end. Read-back
+   verification forces the drive to the disc (FUA) only for what its buffer
+   could still hold. 49 MB in 574 files: 55 s to 75 s to a DVD+RW at 6x,
+   23 s to a BD-RE at 2x, verified. A `--trace` build lists where its threads
+   wait (`scripts/nt-stacks.sh`).
+   Still to do: quick-formatted DVD-RW (written in order past their end),
+   write-once discs, drives on IDE and SATA (only USB tested).
 3. **Windows XP**: the same native driver. `mkudf26`, `udf-drive`,
    `udf-inspect` and `udf26top` (32-bit) already run there, encryption
    included (AES from the CryptoAPI where there is no CNG);

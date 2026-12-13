@@ -21,6 +21,7 @@ NTSTATUS __cdecl nt_try(void (__cdecl *fn)(void *), void *arg);     /* seh.S */
 #ifdef TRACE
 void trace_init(void);
 void trace(const char *fmt, ...);
+void trace_threads(void);
 #else
 #define trace_init() do { } while (0)
 #define trace(...) do { } while (0)
@@ -79,6 +80,27 @@ struct vcb {
 	u16 fe_pref, data_pref;         /* where entries and data go */
 	LIST_ENTRY ccbs;
 
+	/* a rewritable optical disc: pkt.c */
+	ULONG plen;                     /* sectors in a packet; 0: written as a disk */
+	u32 pskew;                      /* the first packet starts here */
+	u16 profile;
+	BOOLEAN plain;                  /* a disk treated as one (tests) */
+	BOOLEAN pstop, phurry;
+	BOOLEAN pblind;                 /* the drive does not read back from the disc */
+	BOOLEAN psuspect;               /* the disc may be another one */
+	ERESOURCE pdisc;                /* reads: shared; the thread writing: exclusive */
+	ERESOURCE pres;                 /* what follows */
+	LIST_ENTRY pkts, pidle;
+	ULONG npkts, pmax;
+	ULONG pasked, pdone;            /* syncs */
+	LONGLONG poldest;
+	NTSTATUS pfail;
+	KEVENT pwork, pmoved;
+	PVOID pthread;
+	u8 *pbuf;
+	u32 pbuffer;                    /* bytes the drive buffers; 0: not known */
+	u32 sense;
+
 	LIST_ENTRY fcbs;
 	ULONG idle_dirs;                /* fcbs of directories nobody has open */
 	LIST_ENTRY notify_list;
@@ -134,6 +156,15 @@ extern struct globals g;
 NTSTATUS dev_io(PDEVICE_OBJECT target, UCHAR major, LONGLONG off, PMDL mdl, ULONG at, ULONG len, BOOLEAN override);
 NTSTATUS dev_read(PDEVICE_OBJECT target, LONGLONG off, void *nonpaged, ULONG len, BOOLEAN override);
 NTSTATUS dev_ioctl(PDEVICE_OBJECT target, ULONG code, void *in, ULONG inlen, void *out, ULONG outlen, BOOLEAN override);
+
+/* pkt.c: the same for a volume, whatever it is on */
+NTSTATUS vol_read(struct vcb *v, LONGLONG off, PMDL mdl, ULONG at, ULONG len, BOOLEAN override);
+NTSTATUS vol_write(struct vcb *v, LONGLONG off, PMDL mdl, ULONG at, ULONG len);
+NTSTATUS vol_read_np(struct vcb *v, LONGLONG off, void *nonpaged, ULONG len, BOOLEAN override);
+NTSTATUS pkt_start(struct vcb *v);
+NTSTATUS pkt_sync(struct vcb *v);
+void pkt_hold_disc(struct vcb *v, BOOLEAN hold);
+void pkt_end(struct vcb *v);
 
 /* vol.c: mount, verify, dismount, metadata */
 NTSTATUS vol_mount(PDEVICE_OBJECT target, PVPB vpb);

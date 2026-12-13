@@ -97,15 +97,23 @@ NTSTATUS vol_start_writing(struct vcb *v)
 			v->fe_pref = (u16)i;
 			v->vol.pmaps[i].dup = mirror_is_copy(v, &v->vol.pmaps[i]);
 		}
-	if (v->cdrom)
-		return STATUS_MEDIA_WRITE_PROTECTED;
-	st = dev_ioctl(v->target, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0, TRUE);
-	if (!NT_SUCCESS(st) && st != STATUS_INVALID_DEVICE_REQUEST)
-		return st;
+	if (!v->cdrom) {
+		st = dev_ioctl(v->target, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0, TRUE);
+		if (!NT_SUCCESS(st) && st != STATUS_INVALID_DEVICE_REQUEST)
+			return st;
+	}
 	err = u26_rw_setup(&v->rw, &v->vol, &v->io);
 	if (err) {
 		trace("udf26: read-only: %d%s\n", err, err == -U26_EUCLEAN ? " (it was not closed)" : "");
 		return STATUS_MEDIA_WRITE_PROTECTED;
+	}
+#ifdef TRACE
+	v->plain = !v->cdrom && v->label_len == 14 && !memcmp(v->label, L"PKTTEST", 14);
+#endif
+	if (v->cdrom || v->plain) {
+		st = pkt_start(v);
+		if (!NT_SUCCESS(st))
+			return st;                      /* read-only */
 	}
 	v->writable = TRUE;
 	return STATUS_SUCCESS;
@@ -128,7 +136,9 @@ NTSTATUS vol_begin(struct vcb *v)
 	st = vol_status(v, u26_rw_sync(&v->rw, &v->vol, &v->io, 0, sec, ns));
 	if (NT_SUCCESS(st))
 		st = vol_flush_meta(v);
+	/* (on an optical disc it need not be there yet: it comes before the partition, so it is written first) */
 	if (NT_SUCCESS(st)) {
+		pkt_hold_disc(v, TRUE);
 		v->open = TRUE;
 		v->synced = v->last;
 	}
@@ -181,15 +191,26 @@ NTSTATUS vol_sync(struct vcb *v, BOOLEAN data, BOOLEAN close)
 	}
 	sys_time(&sec, &ns);
 	one = vol_flush_meta(v);                        /* the entries before the mark that says all is well */
+	if (NT_SUCCESS(one) && v->plen && close) {      /* everything else first, at once; the mark by itself */
+		one = vol_status(v, u26_rw_sync(&v->rw, &v->vol, &v->io, 0, sec, ns));
+		if (NT_SUCCESS(one))
+			one = vol_flush_meta(v);
+		if (NT_SUCCESS(one))
+			one = pkt_sync(v);
+	}
 	if (NT_SUCCESS(one))
 		one = vol_status(v, u26_rw_sync(&v->rw, &v->vol, &v->io, close && NT_SUCCESS(st), sec, ns));
 	if (NT_SUCCESS(one))
 		one = vol_flush_meta(v);
-	if (data)
+	if (NT_SUCCESS(one))
+		one = pkt_sync(v);
+	if (data && !v->plen)
 		flush_device(v);
 	if (!NT_SUCCESS(one))
 		st = one;
 	v->open = !(close && NT_SUCCESS(st));
+	if (!v->open)
+		pkt_hold_disc(v, FALSE);
 	v->synced = system_time();
 	trace("udf26: synced%s: %08x\n", v->open ? "" : ", closed", (u32)st);
 	return st;
@@ -213,9 +234,10 @@ VOID NTAPI flusher(PVOID ctx)
 				continue;
 			ExAcquireResourceExclusiveLite(&v->res, TRUE);
 			if (!v->dead) {
-				if (now - v->last > 3 * SECOND)
+				/* an optical disc takes fewer rewrites, and more time */
+				if (now - v->last > (v->plen ? 8 : 3) * SECOND)
 					vol_sync(v, TRUE, TRUE);
-				else if (now - v->synced > 10 * SECOND)
+				else if (now - v->synced > (v->plen ? 30 : 10) * SECOND)
 					vol_sync(v, FALSE, FALSE);
 			}
 			ExReleaseResourceLite(&v->res);
@@ -270,13 +292,13 @@ static NTSTATUS write_block(struct vcb *v, u64 blk, const u8 *data, u32 len)
 	if (data)
 		memcpy(b, data, len);
 	else if (len)
-		st = dev_read(v->target, (LONGLONG)(blk << v->vol.bits), b, bs, FALSE);
+		st = vol_read_np(v, (LONGLONG)(blk << v->vol.bits), b, bs, FALSE);
 	memset(b + len, 0, bs - len);
 	if (NT_SUCCESS(st)) {
 		mdl = IoAllocateMdl(b, bs, FALSE, FALSE, NULL);
 		if (mdl) {
 			MmBuildMdlForNonPagedPool(mdl);
-			st = dev_io(v->target, IRP_MJ_WRITE, (LONGLONG)(blk << v->vol.bits), mdl, 0, bs, FALSE);
+			st = vol_write(v, (LONGLONG)(blk << v->vol.bits), mdl, 0, bs);
 			IoFreeMdl(mdl);
 		} else {
 			st = STATUS_INSUFFICIENT_RESOURCES;
@@ -574,7 +596,7 @@ static NTSTATUS write_data(struct fcb *f, PIRP irp, LONGLONG off, ULONG len, ULO
 				break;
 		if (n > k * bs - in)
 			n = k * bs - in;
-		st = dev_io(v->target, IRP_MJ_WRITE, (LONGLONG)(blk << v->vol.bits) + in, irp->MdlAddress, *at, n, FALSE);
+		st = vol_write(v, (LONGLONG)(blk << v->vol.bits) + in, irp->MdlAddress, *at, n);
 		if (NT_SUCCESS(st))
 			*at += n;
 	}

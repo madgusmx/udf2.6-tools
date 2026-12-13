@@ -5,11 +5,25 @@ udf26.sys is a file system driver: Windows then opens UDF 2.01, 2.50 and
 2.60 as any other disk, in Explorer and in every program.
 
   Hard disks, USB sticks:          read and write
-  DVD, BD (and their images):      read
+  DVD+RW, DVD-RAM, BD-RE:          read and write
+  DVD-RW, CD-RW:                   read; write if fully formatted
+  Write-once discs (-R), images:   read
 
 Put the stick or the disc in and use it. Take a stick out with "Safely
 remove hardware", or after some seconds without writing to it. A volume that
 was pulled out or lost power in the middle of a write opens read-only.
+
+A rewritable disc is written some seconds after you copy to it, then read
+back and compared; meanwhile its tray is locked. To take it out use "Eject"
+in Explorer, or wait until the drive goes quiet and press its button.
+
+Discs are written at the slowest speed the drive offers, and a DVD or BD
+never above 4x: some drives take a disc for faster than it is and ruin it. A
+disc that cannot be written that slowly opens read-only. To allow, say, 6x:
+
+  reg add HKLM\SYSTEM\CurrentControlSet\Services\udf26\Parameters /v Speed /t REG_DWORD /d 6
+
+and put the disc in again.
 
 To format, in "udf26 command prompt" (Start menu):
 

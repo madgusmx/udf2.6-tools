@@ -45,7 +45,7 @@ static NTSTATUS write_out(struct vcb *v, struct bslot *s, u32 n)
 	if (!mdl)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	MmBuildMdlForNonPagedPool(mdl);
-	st = dev_io(v->target, IRP_MJ_WRITE, (LONGLONG)(first << v->vol.bits), mdl, 0, n * v->vol.bs, FALSE);
+	st = vol_write(v, (LONGLONG)(first << v->vol.bits), mdl, 0, n * v->vol.bs);
 	IoFreeMdl(mdl);
 	if (NT_SUCCESS(st)) {
 		for (i = 0; i < n; i++)
@@ -121,11 +121,11 @@ u8 *vol_block(struct vcb *v, u64 blk)
 		return NULL;
 	}
 	n = v->blocks - first < per ? (u32)(v->blocks - first) : per;
-	st = dev_read(v->target, (LONGLONG)first * v->vol.bs, v->cluster, n * v->vol.bs, v->override);
+	st = vol_read_np(v, (LONGLONG)first * v->vol.bs, v->cluster, n * v->vol.bs, v->override);
 	if (!NT_SUCCESS(st) && st != STATUS_VERIFY_REQUIRED) {
 		first = blk;                    /* an unreadable neighbour is not our problem */
 		n = 1;
-		st = dev_read(v->target, (LONGLONG)first * v->vol.bs, v->cluster, v->vol.bs, v->override);
+		st = vol_read_np(v, (LONGLONG)first * v->vol.bs, v->cluster, v->vol.bs, v->override);
 	}
 	if (!NT_SUCCESS(st)) {
 		trace("udf26: block %u: %08x\n", (u32)blk, (u32)st);
@@ -465,6 +465,7 @@ static void vol_free(struct vcb *v)
 {
 	int i;
 
+	pkt_end(v);
 	if (v->cache)
 		cache_drop(v);
 	u26_rw_release(&v->rw, &v->io);
@@ -727,6 +728,9 @@ NTSTATUS vol_check(struct vcb *v)
 	if (v->dead)
 		return STATUS_FILE_INVALID;
 	if (!v->removable && !(real->Flags & DO_VERIFY_VOLUME))
+		return STATUS_SUCCESS;
+	/* being written, with its tray locked: a busy drive would only say that it is not ready (pkt.c keeps watch) */
+	if (v->plen && v->open && !(real->Flags & DO_VERIFY_VOLUME))
 		return STATUS_SUCCESS;
 	st = dev_ioctl(v->target, v->cdrom ? IOCTL_CDROM_CHECK_VERIFY : IOCTL_DISK_CHECK_VERIFY, NULL, 0, NULL, 0, FALSE);
 	/* the class driver also leaves a flag, and may answer this question with success even so */

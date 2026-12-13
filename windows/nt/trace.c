@@ -35,4 +35,36 @@ void trace(const char *fmt, ...)
 		WRITE_PORT_UCHAR(PORT, b[i]);
 	KeReleaseSpinLock(&lock, q);
 }
+
+NTKERNELAPI NTSTATUS NTAPI PsLookupThreadByThreadId(HANDLE id, PETHREAD *thread);
+
+/*
+ * Where every thread that is inside this driver waits: what looks like our
+ * return addresses in its stack (XP's KTHREAD). For deadlocks: open
+ * \udf26-threads on a volume that still answers. See scripts/nt-stacks.sh.
+ */
+void trace_threads(void)
+{
+	ULONG base = (ULONG)g.driver->DriverStart, size = g.driver->DriverSize, id, *p, *top, n;
+	PETHREAD t;
+
+	trace("udf26: threads, image at %08x\n", base);
+	for (id = 4; id < 8192; id += 4) {
+		if (!NT_SUCCESS(PsLookupThreadByThreadId((HANDLE)id, &t)))
+			continue;
+		p = *(ULONG **)((u8 *)t + 0x28);
+		top = *(ULONG **)((u8 *)t + 0x18);
+		for (n = 0; t != PsGetCurrentThread() && p < top && n < 40; p++) {
+			if (!MmIsAddressValid(p)) {
+				p = (ULONG *)(((ULONG)p | 0xFFF) + 1) - 1;
+				continue;
+			}
+			if (*p - base < size)
+				trace("%s%05x", n++ ? " " : "stack: ", *p - base);
+		}
+		if (n)
+			trace(" (thread %u)\n", id);
+		ObDereferenceObject(t);
+	}
+}
 #endif
