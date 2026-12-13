@@ -148,7 +148,7 @@ static inline struct timespec64 inode_set_ctime_to_ts(struct inode *in, struct t
 }
 static inline struct timespec64 inode_set_ctime_current(struct inode *in)
 {
-	return inode_set_ctime_to_ts(in, current_time(in));
+	return inode_set_ctime_to_ts(in, U26_TS64(current_time(in)));
 }
 #endif
 

@@ -57,7 +57,13 @@ uint64_t fs_ino_of(const udf_fs_t *fs, udf_lbaddr_t icb)
 {
     if (icb.lbn == fs->vol->root.lbn && icb.pref == fs->vol->root.pref)
         return UDF_FS_ROOT_INO;
+#if UINTPTR_MAX == 0xFFFFFFFFu
+    /* FUSE 2 on 32-bit systems has 32-bit node numbers, and old programs there fail with larger ones. A
+     * volume keeps its entries in the root's partition: those count up, whatever is elsewhere, down. */
+    return icb.pref == fs->vol->root.pref ? (uint64_t)icb.lbn + 2 : 0xFFFFFFFFu - icb.lbn;
+#else
     return ((uint64_t)icb.pref << 32 | icb.lbn) + 2;
+#endif
 }
 
 static uint32_t ihash(const udf_fs_t *fs, uint64_t ino)

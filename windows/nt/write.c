@@ -353,6 +353,12 @@ static NTSTATUS alloc_range(struct fcb *f, LONGLONG off, LONGLONG end, BOOLEAN d
 		if (fb > covered(&f->node.f))
 			f->holes = TRUE;
 		err = ext_room(f, 6);
+		if (!err) {
+			got = f->node.naed;
+			err = u26_node_reserve(&v->vol, &v->io, &f->node, 6);
+			if (f->node.naed != got)
+				f->dirty = TRUE;
+		}
 		if (!err)
 			err = u26_file_alloc(&f->node.f, &v->rw.sp, bs, fb, last - fb + 1, &lbn, &got);
 		if (!err)

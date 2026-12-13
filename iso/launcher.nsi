@@ -1,6 +1,6 @@
 ; launcher.nsi - setup.exe at the root of the ISO (scripts/build-iso.sh): which
 ; Windows is this, and its installer started. One 32-bit ANSI program, that
-; any Windows since 95 can run, if only to say that it is not supported yet.
+; any Windows since 95 can run.
 ;
 ;   setup.exe [/S [/D=C:\dir]]     the options go on to the installer, its exit code comes back
 Unicode false
@@ -34,8 +34,10 @@ Section
         ${EndIf}
     ${ElseIf} ${AtLeastWinXP}
         StrCpy $DIR "WIN32"
+    ${ElseIfNot} ${IsNT}
+        StrCpy $DIR "WIN9X"
     ${Else}
-        StrCpy $1 "udf2.6-tools needs Windows XP or later; Windows 95, 98 and ME are planned."
+        StrCpy $1 "udf2.6-tools needs Windows XP or later, or Windows 95, 98 or ME."
     ${EndIf}
     ${If} $DIR != ""
         FindFirst $0 $2 "$EXEDIR\$DIR\udf26-*.exe"

@@ -331,6 +331,11 @@ int  u26_node_load(const struct u26_vol *vol, const struct u26_io *io, u16 pref,
  * descriptors when they do not fit): fresh = a new one (else the block is read and patched,
  * keeping its extended attributes and what this code does not know). */
 int  u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *n, u8 *b, int fresh);
+/* Before a file takes blocks for data: the allocation extent descriptors its
+ * entry would need with more extents than now, so that storing it cannot
+ * fail on a full volume. (What is left over goes back when it is stored:
+ * a change of n->naed makes the node dirty.) */
+int  u26_node_reserve(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *n, u32 more);
 /* A directory's contents into d[0, cap) (cap a whole number of blocks). */
 int  u26_dir_load(const struct u26_vol *vol, const struct u26_io *io, const struct u26_node *dir, u8 *d, u32 cap);
 /* Add an entry for (pref, lbn) named name (CS0): reuses a deleted slot of

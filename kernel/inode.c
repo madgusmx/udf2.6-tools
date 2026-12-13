@@ -388,6 +388,12 @@ static int udf26_get_block(struct inode *in, sector_t iblock, struct buffer_head
 	}
 	if ((err = udf26_ext_room(ui, 4)))
 		goto out;
+	got = n->naed;
+	err = u26_node_reserve(&sbi->vol, &sbi->io, n, 4);
+	if (n->naed != got)
+		mark_inode_dirty(in);
+	if (err)
+		goto out;
 	err = u26_file_alloc(&n->f, &sbi->rw.sp, in->i_sb->s_blocksize, (u32)iblock,
 			     max_t(u32, 1, bh->b_size >> bits), &lbn, &got);
 	if (err)

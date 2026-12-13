@@ -429,6 +429,53 @@ static void volume_case(uint16_t rev)
         CHECK(m.rw.bm[m.phys].bm.nfree > pf, "%04x: truncation freed nothing", rev);
     }
 
+    /* a full volume: with u26_node_reserve before each allocation, what fails is
+     * the write, never storing the entry; emptied, all the space comes back */
+    {
+        static knode_t w[2];
+        struct u26_bitmap *bm = &m.rw.bm[m.phys].bm;
+        static u32 held[2][4096];
+        u8 tb[4096];
+        u32 nh, lbn, got, free0, stored;
+        CHECK(kcreate(&m, &root, "full-a.bin", U26_FT_FILE, &w[0]) == 0 &&
+              kcreate(&m, &root, "full-b.bin", U26_FT_FILE, &w[1]) == 0, "%04x: create full files", rev);
+        free0 = bm->nfree;
+        /* the volume fills up at every point around the one where an entry needs another block for its extents */
+        for (u32 room = 420; room < 520; room++) {
+            nh = stored = 0;
+            while (bm->nfree > room && nh < 4096 && !u26_space_alloc(&m.rw.sp, m.phys, 0, bm->nfree - room, &lbn, &got)) {
+                held[0][nh] = lbn;
+                held[1][nh++] = got;
+            }
+            CHECK(bm->nfree == room, "%04x: volume not filled: %u free", rev, bm->nfree);
+            for (u32 i = 0; i < 600; i++) {
+                knode_t *k = &w[i & 1];
+                if ((err = u26_node_reserve(&m.vol, &m.io, &k->n, 4)) == 0 &&
+                    (err = u26_file_alloc(&k->n.f, &m.rw.sp, 2048, i / 2, 1, &lbn, &got)) == 0)
+                    k->n.f.size = (u64)(i / 2 + 1) * 2048;
+                int e2 = u26_node_store(&m.vol, &m.io, &k->n, tb, 0);
+                if (e2) {
+                    CHECK(0, "%04x: full volume (%u), block %u: entry not stored: %d", rev, room, i, e2);
+                    break;
+                }
+                if (err)
+                    break;
+                stored++;
+            }
+            CHECK(err == -U26_ENOSPC && stored + 4 >= room, "%04x: full volume (%u): error %d after %u blocks", rev, room,
+                  err, stored);
+            for (int i = 0; i < 2; i++) {
+                u26_file_truncate(&w[i].n.f, &m.rw.sp, 2048, 0);
+                w[i].n.f.size = 0;
+                CHECK(u26_node_store(&m.vol, &m.io, &w[i].n, tb, 0) == 0 && w[i].n.naed == 0, "%04x: full file emptied", rev);
+            }
+            while (nh--)
+                u26_space_free(&m.rw.sp, m.phys, held[0][nh], held[1][nh]);
+            CHECK(bm->nfree == free0, "%04x: full volume emptied: %u free, not %u", rev, bm->nfree, free0);
+        }
+        err = 0;
+    }
+
     /* a directory with 120 entries: its contents leave the entry for blocks */
     CHECK((err = kcreate(&m, &root, "Año ñandú", U26_FT_DIR, &sub)) == 0, "%04x mkdir: %d", rev, err);
     for (int i = 0; i < 120; i++) {

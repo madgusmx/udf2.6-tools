@@ -1,0 +1,227 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* main.c - udf26.vxd, UDF for Windows 95, 98 and ME: coming up, and what everything else uses. */
+#include "udf26w9x.h"
+
+/* ---- memory ---- */
+
+void *memcpy(void *d, const void *s, u32 n)
+{
+	u32 *a = d;
+	const u32 *b = s;
+	u8 *c;
+	const u8 *e;
+
+	for (; n >= 4; n -= 4)
+		*a++ = *b++;
+	for (c = (u8 *)a, e = (const u8 *)b; n; n--)
+		*c++ = *e++;
+	return d;
+}
+
+void *memmove(void *d, const void *s, u32 n)
+{
+	u8 *a = d;
+	const u8 *b = s;
+
+	if (a <= b || a >= b + n)
+		while (n--)
+			*a++ = *b++;
+	else
+		while (n--)
+			a[n] = b[n];
+	return d;
+}
+
+void *memset(void *d, int c, u32 n)
+{
+	u32 v = (c & 0xFF) * 0x01010101, *a = d;
+	u8 *b;
+
+	for (; n >= 4; n -= 4)
+		*a++ = v;
+	for (b = (u8 *)a; n; n--)
+		*b++ = (u8)c;
+	return d;
+}
+
+int memcmp(const void *p, const void *q, u32 n)
+{
+	const u8 *a = p, *b = q;
+
+	for (; n; n--, a++, b++)
+		if (*a != *b)
+			return *a - *b;
+	return 0;
+}
+
+void *zalloc(u32 bytes)
+{
+	return _HeapAllocate(bytes ? bytes : 1, HEAP_ZERO);
+}
+
+void zfree(void *p)
+{
+	if (p)
+		_HeapFree(p, 0);
+}
+
+/* ---- one at a time ---- */
+
+static u32 mutex, inside;
+
+void enter(void)
+{
+	_EnterMutex(mutex, 0);
+	inside++;
+}
+
+void leave(void)
+{
+	inside--;
+	_LeaveMutex(mutex);
+}
+
+int try_enter(void)
+{
+	if (inside)
+		return 0;
+	enter();
+	return 1;
+}
+
+/* ---- errors ---- */
+
+int fail(struct ioreq *r, int err)
+{
+	r->error = (s16)err;
+	return err;
+}
+
+int dos_error(struct vol *v, int core)
+{
+	switch (-core) {
+	case 0:
+		return 0;
+	case U26_EIO:
+		return v->err ? v->err : E_GEN_FAILURE;
+	case U26_EROFS:
+	case U26_EUCLEAN:
+		return E_WRITE_PROTECT;
+	case U26_ENOMEM:
+		return E_NOT_ENOUGH_MEMORY;
+	case U26_ENOSPC:
+		return E_DISK_FULL;
+	case U26_ENAMETOOLONG:
+		return E_NAME_TOO_LONG;
+	case U26_EOPNOTSUPP:
+		return E_NOT_SUPPORTED;
+	}
+	return E_GEN_FAILURE;
+}
+
+/* ---- debugging: text to QEMU's debug console ---- */
+
+#ifdef TRACE
+#define next_arg(ap, t) (*(t *)((ap) += 4))     /* every argument is 4 bytes on the stack */
+
+/* %u %d %x %s, and %S (a path element) */
+void trace(const char *f, ...)
+{
+	char b[200], d[12];
+	u32 n = 0, v, i;
+	const char *s;
+	const char *ap = (const char *)&f;
+
+	for (; *f && n < sizeof(b) - 12; f++) {
+		if (*f != '%') {
+			b[n++] = *f;
+			continue;
+		}
+		switch (*++f) {
+		case 's':
+			for (s = next_arg(ap, const char *); *s && n < sizeof(b) - 12; )
+				b[n++] = *s++;
+			break;
+		case 'S': {
+			const u16 *w = next_arg(ap, const u16 *);
+			for (v = next_arg(ap, u32); v && n < sizeof(b) - 12; v--, w++)
+				b[n++] = *w < 127 ? (char)*w : '?';
+			break;
+		}
+		case 'x':
+			v = next_arg(ap, u32);
+			for (i = 28; i && !(v >> i); i -= 4)
+				;
+			for (; ; i -= 4) {
+				b[n++] = "0123456789abcdef"[v >> i & 15];
+				if (!i)
+					break;
+			}
+			break;
+		default:
+			v = next_arg(ap, u32);
+			if (*f == 'd' && (s32)v < 0) {
+				b[n++] = '-';
+				v = 0 - v;
+			}
+			i = 0;
+			do
+				d[i++] = (char)('0' + v % 10);
+			while (v /= 10);
+			while (i)
+				b[n++] = d[--i];
+		}
+	}
+	dbg_out(b, n);
+}
+#endif
+
+/* ---- coming up ---- */
+
+struct ilb ilb;
+
+static struct drp drp = { "XXXXXXXX", DRP_FSD, aer, &ilb, "UDF26          ", 1, 0, 0, 0, 0, 0 };
+
+static int device_init(void)
+{
+	int id;
+
+	trace("udf26: Windows %x, IFSMgr %x, IOS %x\n", vm_version(), ifs_version(), ios_version());
+	if (!ifs_version() || !ios_version())
+		return 0;
+	IOS_Register(&drp);
+	trace("udf26: IOS says %u, service %x\n", drp.result, (u32)ilb.service);
+	if (!ilb.service)
+		return 0;
+	mutex = _CreateMutex(0, 0);
+	if (!mutex || !cache_start())
+		return 0;
+	id = IFSMgr_RegisterMount(fs_mount, IFSMGR_VERSION, 0);
+	trace("udf26: registered: %d\n", id);
+	return id >= 0;
+}
+
+static void sync_all(void)
+{
+	struct vol *v;
+
+	enter();
+	for (v = vols; v; v = v->next)
+		vol_sync(v, 1);
+	leave();
+}
+
+/* A message from the system; 0: failure. */
+int __cdecl control_c(u32 msg, u32 ebx, void *params)
+{
+	switch (msg) {
+	case DEVICE_INIT:
+		return device_init();
+	case KERNEL32_SHUTDOWN:
+		sync_all();
+		return 1;
+	case W32_DEVICEIOCONTROL:
+		return 1;                               /* (an error: nothing to control yet) */
+	}
+	return 1;
+}

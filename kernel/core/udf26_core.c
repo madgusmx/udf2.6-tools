@@ -461,7 +461,7 @@ int u26_vat_entries(const u8 *v, u64 size, u32 *first, u32 *n)
 	if (hdr < VAT_MIN_HDR || hdr > size)
 		return -U26_EIO;
 	*first = hdr;
-	*n = (u32)((size - hdr) / 4);
+	*n = (u32)((size - hdr) >> 2);
 	return 0;
 }
 
@@ -1514,6 +1514,56 @@ static void put_next(u8 *p, int lng, u32 lbn, u16 pref, unsigned bs)
 		u26_put_short_ad(p, bs, U26_EXT_NEXT, lbn);
 }
 
+/* Allocation extent descriptors for k descriptors of sz bytes, with room for some in the entry; < 0: impossible. */
+static int aeds_for(u32 k, u32 room, u32 sz, unsigned bs)
+{
+	u32 cap0 = room / sz, capA = (bs - AED_SIZE) / sz, rem;
+	int m = 0;
+
+	if (k <= cap0)
+		return 0;
+	if (cap0 < 2 || capA < 2)
+		return -U26_ENOSPC;
+	rem = k - (cap0 - 1);
+	while (rem > capA) {
+		rem -= capA - 1;
+		m++;
+	}
+	return m + 1;
+}
+
+static int aeds_get(const struct u26_io *io, struct u26_node *n, u32 m)
+{
+	u32 lbn, got;
+	int err;
+
+	while (n->naed < m) {
+		if (!n->sp)
+			return -U26_ENOSPC;
+		if ((err = u26_space_alloc(n->sp, n->pref, n->lbn, 1, &lbn, &got)) < 0)
+			return err;
+		if ((err = u26_node_aed_push(io, n, lbn)) < 0) {
+			u26_space_free(n->sp, n->pref, lbn, 1);
+			return err;
+		}
+	}
+	return 0;
+}
+
+int u26_node_reserve(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *n, u32 more)
+{
+	u32 i, sz = n->f.dpref != n->pref ? 16 : 8, hdr = n->efe ? EFE_SIZE : FE_SIZE;
+	int m;
+
+	if (n->inicb)
+		return 0;
+	for (i = 0; i < n->f.n && sz == 8; i++)
+		if (n->f.ext[i].type != U26_EXT_UNALLOCATED && n->f.ext[i].pref != n->pref)
+			sz = 16;
+	m = aeds_for(n->f.n + more, vol->bs - hdr - n->ea_len, sz, vol->bs);
+	return m < 0 ? m : aeds_get(io, n, (u32)m);
+}
+
 /* The node's extents as allocation descriptors: in the entry (out, room
  * bytes) while they fit, else continued in allocation extent descriptors
  * (blocks next to the entry, kept in n->aed and reused). */
@@ -1522,7 +1572,7 @@ static int node_ads(const struct u26_vol *vol, const struct u26_io *io, struct u
 {
 	unsigned bs = vol->bs;
 	const struct u26_file *f = &n->f;
-	u32 i, k = 0, sz, cap0, capA, rem, m, j, got;
+	u32 i, k = 0, sz, cap0, capA, m, j;
 	u64 pos = 0;
 	int lng = 0, err;
 	u8 *ab;
@@ -1536,29 +1586,13 @@ static int node_ads(const struct u26_vol *vol, const struct u26_io *io, struct u
 		pos += (u64)f->ext[i].len * bs;
 	cap0 = room / sz;
 	capA = (bs - AED_SIZE) / sz;
-	m = 0;
-	if (k > cap0) {
-		if (cap0 < 2 || capA < 2)
-			return -U26_ENOSPC;
-		rem = k - (cap0 - 1);
-		while (rem > capA) {
-			rem -= capA - 1;
-			m++;
-		}
-		m++;
-	}
+	err = aeds_for(k, room, sz, bs);
+	if (err < 0)
+		return err;
+	m = (u32)err;
 	/* the descriptor blocks: as many as needed, the rest given back */
-	while (n->naed < m) {
-		u32 lbn;
-		if (!n->sp)
-			return -U26_ENOSPC;
-		if ((err = u26_space_alloc(n->sp, n->pref, n->lbn, 1, &lbn, &got)) < 0)
-			return err;
-		if ((err = u26_node_aed_push(io, n, lbn)) < 0) {
-			u26_space_free(n->sp, n->pref, lbn, 1);
-			return err;
-		}
-	}
+	if ((err = aeds_get(io, n, m)) < 0)
+		return err;
 	while (n->naed > m) {
 		n->naed--;
 		if (n->sp)

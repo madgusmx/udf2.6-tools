@@ -69,8 +69,8 @@ Anywhere else, build from source (see [Building](#building)).
 | Debian 13 trixie | 6.12 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Debian 12 bookworm | 6.1 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
 | Debian 11 bullseye | 5.10 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
-| Debian 10 buster | 4.19 | ✅ | ⬜ | ✅ | ✅ | 🔜 | ready, tested on images (VM) |
-| Debian 9 stretch | 4.9 | ✅ | ⬜ | ✅ | ✅ | 🔜 | ready, tested on images (VM); with libfuse 2.9 |
+| Debian 10 buster | 4.19 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
+| Debian 9 stretch | 4.9 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs); with libfuse 2.9; 32-bit: from version 0.5.22 |
 | Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
@@ -79,9 +79,9 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows 10 | | ✅ | ✅ | ✅ | ✅ | 🔜 | 64-bit: works, tested on images (VM, version 1803); 32-bit: the driver of 7 and XP, tested on disks (VM, 22H2) |
 | Windows 7 | | ✅ | ✅ | ✅ | ✅ | 🔜 | tested on disks (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
 | Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, DVD+RW and BD-RE (VM, drives on USB; IDE not tested yet) |
-| Windows ME | | ➖ | 🔜 | | | 🔜 | considered: backport |
-| Windows 98 | | ➖ | 🔜 | | | 🔜 | considered: backport |
-| Windows 95 | | ➖ | 🔜 | | | 🔜 | considered: backport |
+| Windows ME | | ➖ | ⬜ | ➖ | 🔨 | 🔜 | the driver of 98 and 95; not tried on ME |
+| Windows 98 | | ➖ | ✅ | ➖ | ✅ | 🔜 | own driver (a VxD), new: disks read and write, discs read; tested on images (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 95 | | ➖ | ✅ | ➖ | ✅ | 🔜 | own driver (a VxD), new: disks read and write, discs read; tested on images (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 
 ✅ tested · 🔨 builds, not run · 🔜 considered, not done yet · ⬜ not considered yet · ❌ not
 supported · ➖ does not exist (Debian 13 has no 32-bit kernel, Windows 11 no

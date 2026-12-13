@@ -11,7 +11,7 @@ and released apart.
 | 7 / 10 / 11, 64-bit | `udf26fs` on WinFsp, bundled and installed silently |
 | 7 / 10, 32-bit | native NT file system driver, unsigned (the user accepts the warning) |
 | XP (32-bit) | the same native NT driver, ported back |
-| 95 / 98 / ME | a VxD on IFSMgr, over the same core |
+| 95 / 98 / ME | a VxD on IFSMgr, over the same core (first version; optical discs read only) |
 
 1. **64-bit Windows 7, 10, 11: `udf26fs` on WinFsp.** WinFsp is the FUSE of
    Windows; its kernel driver is signed by its author, so nothing of ours
@@ -74,8 +74,40 @@ and released apart.
    included (AES from the CryptoAPI where there is no CNG);
    `scripts/check-win-imports.py` tells what a program needs that an old
    system lacks. Test VM with SSH in one command: `tools/vm/xp/xp-new.sh`.
-4. **Windows 95, 98, ME**: not NT; a VxD on IFSMgr with the Windows 98 DDK,
-   over the same core. VM templates exist for each.
+4. **Windows 95, 98, ME**: not NT; a VxD on IFSMgr over the same core, see
+   [below](#windows-95-98-me).
+
+## Windows 95, 98, ME
+
+`udf26.vxd` (`windows/9x/`, 55 KB) is a file system driver for IFSMgr, like
+Windows' own VFAT and CDFS: 32-bit and MS-DOS programs, long names and 8.3
+aliases. Built on Linux by `scripts/build-9x.sh` with Open Watcom 2;
+`scripts/build-9x-installer.sh` makes the installer.
+
+- `dev.c`: transfers through the I/O supervisor (IOS) and the cache. It
+  registers as a file system (`DRP_FSD`); as a type-specific driver it made
+  Windows 95 fail at boot now and then. While mounting, and on fixed disks,
+  volume tracking is bypassed, or it calls VFAT for a volume that is not its.
+- `vol.c`, `node.c`, `name.c`, `fs.c`, `write.c`: volumes, directories,
+  names, the entry points of IFSMgr, writing.
+- Written data goes to the disk within seconds and the volume is closed
+  after three seconds without writes, and when Windows shuts down. One found
+  open opens read-only.
+
+Tested in VMs with Windows 98 SE and 95 OSR2, on disk and CD images:
+`tests/vm/t21_w9x.sh` (reads a tree, writes another, fills the disk, checks
+all of it on Linux; UDF 2.60, 2.50 and 2.01, blocks of 2048, 4096 and 512
+bytes) and `tests/vm/t22_w9x_discs.sh` (discs changed while in use, CDFS
+among them). Not tried: Windows ME, real drives and disks.
+
+Limits:
+
+- Optical discs are read only, for now.
+- Files up to 4 GB less one byte.
+- A disk in "MS-DOS compatibility mode" (no protected-mode driver for its
+  controller) goes through MS-DOS, that refuses partitions without a FAT boot
+  sector: the test images carry a false one. Disks with a Windows driver do
+  not go that way, but that has not been tried either.
 
 ## WinFsp is bundled
 
