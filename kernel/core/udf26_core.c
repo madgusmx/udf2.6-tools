@@ -1201,6 +1201,25 @@ static int ext_push(struct u26_file *f, u8 type, u16 pref, u32 lbn, u32 len, uns
 	return 0;
 }
 
+/* one extent when the second continues the first (same type; blocks in a row) */
+static int ext_join(struct u26_file *f, u32 i, unsigned bs)
+{
+	struct u26_ext *a, *b;
+
+	if (i + 1 >= f->n)
+		return 0;
+	a = &f->ext[i];
+	b = a + 1;
+	if (a->type != b->type || a->pref != b->pref || a->len > ext_max_blocks(bs) ||
+	    b->len > ext_max_blocks(bs) - a->len ||
+	    (a->type != U26_EXT_UNALLOCATED && a->lbn + a->len != b->lbn))
+		return 0;
+	a->len += b->len;
+	for (f->n--, i++; i < f->n; i++)
+		f->ext[i] = f->ext[i + 1];
+	return 1;
+}
+
 int u26_file_alloc(struct u26_file *f, struct u26_space *sp, unsigned bs, u32 fblock, u32 want, u32 *lbn,
 		   u32 *got)
 {
@@ -1208,7 +1227,7 @@ int u26_file_alloc(struct u26_file *f, struct u26_space *sp, unsigned bs, u32 fb
 	int err;
 
 	if (fblock < have) {
-		/* inside: only a hole can be filled (one block, splitting it) */
+		/* inside: only a hole can be filled (splitting it) */
 		struct u26_ext m;
 		struct u26_ext tail;
 		u32 off;
@@ -1228,12 +1247,24 @@ int u26_file_alloc(struct u26_file *f, struct u26_space *sp, unsigned bs, u32 fb
 			return -U26_ENOSPC;
 		if (i && f->ext[i - 1].type != U26_EXT_UNALLOCATED)
 			goal = f->ext[i - 1].lbn + f->ext[i - 1].len;
-		if ((err = u26_space_alloc(sp, f->dpref, goal, 1, lbn, got)) < 0)
-			return err;
-		/* split the hole: [pos, fblock) hole, the block, (fblock, end) hole */
 		off = fblock - pos;
+		if (want > f->ext[i].len - off)
+			want = f->ext[i].len - off;
+		if (want > ext_max_blocks(bs))
+			want = ext_max_blocks(bs);
+		if ((err = u26_space_alloc(sp, f->dpref, goal, want ? want : 1, lbn, got)) < 0)
+			return err;
+		/* a file whose size was set first, filled in order: the extent
+		 * before the hole grows into it */
+		if (!off && *got < f->ext[i].len && i && f->ext[i - 1].type == U26_EXT_RECORDED &&
+		    f->ext[i - 1].pref == f->dpref && *lbn == goal && f->ext[i - 1].len <= ext_max_blocks(bs) - *got) {
+			f->ext[i - 1].len += *got;
+			f->ext[i].len -= *got;
+			return 0;
+		}
+		/* split the hole: [pos, fblock) hole, the blocks, the rest hole */
 		tail = f->ext[i];
-		tail.len = f->ext[i].len - off - 1;
+		tail.len = f->ext[i].len - off - *got;
 		{
 			u32 k, ins = (off ? 1 : 0) + 1 + (tail.len ? 1 : 0) - 1;
 			for (k = f->n; k > i + 1; k--)
@@ -1247,10 +1278,12 @@ int u26_file_alloc(struct u26_file *f, struct u26_space *sp, unsigned bs, u32 fb
 		f->ext[i].type = U26_EXT_RECORDED;
 		f->ext[i].pref = f->dpref;
 		f->ext[i].lbn = *lbn;
-		f->ext[i].len = 1;
+		f->ext[i].len = *got;
 		if (tail.len)
 			f->ext[i + 1] = tail;
-		*got = 1;
+		ext_join(f, i, bs);
+		if (i)
+			ext_join(f, i - 1, bs);
 		return 0;
 	}
 	/* past the end: a hole up to fblock, then new blocks near the last ones */

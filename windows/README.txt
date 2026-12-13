@@ -14,6 +14,10 @@ In "udf26 command prompt" (Start menu; it runs as administrator):
 
   fsck.udf26 D:            check it, and repair it (after a power cut)
 
+Windows 7 mounts only with Microsoft's updates KB4490628 and then KB4474419
+(SHA-256 signatures, which WinFsp's driver has): catalog.update.microsoft.com.
+Formatting, checking and repairing work without them.
+
 The right button on a drive also has "Check and repair UDF" and "Format as
 UDF" (2.60, 2.50 or 2.01) (Windows 11: under "Show more options").
 

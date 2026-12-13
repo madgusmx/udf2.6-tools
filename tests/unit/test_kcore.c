@@ -338,6 +338,17 @@ int main(void)
         CHECK(u26_file_alloc(&f, &sp, 2048, 1, 1, &l, &g) == 0 && f.n == 3 && u26_file_recorded(&f) == 1,
               "write into a grown file's hole: n %u", f.n);
         u26_file_truncate(&f, &sp, 2048, 0);
+        /* the size set first, then filled in order and at the end backwards: one extent */
+        CHECK(u26_file_truncate(&f, &sp, 2048, 40ull * 2048) == 0 && f.n == 1, "grown to 40: n %u", f.n);
+        for (u32 fb = 0; fb < 32; fb += g)
+            if (u26_file_alloc(&f, &sp, 2048, fb, fb < 16 ? 1 : 4, &l, &g) || f.n != 2) {
+                CHECK(0, "filled in order, block %u: n %u", fb, f.n);
+                break;
+            }
+        CHECK(u26_file_alloc(&f, &sp, 2048, 32, 100, &l, &g) == 0 && g == 8 && f.n == 1 && ext[0].len == 40 &&
+              bm.nfree == free0 - 40, "filled whole: n %u, got %u", f.n, g);
+        u26_file_truncate(&f, &sp, 2048, 0);
+        CHECK(bm.nfree == free0, "filled and emptied: %u used", free0 - bm.nfree);
         /* no room for more extents */
         struct u26_ext e2[2];
         struct u26_file f2 = { .ext = e2, .cap = 2, .dpref = 0, .goal = 5000 };

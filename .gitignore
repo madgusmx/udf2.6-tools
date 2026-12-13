@@ -61,6 +61,8 @@ sector-test
 # Kernel Module Compile Results
 *.mod*
 *.cmd
+!windows/*.cmd
+!tools/vm/*/*.cmd
 .tmp_versions/
 modules.order
 Module.symvers

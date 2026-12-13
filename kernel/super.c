@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * super.c - udf26 glue for Linux 6.x: mount, block mapping, the module.
+ * super.c - udf26 glue for Linux: mount, block mapping, the module.
  * The on-disk format is parsed by the portable core (core/udf26_core.c).
  *
  * K1 read; K2 writes (images, disks, and optical media the drive rewrites
@@ -692,7 +692,7 @@ static int u26_set_bdev(struct super_block *s, struct fs_context *fc)
 {
 	s->s_bdev = fc->sget_key;
 	s->s_dev = s->s_bdev->bd_dev;
-	s->s_bdi = bdi_get(s->s_bdev->bd_disk->bdi);
+	s->s_bdi = bdi_get(u26_bdev_bdi(s->s_bdev));
 	if (bdev_stable_writes(s->s_bdev))
 		s->s_iflags |= SB_I_STABLE_WRITES;
 	return 0;
@@ -973,4 +973,4 @@ module_init(udf26_init);
 module_exit(udf26_exit);
 MODULE_DESCRIPTION("UDF 2.01/2.50/2.60 file system");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.5.20");
+MODULE_VERSION("0.5.21");

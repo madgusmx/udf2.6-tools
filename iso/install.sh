@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh - udf2.6-tools from this disc, on Linux:   sudo sh install.sh
 #
-# Debian 12 and later, and what descends from them (Ubuntu 24.04, Kali...):
+# Debian 11 and later, and what descends from them (Ubuntu 22.04 and later, Kali...):
 # the package, with apt, which brings what it needs from the network. Any
 # other system: how to build it from the source, also here.
 set -eu
@@ -12,7 +12,7 @@ echo "$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"), Linux $(uname -r)
 
 from_source() {
     echo "$1"
-    echo "Build it from the source (a C compiler, make and libfuse 3.12 or later):"
+    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later):"
     echo
     echo "  tar xf '$src' && cd '$(basename "$src" .tar.xz)' && ./setup.sh"
     echo
@@ -25,8 +25,8 @@ command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 || from_so
 [ -n "$deb" ] || from_source "The package is not on this disc."
 [ "$(id -u)" = 0 ] || { echo "It takes root: sudo sh '$here/install.sh'"; exit 1; }
 fuse=$(apt-cache policy libfuse3-dev 2>/dev/null | sed -n 's/^  Candidate: //p;s/^  Candidato: //p')
-if [ -n "$fuse" ] && [ "$fuse" != "(none)" ] && dpkg --compare-versions "$fuse" lt 3.12; then
-    from_source "This system's libfuse ($fuse) is older than the package needs (3.12)."
+if [ -n "$fuse" ] && [ "$fuse" != "(none)" ] && dpkg --compare-versions "$fuse" lt 3.2; then
+    from_source "This system's libfuse ($fuse) is older than the package needs (3.2)."
 fi
 # apt reads the package as another user, who may not reach a desktop's mount
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

@@ -380,9 +380,15 @@ int udf_mon_start(udf_fs_t *fs, const char *device, const char *mountpoint, uid_
     M.owner = owner;
     M.start_ms = now_ms();
     snprintf(M.device, sizeof(M.device), "%s", device ? device : "");
+#ifdef _WIN32
     char *abs = mountpoint ? realpath(mountpoint, NULL) : NULL;
     snprintf(M.mountpoint, sizeof(M.mountpoint), "%s", abs ? abs : mountpoint ? mountpoint : "");
     free(abs);
+#else
+    /* absolute already; never looked at here: it is mounted, and nobody
+     * answers yet (realpath asks for it with a glibc older than 2.33) */
+    snprintf(M.mountpoint, sizeof(M.mountpoint), "%s", mountpoint ? mountpoint : "");
+#endif
 
     /* the messages: stderr into a pipe read by a thread of its own */
     int p[2];

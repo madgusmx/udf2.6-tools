@@ -39,9 +39,10 @@
  * read-only on discs it cannot write.
  *
  * Written for the udf26 project; the MMC behaviour follows the MMC-6
- * specification. Linux 6.1 or later (udf26_compat.h).
+ * specification. Linux 5.10 or later (udf26_compat.h).
  */
 #include <linux/module.h>
+#include <linux/version.h>
 #include <linux/blkdev.h>
 #include <linux/blk-mq.h>
 #include <linux/bio.h>
@@ -55,11 +56,14 @@
 #include <linux/wait.h>
 #include <linux/sched/mm.h>
 #include <scsi/scsi_cmnd.h>
+#include <scsi/scsi_device.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0)
+#include <scsi/scsi_request.h>
+#endif
 #include <crypto/skcipher.h>
 #include <linux/scatterlist.h>
 #include <linux/bvec.h>
 #include <linux/delay.h>
-#include <linux/version.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
 #include <linux/unaligned.h>
 #else
@@ -159,38 +163,82 @@ static struct bio_set pw_bs;
 
 /* ---------- MMC commands to the drive below ---------- */
 
+/* A request with a SCSI command, sent once; its result and sense data. Up to
+ * 5.17 the command is in a struct scsi_request, then in the scsi_cmnd. */
+static struct request *u26_scsi_request(struct request_queue *q, bool out, const u8 *cdb, unsigned int len)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)
+	struct request *rq = scsi_alloc_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
+
+	if (!IS_ERR(rq)) {
+		struct scsi_cmnd *sc = blk_mq_rq_to_pdu(rq);
+
+		memcpy(sc->cmnd, cdb, len);
+		sc->cmd_len = len;
+		sc->allowed = 1;
+	}
+#else
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+	struct request *rq = scsi_alloc_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
+	struct request *rq = blk_get_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
+#else
+	struct request *rq = blk_get_request(q, out ? REQ_OP_SCSI_OUT : REQ_OP_SCSI_IN, 0);
+#endif
+
+	if (!IS_ERR(rq)) {
+		memcpy(scsi_req(rq)->cmd, cdb, len);
+		scsi_req(rq)->cmd_len = len;
+		scsi_req(rq)->retries = 1;
+	}
+#endif
+	return rq;
+}
+
+static int u26_scsi_execute(struct request *rq, const u8 **sense)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 17, 0)
+	blk_execute_rq(rq, false);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+	blk_execute_rq(NULL, rq, 0);
+#else
+	blk_execute_rq(rq->q, NULL, rq, 0);
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)
+	*sense = ((struct scsi_cmnd *)blk_mq_rq_to_pdu(rq))->sense_buffer;
+	return ((struct scsi_cmnd *)blk_mq_rq_to_pdu(rq))->result;
+#else
+	*sense = scsi_req(rq)->sense;
+	return scsi_req(rq)->result;
+#endif
+}
+
 static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool out,
 		    void *buf, unsigned int len, unsigned int timeout)
 {
 	struct request_queue *q;
 	struct request *rq;
-	struct scsi_cmnd *sc;
-	int err = 0;
+	const u8 *s;
+	int err = 0, result;
 
 	if (!pw->lower)
 		return -ENODEV;                 /* released: the disc is gone */
 	q = bdev_get_queue(pw->lower);
-	rq = scsi_alloc_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
+	rq = u26_scsi_request(q, out, cdb, cdb_len);
 	if (IS_ERR(rq))
 		return PTR_ERR(rq);
-	sc = blk_mq_rq_to_pdu(rq);
-	memcpy(sc->cmnd, cdb, cdb_len);
-	sc->cmd_len = cdb_len;
-	sc->allowed = 1;
 	rq->timeout = timeout;
 	if (len)
 		err = u26_rq_map_kern(rq, buf, len, GFP_KERNEL);
 	if (!err) {
-		blk_execute_rq(rq, false);
+		result = u26_scsi_execute(rq, &s);
 		memset(pw->sense, 0, sizeof(pw->sense));
-		if (sc->result) {
-			const u8 *s = sc->sense_buffer;
-
+		if (result) {
 			pw->sense[0] = s[2] & 0x0f;
 			pw->sense[1] = s[12];
 			pw->sense[2] = s[13];
 			pr_debug("pktwrite: command %02x: result %x sense %x/%02x/%02x\n",
-				 cdb[0], sc->result, s[2] & 0x0f, s[12], s[13]);
+				 cdb[0], result, s[2] & 0x0f, s[12], s[13]);
 			err = -EIO;
 		}
 	}
@@ -407,7 +455,7 @@ static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **
 
 	if (!pw->lower)
 		return -ENODEV;                 /* released: the disc is gone */
-	bio = bio_alloc(pw->lower, nblocks, opf, GFP_NOIO);	/* one vec per block */
+	bio = u26_bio_alloc(pw->lower, nblocks, opf, GFP_NOIO);	/* one vec per block */
 
 	bio->bi_iter.bi_sector = (lba + first) * (PW_BS >> SECTOR_SHIFT);
 	for (b = first; b < first + nblocks; b++)
@@ -433,7 +481,7 @@ static int pw_sync_lower(struct pw_dev *pw)
 	if (!pw->lower)
 		return -ENODEV;
 	if (pw->need_sync && pw->plain) {
-		err = blkdev_issue_flush(pw->lower);
+		err = u26_issue_flush(pw->lower);
 		pw->need_sync = false;
 	} else if (pw->need_sync) {
 		err = pw_mmc_t(pw, sync, sizeof(sync), false, NULL, 0, 300 * HZ);
@@ -471,7 +519,7 @@ static int pw_crypt(struct pw_dev *pw, bool enc, u64 blk, u8 *buf, unsigned int 
 /* one block of bdev (buf: PW_BS bytes, kmalloc'd), decrypted when encrypted */
 static int pw_read_block(struct pw_dev *pw, struct block_device *bdev, u64 lba, u8 *buf)
 {
-	struct bio *bio = bio_alloc(bdev, 1, REQ_OP_READ, GFP_NOIO);
+	struct bio *bio = u26_bio_alloc(bdev, 1, REQ_OP_READ, GFP_NOIO);
 	int err;
 
 	bio->bi_iter.bi_sector = lba * (PW_BS >> SECTOR_SHIFT);
@@ -906,7 +954,7 @@ static blk_status_t pw_encrypt_written(struct pw_dev *pw, u64 blk, u64 nblk)
 /* a read of the encrypted area: from the disc, decrypted into the bio */
 static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u64 nblk)
 {
-	struct bio *clone = bio_alloc_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
+	struct bio *clone = u26_bio_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
 	struct bvec_iter iter;
 	struct bio_vec bv;
 	unsigned int at = 0;
@@ -926,14 +974,21 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 	if (!pw->tfm)
 		return BLK_STS_OK;
 	bio_for_each_segment(bv, bio, iter) {
-		memcpy_from_bvec(pw->cbuf + at, &bv);
+		u8 *p = u26_bvec_map(&bv);
+
+		memcpy(pw->cbuf + at, p, bv.bv_len);
+		u26_bvec_unmap(&bv, p);
 		at += bv.bv_len;
 	}
 	if (pw_crypt(pw, false, blk, pw->cbuf, (unsigned int)nblk))
 		return BLK_STS_IOERR;
 	at = 0;
 	bio_for_each_segment(bv, bio, iter) {
-		memcpy_to_bvec(&bv, pw->cbuf + at);
+		u8 *p = u26_bvec_map(&bv);
+
+		memcpy(p, pw->cbuf + at, bv.bv_len);
+		flush_dcache_page(bv.bv_page);
+		u26_bvec_unmap(&bv, p);
 		at += bv.bv_len;
 	}
 	memzero_explicit(pw->cbuf, nblk * PW_BS);
@@ -945,7 +1000,7 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 static void pw_read_done(struct bio *clone)
 {
 	struct bio *orig = clone->bi_private;
-	struct pw_dev *pw = orig->bi_bdev->bd_disk->private_data;
+	struct pw_dev *pw = u26_bio_disk(orig)->private_data;
 	unsigned long flags;
 
 	if (clone->bi_status && !READ_ONCE(pw->failed)) {
@@ -986,7 +1041,7 @@ static blk_status_t pw_write(struct pw_dev *pw, struct bio *bio)
 	struct bio_vec bv;
 
 	bio_for_each_segment(bv, bio, iter) {
-		u8 *src = bvec_kmap_local(&bv);
+		u8 *src = u26_bvec_map(&bv);
 		unsigned int done = 0;
 
 		while (done < bv.bv_len) {
@@ -995,12 +1050,12 @@ static blk_status_t pw_write(struct pw_dev *pw, struct bio *bio)
 			struct pw_packet *p;
 
 			if (blk < pw->offset) {
-				kunmap_local(src);
+				u26_bvec_unmap(&bv, src);
 				return BLK_STS_IOERR;   /* before the first packet: not writable */
 			}
 			p = pw_get(pw, pw_packet_of(pw, blk));
 			if (!p) {
-				kunmap_local(src);
+				u26_bvec_unmap(&bv, src);
 				return BLK_STS_RESOURCE;
 			}
 			memcpy(pw_block_addr(p->pages, blk - p->lba) + in, src + done, n);
@@ -1010,7 +1065,7 @@ static blk_status_t pw_write(struct pw_dev *pw, struct bio *bio)
 			done += n;
 			pos += n;
 		}
-		kunmap_local(src);
+		u26_bvec_unmap(&bv, src);
 	}
 	return BLK_STS_OK;
 }
@@ -1045,7 +1100,7 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 			st = pw_read_wait(pw, bio, blk, nblk);
 			break;
 		}
-		clone = bio_alloc_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
+		clone = u26_bio_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
 		if (!clone) {
 			st = BLK_STS_RESOURCE;
 			break;
@@ -1119,18 +1174,19 @@ static int pw_thread(void *arg)
 	return 0;
 }
 
-static void pw_submit_bio(struct bio *bio)
+static u26_submit_ret pw_submit_bio(struct bio *bio)
 {
-	struct pw_dev *pw = bio->bi_bdev->bd_disk->private_data;
+	struct pw_dev *pw = u26_bio_disk(bio)->private_data;
 	unsigned long flags;
 
 	bio = bio_split_to_limits(bio);
 	if (!bio)
-		return;
+		return U26_SUBMIT_DONE;
 	spin_lock_irqsave(&pw->qlock, flags);  /* callers may run with interrupts off */
 	bio_list_add(&pw->queue, bio);
 	spin_unlock_irqrestore(&pw->qlock, flags);
 	wake_up(&pw->wq);
+	return U26_SUBMIT_DONE;
 }
 
 /* last close (an unmount): everything to the disc */
@@ -1287,7 +1343,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 		goto fail;
 	}
 #else
-	pw->disk = blk_alloc_disk(NUMA_NO_NODE);
+	pw->disk = u26_alloc_disk();
 	if (!pw->disk)
 		goto fail;
 	blk_queue_logical_block_size(pw->disk->queue, lim.logical_block_size);
@@ -1320,7 +1376,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 	}
 	if (automatic)                          /* used by the mount only: no udev probing */
 		dev_set_uevent_suppress(disk_to_dev(pw->disk), 1);
-	err = add_disk(pw->disk);
+	err = u26_add_disk(pw->disk);
 	if (err) {
 		kthread_stop(pw->thread);
 		goto fail_disk;
@@ -1334,7 +1390,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 	return 0;
 
 fail_disk:
-	put_disk(pw->disk);
+	u26_put_disk(pw->disk, false);
 fail:
 	pw_free(pw);
 	return err;
@@ -1346,7 +1402,7 @@ static int pw_remove(int idx)
 
 	if (idx < 0 || idx >= PW_MAX_DEVS || !(pw = pw_devs[idx]))
 		return -ENXIO;
-	if (atomic_read(&pw->disk->part0->bd_openers))
+	if (u26_disk_openers(pw->disk))
 		return -EBUSY;
 	WRITE_ONCE(pw->stopping, true);
 	del_gendisk(pw->disk);          /* waits for requests in flight to be queued */
@@ -1354,7 +1410,7 @@ static int pw_remove(int idx)
 	pr_info("pktwrite%d: removed; %llu packets written, %llu blocks gathered, %llu packets read to fill in, %llu verified, %llu written again, disc gone %llu times, back %llu\n",
 		idx, pw->packets_written, pw->blocks_gathered, pw->rmw_reads, pw->packets_verified, pw->rewrites,
 		pw->absences, pw->comebacks);
-	put_disk(pw->disk);
+	u26_put_disk(pw->disk, true);
 	pw_devs[idx] = NULL;
 	pw_free(pw);
 	return 0;
@@ -1489,7 +1545,7 @@ int udf26_pkt_attach(const char *path, dev_t *devt, const struct udf26_crypt *cr
 	dev_t d;
 	int err;
 
-	if (lookup_bdev(path, &d) || (!crypt && MAJOR(d) != SCSI_CDROM_MAJOR))
+	if (u26_lookup_bdev(path, &d) || (!crypt && MAJOR(d) != SCSI_CDROM_MAJOR))
 		return -ENODEV;
 	flush_delayed_work(&pw_reaper);         /* the last unmount's packet device, gone */
 	mutex_lock(&pw_ctl);

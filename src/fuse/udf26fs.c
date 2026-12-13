@@ -11,7 +11,9 @@
  * Part of the UDF FUSE driver. License: GPL-3.0.
  */
 
-#define FUSE_USE_VERSION 312      /* libfuse 3.12 or later */
+#ifndef FUSE_USE_VERSION            /* the Makefile says: 32 with a libfuse older than 3.12 */
+#define FUSE_USE_VERSION 312
+#endif
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -340,7 +342,9 @@ static void op_opendir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi
         fuse_reply_err(req, -err);
         return;
     }
+#if FUSE_VERSION >= 35
     fi->cache_readdir = 1;
+#endif
     fi->keep_cache = 1;
     fuse_reply_open(req, fi);
 }
@@ -724,11 +728,16 @@ int main(int argc, char **argv)
     if (o.single) {
         rc = fuse_session_loop(se) ? 1 : 0;
     } else {
+#if FUSE_USE_VERSION >= 312
         struct fuse_loop_config *lc = fuse_loop_cfg_create();
         fuse_loop_cfg_set_clone_fd(lc, 0);
         fuse_loop_cfg_set_max_threads(lc, 16);
         rc = fuse_session_loop_mt(se, lc) ? 1 : 0;
         fuse_loop_cfg_destroy(lc);
+#else
+        struct fuse_loop_config lc = { .clone_fd = 0, .max_idle_threads = 10 };
+        rc = fuse_session_loop_mt(se, &lc) ? 1 : 0;
+#endif
     }
     fuse_session_unmount(se);
 signals:

@@ -881,6 +881,8 @@ int main(int argc, char **argv)
     NTSTATUS s = FspFileSystemCreate((PWSTR)L"" FSP_FSCTL_DISK_DEVICE_NAME, &vp, &iface, &fsp);
     if (!NT_SUCCESS(s)) {
         fprintf(stderr, "udf26fs: WinFsp: cannot create the file system (0x%08lx)\n", (unsigned long)s);
+        if (LOWORD(GetVersion()) == 0x0106)     /* 6.1 */
+            fprintf(stderr, "  Windows 7 loads WinFsp's driver only with Microsoft's updates KB4490628 and KB4474419\n");
         udf_fs_unmount(g_fs);
         give_letter_back();
         return 1;

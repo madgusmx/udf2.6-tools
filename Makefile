@@ -7,7 +7,7 @@
 
 # Project information
 PROJECT_NAME := udf2.6-tools
-VERSION := 0.5.20
+VERSION := 0.5.21
 
 # Compiler and tools
 CC := gcc
@@ -47,6 +47,8 @@ INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
 CFLAGS += $(INCLUDES)
 CFLAGS += -DUDF_VERSION='"$(VERSION)"'
+# libfuse's interface: that of 3.12, or the one before (3.2 to 3.11)
+CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) && echo 312 || echo 32)
 
 # Linker flags
 LDFLAGS := $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread

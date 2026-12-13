@@ -47,6 +47,8 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 !insertmacro MUI_LANGUAGE "Spanish"
 
 ; The right button on a drive (Windows 11: under "Show more options")
+LangString W7_UPDATES ${LANG_ENGLISH} "This Windows 7 does not know SHA-256 signatures yet, and will not load WinFsp's driver: formatting, checking and repairing will work, mounting will not.$\r$\n$\r$\nInstall Microsoft's updates KB4490628 and then KB4474419 (catalog.update.microsoft.com), restart, and it will."
+LangString W7_UPDATES ${LANG_SPANISH} "Este Windows 7 aún no conoce las firmas SHA-256 y no cargará el controlador de WinFsp: se podrá formatear, revisar y reparar, pero no montar.$\r$\n$\r$\nInstale las actualizaciones de Microsoft KB4490628 y después KB4474419 (catalog.update.microsoft.com), reinicie, y montará."
 LangString MENU_CHECK ${LANG_ENGLISH} "Check and repair UDF (udf26)..."
 LangString MENU_CHECK ${LANG_SPANISH} "Revisar y reparar UDF (udf26)..."
 LangString MENU_FORMAT ${LANG_ENGLISH} "Format as UDF (udf26)..."
@@ -91,6 +93,17 @@ Function .onInit
         MessageBox MB_OK|MB_ICONSTOP "Windows 7 or later is needed." /SD IDOK
         SetErrorLevel 2
         Quit
+    ${EndIf}
+    ; SHA-256 signatures on drivers came to Windows 7 with KB3033929 (its
+    ; ci.dll), and are in every later one, KB4474419 among them
+    ${If} ${IsWin7}
+        ${DisableX64FSRedirection}
+        ${GetFileVersion} "$SYSDIR\ci.dll" $0
+        ${EnableX64FSRedirection}
+        ${VersionCompare} "$0" "6.1.7601.18741" $1
+        ${If} $1 = 2
+            MessageBox MB_OK|MB_ICONEXCLAMATION "$(W7_UPDATES)" /SD IDOK
+        ${EndIf}
     ${EndIf}
     SetRegView 64
     ${If} $INSTDIR == "$PROGRAMFILES64\udf26"       ; no /D: where it was last time

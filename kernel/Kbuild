@@ -6,4 +6,8 @@ ccflags-y := -I$(src) -I$(src)/core
 # ctime accessors (6.6, and 6.1.y) and the atime and mtime ones (6.7, and 6.6.y)
 ccflags-y += $(if $(shell grep -s inode_set_ctime_current $(srctree)/include/linux/fs.h),-DU26_HAVE_CTIME)
 ccflags-y += $(if $(shell grep -s simple_inode_init_ts $(srctree)/include/linux/fs.h),-DU26_HAVE_AMTIME)
+# krealloc_array: 5.11, and some 5.10.y
+ccflags-y += $(if $(shell grep -s krealloc_array $(srctree)/include/linux/slab.h),-DU26_HAVE_KREALLOC_ARRAY)
+# kernels before 5.18 are C89 by default; the glue here is C11
+ccflags-y += -std=gnu11 -Wno-declaration-after-statement
 CFLAGS_udf26_core.o := -std=gnu89 -Wdeclaration-after-statement

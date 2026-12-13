@@ -83,6 +83,29 @@ static int ext_append(udf_fs_t *fs, udf_inode_t *in, uint8_t type, uint32_t lbn,
     return 0;
 }
 
+/* One extent of ext.v[i] and the next one when that continues it: a file whose
+ * size was set first (what Windows does) is filled piece by piece. */
+static void ext_join(udf_fs_t *fs, udf_inode_t *in, uint32_t i)
+{
+    if (i + 1 >= in->ext.n)
+        return;
+    udf_extent_t *a = &in->ext.v[i], *b = a + 1;
+    uint32_t na = a->len / fs->bs, nb = b->len / fs->bs;
+    if (a->type != b->type || nb > max_ext_blocks(fs) || na > max_ext_blocks(fs) - nb)
+        return;
+    if (a->type != EXT_UNALLOCATED) {
+        if (a->loc.pref != b->loc.pref || a->loc.lbn + na != b->loc.lbn)
+            return;
+        /* an extent must stay contiguous on the medium (metadata partition) */
+        uint32_t c = udf_vol_contig(fs->vol, a->loc.pref, a->loc.lbn);
+        if (c != UINT32_MAX && c < na + nb)
+            return;
+    }
+    a->len += b->len;
+    memmove(b, b + 1, (in->ext.n - i - 2) * sizeof(*b));
+    in->ext.n--;
+}
+
 /* Where block `idx` of the file is: extent index and block offset inside it. */
 static int find_block(const udf_fs_t *fs, const udf_inode_t *in, uint64_t idx, uint32_t *ei, uint32_t *bo)
 {
@@ -245,6 +268,8 @@ static int alloc_range(udf_fs_t *fs, udf_inode_t *in, uint64_t first, uint64_t c
                 fresh_add(fr, idx, idx + n0);
                 if (bo == 0 && nb <= end - idx) {
                     e->type = EXT_RECORDED;     /* will be written entirely below */
+                    if (ei)
+                        ext_join(fs, in, ei - 1);
                 } else {
                     /* split so only the written blocks become recorded */
                     uint32_t n = (uint32_t)(end - idx < nb - bo ? end - idx : nb - bo);
@@ -267,6 +292,8 @@ static int alloc_range(udf_fs_t *fs, udf_inode_t *in, uint64_t first, uint64_t c
                         err = fs_ext_insert(&in->ext, at + 1, after);
                     if (err)
                         return err;
+                    if (at)
+                        ext_join(fs, in, at - 1);
                 }
             }
             idx += nb - bo;
@@ -304,6 +331,9 @@ static int alloc_range(udf_fs_t *fs, udf_inode_t *in, uint64_t first, uint64_t c
             udf_vol_free(fs->vol, sp, lbn, got);
             return err;
         }
+        ext_join(fs, in, at);
+        if (at)
+            ext_join(fs, in, at - 1);
         fresh_add(fr, idx, idx + got);
         idx += got;
     }

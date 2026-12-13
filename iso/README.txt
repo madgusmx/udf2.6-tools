@@ -9,8 +9,14 @@ USB sticks, disks), formats them, and repairs them after a power cut.
 
 WIN64       Windows 7, 10 and 11, 64-bit (on WinFsp, inside the installer)
 WIN32       Windows XP SP3, 7 and 10, 32-bit (its own driver, not signed)
-LINUX       Debian 12 and later and relatives: the package (apt brings
+LINUX       Debian 11 and later and relatives: the package (apt brings
             what it needs to build from the network); the source for the rest
+
+Windows 7, 64-bit: to mount discs it needs two updates of Microsoft's, KB4490628
+and then KB4474419; without them it only formats, checks and repairs. They
+cannot be on this disc (they are Microsoft's): get them from
+catalog.update.microsoft.com on another computer, and bring them along.
+
 tools       in WIN64 and WIN32: the programs alone, to run without installing
 
 What has been tested where: https://github.com/madgusmx/udf2.6-tools

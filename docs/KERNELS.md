@@ -6,6 +6,18 @@ Building is all this table says; what was loaded and tested is in the README.
 
 | Kernel | Version | Compiler |
 |--------|---------|----------|
+| 5.10 | 5.10.0-051000-generic | gcc-13 |
+| 5.10.200 | 5.10.200-0510200-generic | gcc-13 |
+| 5.11 | 5.11.0-051100-generic | gcc-13 |
+| 5.12 | 5.12.0-051200-generic | gcc-13 |
+| 5.13 | 5.13.0-051300-generic | gcc-13 |
+| 5.14 | 5.14.0-051400-generic | gcc-13 |
+| 5.15 | 5.15.0-051500-generic | gcc-13 |
+| 5.16 | 5.16.0-051600-generic | gcc-13 |
+| 5.17 | 5.17.0-051700-generic | gcc-13 |
+| 5.18 | 5.18.0-051800-generic | gcc-13 |
+| 5.19 | 5.19.0-051900-generic | gcc-13 |
+| 6.0 | 6.0.0-060000-generic | gcc-13 |
 | 6.1 | 6.1.0-060100-generic | gcc-13 |
 | 6.1.193 | 6.1.193-0601193-generic | gcc-13 |
 | 6.2 | 6.2.0-060200-generic | gcc-13 |
@@ -51,6 +63,7 @@ Building is all this table says; what was loaded and tested is in the README.
 | 7.3.8 | 7.3.8-070308-generic | gcc-15 |
 | 7.4-rc6 | 7.4.0-070400rc6-generic | gcc-15 |
 | debian-bookworm | 6.1.176 | gcc-13 |
+| debian-bullseye | 5.10.223 | gcc-13 |
 | debian-experimental | 7.4-amd64 | gcc-16 |
 | debian-sid | 7.3.8+deb14-amd64 | gcc-16 |
 | debian-trixie | 6.12.117+deb13-amd64 | gcc-14 |

@@ -156,29 +156,55 @@ static unsigned volume_disks(HANDLE v, DWORD *disk, unsigned max)
     return n;
 }
 
+/* The disk's own cache to the medium, asked of the disk: SYNCHRONIZE CACHE.
+ * A disk that does not know the command has no such cache. 0, or a Windows
+ * error. */
+static DWORD disk_sync_cache(HANDLE d)
+{
+    sptd_sense_t s;
+    DWORD got;
+
+    memset(&s, 0, sizeof(s));
+    s.sptd.Length = sizeof(s.sptd);
+    s.sptd.CdbLength = 10;
+    s.sptd.Cdb[0] = 0x35;
+    s.sptd.DataIn = SCSI_IOCTL_DATA_IN;
+    s.sptd.TimeOutValue = 120;
+    s.sptd.SenseInfoLength = sizeof(s.sense);
+    s.sptd.SenseInfoOffset = (ULONG)offsetof(sptd_sense_t, sense);
+    if (!DeviceIoControl(d, IOCTL_SCSI_PASS_THROUGH_DIRECT, &s, sizeof(s), &s, sizeof(s), &got, NULL)) {
+        DWORD e = GetLastError();
+        return e == ERROR_INVALID_FUNCTION || e == ERROR_INVALID_PARAMETER || e == ERROR_NOT_SUPPORTED ? 0 : e;
+    }
+    if (s.sptd.ScsiStatus == 0)
+        return 0;
+    UCHAR key = (s.sense[0] & 0x7E) == 0x72 ? s.sense[1] & 0x0F : s.sense[2] & 0x0F;
+    return key == 5 ? 0 : ERROR_IO_DEVICE;          /* 5: the command is not known */
+}
+
 int udf_win_fsync(int fd)
 {
     HANDLE h = udf_win_handle(fd);
     if (FlushFileBuffers(h))
         return 0;
-    /* Windows 7's RAW file system (a partition never formatted) has no such
-     * request; what is written to a volume is not cached by Windows anyway */
     DWORD e = GetLastError(), disk[32];
-    if (e == ERROR_INVALID_FUNCTION)
-        return 0;
-    /* a volume whose file system was dismounted refuses (ERROR_NOT_READY):
-     * the disks it lies on do it */
+    /* a volume whose file system was dismounted refuses (ERROR_NOT_READY),
+     * and Windows 7's RAW file system (a partition never formatted, a whole
+     * disk) has no such request: the disks it lies on are asked. What is
+     * written to a volume is not cached by Windows itself. */
     unsigned n = volume_disks(h, disk, 32);
+    if (!n && e == ERROR_INVALID_FUNCTION)          /* a whole disk */
+        return (e = disk_sync_cache(h)) ? (errno = udf_win_errno(e), -1) : 0;
     bool ok = n > 0;
     for (unsigned i = 0; i < n && ok; i++) {
         char name[40];
         snprintf(name, sizeof(name), "\\\\.\\PhysicalDrive%lu", (unsigned long)disk[i]);
         HANDLE d = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                OPEN_EXISTING, 0, NULL);
-        if (d == INVALID_HANDLE_VALUE || !FlushFileBuffers(d)) {
-            e = GetLastError();
-            ok = false;
-        }
+        e = d == INVALID_HANDLE_VALUE || !FlushFileBuffers(d) ? GetLastError() : 0;
+        if (d != INVALID_HANDLE_VALUE && e == ERROR_INVALID_FUNCTION)
+            e = disk_sync_cache(d);
+        ok = !e;
         if (d != INVALID_HANDLE_VALUE)
             CloseHandle(d);
     }

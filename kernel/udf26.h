@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * udf26.h - udf26 glue for Linux 6.x: in-RAM super block and inode data.
+ * udf26.h - udf26 glue for Linux: in-RAM super block and inode data.
  * The on-disk format is handled by the portable core (core/udf26_core.h).
  */
 #ifndef UDF26_H
@@ -59,7 +59,7 @@ void udf26_node_from_vfs(struct inode *in);
 int  udf26_write_inode(struct inode *in, struct writeback_control *wbc);
 void udf26_evict_inode(struct inode *in);
 int  udf26_fsync(struct file *file, loff_t start, loff_t end, int datasync);
-int  udf26_setattr(u26_idmap *idmap, struct dentry *de, struct iattr *attr);
+int  udf26_setattr(U26_IDMAP_ARG struct dentry *de, struct iattr *attr);
 extern const struct address_space_operations udf26_aops;
 extern const struct file_operations udf26_file_ops;
 extern const struct inode_operations udf26_file_iops;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * inode.c - udf26 glue for Linux 6.x: file entries, block mapping, file
+ * inode.c - udf26 glue for Linux: file entries, block mapping, file
  * contents (read and written through the page cache), symbolic links.
  * The on-disk format and the allocation are the portable core's.
  *
@@ -235,7 +235,7 @@ struct inode *udf26_new_inode(struct inode *dir, umode_t mode, u8 ftype)
 		return ERR_PTR(-ENOMEM);
 	}
 	n->f.cap = 8;
-	inode_init_owner(U26_NOP_IDMAP, in, dir, mode);
+	u26_init_owner(in, dir, mode);
 	now = simple_inode_init_ts(in);
 
 	mutex_lock(&sbi->lock);
@@ -407,49 +407,106 @@ out:
 	return udf26_errno(err);
 }
 
-/* Embedded contents out to a block of their own, before the file is
- * written as blocks (i_rwsem held). */
+/* The first page of the file's cache, locked (its only one while embedded) */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0)
+typedef struct folio *u26_page0;
+static u26_page0 page0_lock(struct address_space *m)
+{
+	struct folio *f = __filemap_get_folio(m, 0, FGP_LOCK | FGP_ACCESSED | FGP_CREAT, mapping_gfp_mask(m));
+
+	return IS_ERR(f) ? NULL : f;
+}
+static void page0_dirty(u26_page0 f, const u8 *d, size_t len)
+{
+	if (!folio_test_uptodate(f)) {
+		void *p = kmap_local_folio(f, 0);
+
+		memcpy(p, d, len);
+		memset(p + len, 0, PAGE_SIZE - len);
+		kunmap_local(p);
+		if (folio_size(f) > PAGE_SIZE)
+			folio_zero_range(f, PAGE_SIZE, folio_size(f) - PAGE_SIZE);
+		flush_dcache_folio(f);
+		folio_mark_uptodate(f);
+	}
+	folio_mark_dirty(f);
+}
+static void page0_unlock(u26_page0 f)
+{
+	folio_unlock(f);
+	folio_put(f);
+}
+#else
+typedef struct page *u26_page0;
+static u26_page0 page0_lock(struct address_space *m)
+{
+	return find_or_create_page(m, 0, mapping_gfp_mask(m));
+}
+static void page0_dirty(u26_page0 pg, const u8 *d, size_t len)
+{
+	if (!PageUptodate(pg)) {
+		void *p = kmap_atomic(pg);
+
+		memcpy(p, d, len);
+		memset(p + len, 0, PAGE_SIZE - len);
+		kunmap_atomic(p);
+		flush_dcache_page(pg);
+		SetPageUptodate(pg);
+	}
+	set_page_dirty(pg);
+}
+static void page0_unlock(u26_page0 pg)
+{
+	unlock_page(pg);
+	put_page(pg);
+}
+#endif
+
+/*
+ * Embedded contents out to a block of their own, before the file is written
+ * as blocks (i_rwsem held, or from mmap: the size changes only after this).
+ * They go through the file's own page cache, as any other write: in the
+ * device's they would be a second copy of the block, not seen by a read of
+ * the file and written over it at some moment.
+ */
 static int unembed(struct inode *in)
 {
 	struct super_block *sb = in->i_sb;
 	struct udf26_sb_info *sbi = UDF26_SB(sb);
 	struct udf26_inode_info *ui = UDF26_I(in);
 	struct u26_node *n = &ui->node;
+	u26_page0 pg;
 	u32 lbn, got;
+	sector_t blk;
 	int err = 0;
 
+	if (!READ_ONCE(n->inicb))               /* never embedded again */
+		return 0;
+	pg = page0_lock(in->i_mapping);         /* the page, then sbi->lock: as reading it does */
+	if (!pg)
+		return -ENOMEM;
 	mutex_lock(&sbi->lock);
 	if (!n->inicb)
 		goto out;
 	if (in->i_size) {
-		sector_t blk;
-		struct buffer_head *bh;
 		if ((err = udf26_ext_room(ui, 4)) ||
 		    (err = u26_file_alloc(&n->f, &sbi->rw.sp, sb->s_blocksize, 0, 1, &lbn, &got)) ||
 		    (err = udf26_map(sb, n->f.dpref, lbn, &blk)))
 			goto out;
-		bh = sb_getblk(sb, blk);
-		if (!bh) {
-			err = -ENOMEM;
-			goto out;
-		}
-		lock_buffer(bh);
-		memset(bh->b_data, 0, sb->s_blocksize);
-		memcpy(bh->b_data, n->idata, in->i_size);
-		set_buffer_uptodate(bh);
-		unlock_buffer(bh);
-		mark_buffer_dirty(bh);
-		brelse(bh);
+		clean_bdev_aliases(sb->s_bdev, blk, 1);     /* what was there before */
+		page0_dirty(pg, n->idata, in->i_size);
 	}
 	n->inicb = 0;
 	in->i_blocks = u26_file_recorded(&n->f) << (sb->s_blocksize_bits - 9);
 out:
 	mutex_unlock(&sbi->lock);
+	page0_unlock(pg);
 	if (!err)
 		mark_inode_dirty(in);
 	return udf26_errno(err);
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0)
 static int udf26_read_folio(struct file *f, struct folio *folio)
 {
 	struct inode *in = folio->mapping->host;
@@ -471,6 +528,31 @@ static int udf26_read_folio(struct file *f, struct folio *folio)
 	mutex_unlock(&sbi->lock);
 	return block_read_full_folio(folio, udf26_get_block);
 }
+#else
+static int udf26_readpage(struct file *f, struct page *page)
+{
+	struct inode *in = page->mapping->host;
+	struct udf26_sb_info *sbi = UDF26_SB(in->i_sb);
+	struct u26_node *n = &UDF26_I(in)->node;
+
+	mutex_lock(&sbi->lock);
+	if (n->inicb) {
+		size_t len = page->index == 0 ? min_t(loff_t, in->i_size, PAGE_SIZE) : 0;
+		void *p = kmap_atomic(page);
+
+		memcpy(p, n->idata, len);
+		memset(p + len, 0, PAGE_SIZE - len);
+		kunmap_atomic(p);
+		mutex_unlock(&sbi->lock);
+		flush_dcache_page(page);
+		SetPageUptodate(page);
+		unlock_page(page);
+		return 0;
+	}
+	mutex_unlock(&sbi->lock);
+	return block_read_full_page(page, udf26_get_block);
+}
+#endif
 
 static void udf26_readahead(struct readahead_control *rac)
 {
@@ -486,6 +568,14 @@ static int udf26_writepages(struct address_space *mapping, struct writeback_cont
 	return mpage_writepages(mapping, wbc, udf26_get_block);
 }
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+/* what mpage_writepages calls for a page it cannot put in one request */
+static int udf26_writepage(struct page *page, struct writeback_control *wbc)
+{
+	return block_write_full_page(page, udf26_get_block, wbc);
+}
+#endif
+
 /* blocks allocated for a write that failed, past the size: given back */
 static void write_failed(struct inode *in, loff_t to)
 {
@@ -500,7 +590,7 @@ static void write_failed(struct inode *in, loff_t to)
 }
 
 static int udf26_write_begin(u26_wbfile *file, struct address_space *mapping, loff_t pos, unsigned len,
-			     u26_wbpage **foliop, void **fsdata)
+			     U26_WB_FLAGS u26_wbpage **foliop, void **fsdata)
 {
 	struct inode *in = mapping->host;
 	int err;
@@ -509,7 +599,7 @@ static int udf26_write_begin(u26_wbfile *file, struct address_space *mapping, lo
 		return -EOPNOTSUPP;
 	if ((err = unembed(in)))
 		return err;
-	err = block_write_begin(mapping, pos, len, foliop, udf26_get_block);
+	err = u26_block_write_begin(mapping, pos, len, flags, foliop, udf26_get_block);
 	if (err)
 		write_failed(in, pos + len);
 	return err;
@@ -521,14 +611,30 @@ static sector_t udf26_bmap(struct address_space *m, sector_t block)
 }
 
 const struct address_space_operations udf26_aops = {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0)
 	.read_folio          = udf26_read_folio,
+#else
+	.readpage            = udf26_readpage,
+#endif
 	.readahead           = udf26_readahead,
 	.writepages          = udf26_writepages,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+	.writepage           = udf26_writepage,
+#endif
 	.write_begin         = udf26_write_begin,
 	.write_end           = generic_write_end,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)
 	.dirty_folio         = block_dirty_folio,
 	.invalidate_folio    = block_invalidate_folio,
+#else
+	.set_page_dirty      = __set_page_dirty_buffers,
+	.invalidatepage      = block_invalidatepage,
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
 	.migrate_folio       = buffer_migrate_folio,
+#else
+	.migratepage         = buffer_migrate_page,
+#endif
 	.is_partially_uptodate = block_is_partially_uptodate,
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
 	.error_remove_folio  = generic_error_remove_folio,
@@ -538,12 +644,12 @@ const struct address_space_operations udf26_aops = {
 	.bmap                = udf26_bmap,
 };
 
-int udf26_setattr(u26_idmap *idmap, struct dentry *de, struct iattr *attr)
+int udf26_setattr(U26_IDMAP_ARG struct dentry *de, struct iattr *attr)
 {
 	struct inode *in = d_inode(de);
 	struct udf26_sb_info *sbi = UDF26_SB(in->i_sb);
 	struct udf26_inode_info *ui = UDF26_I(in);
-	int err = setattr_prepare(idmap, de, attr);
+	int err = u26_setattr_prepare(idmap, de, attr);
 
 	if (err)
 		return err;
@@ -568,7 +674,7 @@ int udf26_setattr(u26_idmap *idmap, struct dentry *de, struct iattr *attr)
 			return udf26_errno(err);
 		inode_set_mtime_to_ts(in, inode_set_ctime_current(in));
 	}
-	setattr_copy(idmap, in, attr);
+	u26_setattr_copy(idmap, in, attr);
 	mark_inode_dirty(in);
 	return 0;
 }
@@ -589,17 +695,33 @@ int udf26_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	e = sync_blockdev(bdev);
 	if (!err)
 		err = e;
-	e = blkdev_issue_flush(bdev);
+	e = u26_issue_flush(bdev);
 	if (!err && e != -EOPNOTSUPP)
 		err = e;
 	return err;
+}
+
+/* A shared mapping that can be written: the pages go to blocks, so the
+ * contents leave the entry now (unembed takes sbi->lock, as a page fault does). */
+static int udf26_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct inode *in = file_inode(file);
+	int err;
+
+	if ((vma->vm_flags & (VM_SHARED | VM_MAYWRITE)) == (VM_SHARED | VM_MAYWRITE)) {
+		if (UDF26_I(in)->node.readonly)
+			return -EOPNOTSUPP;
+		if ((err = unembed(in)))
+			return err;
+	}
+	return generic_file_mmap(file, vma);
 }
 
 const struct file_operations udf26_file_ops = {
 	.llseek       = generic_file_llseek,
 	.read_iter    = generic_file_read_iter,
 	.write_iter   = generic_file_write_iter,
-	.mmap         = generic_file_mmap,
+	.mmap         = udf26_mmap,
 	.fsync        = udf26_fsync,
 	.setlease     = generic_setlease,
 	.splice_read  = filemap_splice_read,

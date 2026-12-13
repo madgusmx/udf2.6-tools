@@ -713,6 +713,40 @@ static void test_holes(void)
     free(b);
 }
 
+/* The size set first, then filled in order, as Windows writes: one extent, or
+ * few (not one per write), and right after a remount. */
+static void test_prealloc(void)
+{
+    const fmt_t *f = &FORMATS[2];
+    enum { N = 6000000, STEP = 65536 };
+    char img[512];
+    make_image(img, sizeof(img), "prealloc", f, 64ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    uint8_t *d = malloc(N), *b = malloc(N);
+    for (size_t i = 0; i < N; i++)
+        d[i] = (uint8_t)(i * 7 + i / 4096);
+    struct stat st, sa = { .st_size = N };
+    CHECK_OK(udf_fs_mknod(fs, &CTX, UDF_FS_ROOT_INO, "pre", S_IFREG | 0644, &st));
+    uint64_t ino = st.st_ino;
+    CHECK_OK(udf_fs_setattr(fs, ino, &sa, UDF_SET_SIZE, NULL));
+    for (size_t o = 0; o < N; o += STEP)
+        CHECK_OK(udf_fs_write(fs, ino, (const char *)d + o, N - o < STEP ? N - o : STEP, o));
+    udf_inode_t *in = fs_iget_ino(fs, ino);
+    CHECK(in && in->ext.n <= 2, "%u extents for a file written in order", in ? in->ext.n : 0);
+    udf_fs_forget(fs, ino, 1);
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+    if ((fs = mount_fs(img))) {
+        CHECK(read_file(fs, "pre", b, N) == N && !memcmp(b, d, N), "contents differ");
+        CHECK_OK(udf_fs_unmount(fs));
+    }
+    free(d);
+    free(b);
+}
+
 /* rename (files, directories, replacing, across directories), hard links,
  * unlink of an open file, rmdir. */
 static void test_namespace(void)
@@ -1336,6 +1370,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "fragment",  test_fragment },
     { "meta_extents", test_meta_extents },
     { "holes",     test_holes },
+    { "prealloc",  test_prealloc },
     { "namespace", test_namespace },
     { "full",      test_full },
     { "fulldmg",   test_full_damage },

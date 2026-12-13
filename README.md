@@ -67,15 +67,15 @@ Anywhere else, build from source (see [Building](#building)).
 |--------------|--------|:------:|:------:|:-------:|:------:|:----------:|--------|
 | Debian 13 trixie | 6.12 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Debian 12 bookworm | 6.1 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
-| Debian 11 bullseye | 5.10 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | considered: next backport |
+| Debian 11 bullseye | 5.10 | ✅ | 🔜 | ✅ | ✅ | 🔜 | ready, tested on images (VM) |
 | Debian 10 buster | 4.19 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | considered |
 | Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
-| Any other on Linux 6.1 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 6.1–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
-| Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.12) |
+| Any other on Linux 5.10 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 5.10–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
+| Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2) |
 | Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with DVD-RW and BD-RE (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
-| Windows 10 | | ✅ | 🔜 | ✅ | ➖ | 🔜 | 64-bit: works, tested on images (VM, version 1803); 32-bit: the driver of 7, not tested |
-| Windows 7 | | 🔜 | ✅ | ➖ | ✅ | 🔜 | 32-bit: own driver, new, tested on disks (VM) |
+| Windows 10 | | ✅ | ✅ | ✅ | ✅ | 🔜 | 64-bit: works, tested on images (VM, version 1803); 32-bit: the driver of 7 and XP, tested on disks (VM, 22H2) |
+| Windows 7 | | ✅ | ✅ | ✅ | ✅ | 🔜 | tested on disks (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
 | Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, DVD+RW and BD-RE (VM, drives on USB; IDE not tested yet) |
 | Windows ME | | ➖ | 🔜 | | | 🔜 | considered: backport |
 | Windows 98 | | ➖ | 🔜 | | | 🔜 | considered: backport |
@@ -88,6 +88,16 @@ column means its own driver, built on the same portable core. "Tested on
 images" means every test that needs no drive (the module, udf26fs,
 mkudf26, the mount helper, the resilience tests, the unit tests) in
 virtual machines; "real discs" means the optical tests with real drives.
+
+#### Windows 7, 64-bit
+
+WinFsp's driver is signed with SHA-256, which Windows 7 knows only with two
+updates of Microsoft's: KB4490628 and then KB4474419 (restart after it).
+Windows Update gave them to every Windows 7 that was kept up to date; for one
+that was not, they are in the [Update Catalog](https://www.catalog.update.microsoft.com/Search.aspx?q=KB4474419).
+Without them udf2.6-tools installs, and formats, checks and repairs; only
+mounting does not work. Every release of WinFsp, also the old ones, needs
+them. They are not on the ISO image: Microsoft's updates may not be handed on.
 
 ## Status (December 2026)
 
@@ -227,9 +237,9 @@ so that it can be carried back to old kernels where FUSE is not an option.
   volumes, sparable partitions, a duplicate metadata mirror, a volume left
   open
 
-Tested on Debian 13 (Linux 6.12), Kali (Linux 7.2) and Debian 12 (Linux
-6.1, 64-bit and 32-bit). It builds without warnings on every series from 6.1
-to 7.4 and on what Debian, Ubuntu and Kali ship:
+Tested on Debian 13 (Linux 6.12), Kali (Linux 7.2), Debian 12 (Linux
+6.1, 64-bit and 32-bit) and Debian 11 (Linux 5.10). It builds without
+warnings on every series from 5.10 to 7.4 and on what Debian, Ubuntu and Kali ship:
 [docs/KERNELS.md](docs/KERNELS.md), made again every week by
 `scripts/check-kernels.sh`. What the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and
@@ -257,7 +267,7 @@ sudo apt-get install build-essential pkg-config libfuse3-dev fuse3
 sudo make install          # /usr/local (PREFIX=... to change)
 ```
 
-libfuse 3.12 or later is required. Nothing else: the tools and the driver
+libfuse 3.2 or later is required. Nothing else: the tools and the driver
 share no code with udftools or any other UDF implementation.
 
 ## Usage

@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * udf26_compat.h - one source for the kernels udf26 is built on: what moved
- * in the VFS and the block layer between Linux 6.1 (Debian 12) and the
+ * in the VFS and the block layer between Linux 5.10 (Debian 11) and the
  * current kernels is named once here.
  *
- * Supported: 6.1 or later, without gaps (tests/vm/build-matrix.sh builds it
+ * Supported: 5.10 or later, without gaps (tests/vm/build-matrix.sh builds it
  * against every version).
  */
 #ifndef UDF26_COMPAT_H
@@ -17,8 +17,8 @@
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0)
-#error "udf26: Linux 6.1 or later is needed by this branch"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+#error "udf26: Linux 5.10 or later is needed by this branch"
 #endif
 
 /* ---- the VFS ---- */
@@ -33,6 +33,45 @@ typedef struct mnt_idmap u26_idmap;
 #else
 typedef struct user_namespace u26_idmap;
 #define U26_NOP_IDMAP (&init_user_ns)
+#endif
+
+/* ... a user namespace from 5.12 on, and before that no argument at all */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+#define U26_IDMAP_ARG u26_idmap *idmap,
+#define u26_setattr_prepare(map, de, attr) setattr_prepare(map, de, attr)
+#define u26_setattr_copy(map, in, attr) setattr_copy(map, in, attr)
+#define u26_init_owner(in, dir, mode) inode_init_owner(U26_NOP_IDMAP, in, dir, mode)
+#else
+#define U26_IDMAP_ARG
+#define u26_setattr_prepare(map, de, attr) setattr_prepare(de, attr)
+#define u26_setattr_copy(map, in, attr) setattr_copy(in, attr)
+#define u26_init_owner(in, dir, mode) inode_init_owner(in, dir, mode)
+#endif
+
+/* 5.19: write_begin lost its flags */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0)
+#define U26_WB_FLAGS
+#define u26_block_write_begin(m, pos, len, flags, p, gb) block_write_begin(m, pos, len, p, gb)
+#else
+#define U26_WB_FLAGS unsigned int flags,
+#define u26_block_write_begin(m, pos, len, flags, p, gb) block_write_begin(m, pos, len, flags, p, gb)
+#endif
+
+/* 5.11, and some 5.10.y (Kbuild looks) */
+#ifndef U26_HAVE_KREALLOC_ARRAY
+#include <linux/overflow.h>
+#include <linux/slab.h>
+static inline void *krealloc_array(void *p, size_t n, size_t size, gfp_t gfp)
+{
+	size_t bytes;
+
+	return check_mul_overflow(n, size, &bytes) ? NULL : krealloc(p, bytes, gfp);
+}
+#endif
+
+/* 5.18: inodes come from the super block's own lists */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0)
+#define alloc_inode_sb(sb, cache, gfp) kmem_cache_alloc(cache, gfp)
 #endif
 
 /* the ctime accessors: 6.6, and whatever stable kernel took them (Kbuild looks) */
@@ -117,6 +156,181 @@ typedef struct file u26_wbfile;
 
 /* ---- the block layer ---- */
 
+/* 5.16: sizes of block devices (the sectors: 5.11) */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)
+static inline loff_t u26_bdev_bytes(struct block_device *b) { return i_size_read(b->bd_inode); }
+#define bdev_nr_bytes(b) u26_bdev_bytes(b)
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+#define bdev_nr_sectors(b) ((sector_t)(bdev_nr_bytes(b) >> SECTOR_SHIFT))
+#endif
+
+/* 5.15: the backing device is the disk's */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+#define u26_bdev_bdi(b) ((b)->bd_disk->bdi)
+#else
+#define u26_bdev_bdi(b) ((b)->bd_bdi)
+#endif
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 19, 0)
+#define bdev_stable_writes(b) blk_queue_stable_writes(bdev_get_queue(b))
+#endif
+
+/* 5.12: a flush always waits with GFP_KERNEL */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+#define u26_issue_flush(b) blkdev_issue_flush(b)
+#else
+#define u26_issue_flush(b) blkdev_issue_flush(b, GFP_KERNEL)
+#endif
+
+/* 5.11: lookup_bdev gives the number, not the device */
+static inline int u26_lookup_bdev(const char *path, dev_t *dev)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+	return lookup_bdev(path, dev);
+#else
+	struct block_device *b = lookup_bdev(path);
+
+	if (IS_ERR(b))
+		return PTR_ERR(b);
+	*dev = b->bd_dev;
+	bdput(b);
+	return 0;
+#endif
+}
+
+/* 6.0: the operation of a request has a type of its own */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+typedef unsigned int blk_opf_t;
+#endif
+
+/* 5.18: a bio is made for its device and operation */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)
+#define u26_bio_alloc(bdev, n, opf, gfp) bio_alloc(bdev, n, opf, gfp)
+#define u26_bio_clone(bdev, bio, gfp, bs) bio_alloc_clone(bdev, bio, gfp, bs)
+#else
+static inline struct bio *u26_bio_alloc(struct block_device *bdev, unsigned short n, blk_opf_t opf, gfp_t gfp)
+{
+	struct bio *bio = bio_alloc(gfp, n);
+
+	if (bio) {
+		bio_set_dev(bio, bdev);
+		bio->bi_opf = opf;
+	}
+	return bio;
+}
+static inline struct bio *u26_bio_clone(struct block_device *bdev, struct bio *bio, gfp_t gfp, struct bio_set *bs)
+{
+	struct bio *c = bio_clone_fast(bio, gfp, bs);
+
+	if (c)
+		bio_set_dev(c, bdev);
+	return c;
+}
+#endif
+
+/* 5.12: a bio names its block device, not disk and partition */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+#define u26_bio_disk(bio) ((bio)->bi_bdev->bd_disk)
+#else
+#define u26_bio_disk(bio) ((bio)->bi_disk)
+#endif
+
+/* 6.0: splitting returns the bio to go on with */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+static inline struct bio *bio_split_to_limits(struct bio *bio)
+{
+	blk_queue_split(&bio);
+	return bio;
+}
+#endif
+
+/* 5.16: submit_bio of a driver returns nothing */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+typedef void u26_submit_ret;
+#define U26_SUBMIT_DONE
+#else
+typedef blk_qc_t u26_submit_ret;
+#define U26_SUBMIT_DONE BLK_QC_T_NONE
+#endif
+
+/*
+ * 5.15: segments of a bio mapped by name. Mapped here in a way that may
+ * sleep: kmap_local from 5.11 on, kmap before.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+#define u26_bvec_map(bv) ((u8 *)kmap_local_page((bv)->bv_page) + (bv)->bv_offset)
+#define u26_bvec_unmap(bv, p) kunmap_local(p)
+#else
+#define u26_bvec_map(bv) ((u8 *)kmap((bv)->bv_page) + (bv)->bv_offset)
+#define u26_bvec_unmap(bv, p) kunmap((bv)->bv_page)
+#endif
+
+/* 5.15: is the disk still there */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
+#define disk_live(disk) (((disk)->flags & GENHD_FL_UP) != 0)
+#endif
+
+/*
+ * A disk of our own with its queue: one call from 5.14 on. Freed with
+ * u26_put_disk(disk, added): the queue had to be shut down by hand up to 5.19.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
+#define u26_alloc_disk() blk_alloc_disk(NUMA_NO_NODE)
+#else
+static inline struct gendisk *u26_alloc_disk(void)
+{
+	struct gendisk *d = alloc_disk(1);
+
+	if (d && !(d->queue = blk_alloc_queue(NUMA_NO_NODE))) {
+		put_disk(d);
+		return NULL;
+	}
+	return d;
+}
+#endif
+static inline void u26_put_disk(struct gendisk *d, bool added)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
+	put_disk(d);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
+	blk_cleanup_disk(d);
+#else
+	blk_cleanup_queue(d->queue);
+	if (!added)                     /* add_disk took the reference put_disk gives back */
+		d->queue = NULL;
+	put_disk(d);
+#endif
+}
+
+/* 5.15: add_disk can fail */
+static inline int u26_add_disk(struct gendisk *d)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+	return add_disk(d);
+#else
+	add_disk(d);
+	return 0;
+#endif
+}
+
+/* how many have the disk open */
+static inline int u26_disk_openers(struct gendisk *d)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0)
+	return atomic_read(&d->part0->bd_openers);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+	return d->part0->bd_openers;
+#else
+	struct block_device *b = bdget_disk(d, 0);
+	int n = b ? b->bd_openers : 0;
+
+	if (b)
+		bdput(b);
+	return n;
+#endif
+}
+
 /* 6.5: blk_mode_t and BLK_OPEN_* in place of fmode_t and FMODE_* */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)
 typedef fmode_t blk_mode_t;
@@ -166,8 +380,12 @@ static inline u26_lower_t u26_lower_open(const char *path, dev_t dev, blk_mode_t
 static inline void u26_lower_close(u26_lower_t h, blk_mode_t mode, void *holder) { blkdev_put(h, mode); }
 #endif
 
-/* 6.6: disk_force_media_change takes only the disk */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+/* 6.6: disk_force_media_change takes only the disk; before 5.15 there is none:
+ * the SCSI device says so at the next look (sr_check_events) */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
+#define u26_force_media_change(disk) \
+	do { ((struct scsi_device *)(disk)->queue->queuedata)->changed = 1; } while (0)
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
 #define u26_force_media_change(disk) disk_force_media_change(disk, DISK_EVENT_MEDIA_CHANGE)
 #else
 #define u26_force_media_change(disk) disk_force_media_change(disk)

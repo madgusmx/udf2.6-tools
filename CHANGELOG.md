@@ -1,5 +1,24 @@
 # Changes
 
+## 0.5.21 (December 2026)
+
+- **Fixed, kernel module: data loss.** Text added to a small file that
+  `udf26fs` or Windows had written (kept inside its entry: up to about 1.8 KB with 2048-byte blocks),
+  or a change through `mmap`, was lost or took the place of what was there.
+  Files the module wrote itself were not affected. Update if you use
+  `mount -t udf26`.
+- Debian 11 and every kernel from 5.10 on: the module, and `udf26fs` with
+  libfuse 3.2 or later (it was 3.12).
+- Windows 7, 64-bit: tested; the installer and the README say which two
+  updates of Microsoft's it needs. Windows 10, 32-bit: the native driver,
+  tested.
+- Files whose size is set first and then filled (what Windows does when it
+  copies) had one extent per piece written; now one for the whole. Windows 7's
+  `chkdsk` refused files with many.
+- Fixed, Windows 7: `udf26fs` and `mkudf26` could end with "Invalid argument"
+  when asking the disk to write its cache.
+- Fixed, `udf26fs`: it could hang while mounting, on systems with a glibc older than 2.33.
+
 ## 0.5.20 (December 2026)
 
 - `fsck.udf26`: checks a UDF volume and repairs it. After a power cut, or a
