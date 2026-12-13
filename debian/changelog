@@ -1,3 +1,11 @@
+udf26 (0.5.22-1) trixie; urgency=medium
+
+  * Kernel module: on a volume that filled up, the last writes to a file in
+    many pieces could be lost. Fixed.
+  * Debian 9, 32-bit: the module builds; udf26fs with libfuse 2.9 works.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sun, 13 Dec 2026 14:00:00 -0600
+
 udf26 (0.5.21-1) trixie; urgency=high
 
   * Kernel module: data added to a small file written by udf26fs or Windows

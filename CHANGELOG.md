@@ -1,5 +1,19 @@
 # Changes
 
+## 0.5.22 (December 2026)
+
+- **Windows 95 and 98**: a driver of their own, `udf26.vxd`, with its
+  installer (on the ISO, `setup.exe` picks it). Disks read and written, with
+  long and 8.3 names; optical discs read only, for now. Tested in virtual
+  machines with 98 SE and 95 OSR2, not yet on real ones, nor on ME. Limits:
+  [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me).
+- **Fixed, kernel module and the driver of 32-bit Windows**: when a volume
+  filled up just as a file in many pieces needed another block for the list
+  of them, what was written to that file last was lost and its space stayed
+  taken by nobody. `fsck.udf26` gives that space back.
+- Debian 9, 32-bit: the module builds, and `udf26fs` no longer answers "Stale
+  file handle" there. Debian 11 and 10, 32-bit: tested.
+
 ## 0.5.21 (December 2026)
 
 - **Fixed, kernel module: data loss.** Text added to a small file that
