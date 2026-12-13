@@ -130,7 +130,7 @@ static int fill_inode(struct inode *in, const u8 *b, const struct u26_fe *fe, u1
 	umode_t mode = u26_mode_bits(fe->perms, fe->icbflags);
 	int err;
 
-	u26_node_meta(n, b, fe, pref, lbn);
+	u26_node_meta(&sbi->vol, n, b, fe, pref, lbn);
 	n->f.dpref = (fe->ftype == U26_FT_DIR || fe->ftype == U26_FT_STREAMDIR) ? pref : sbi->data_pref;
 	in->i_size = fe->size;
 	in->i_blocks = fe->blocks << (sb->s_blocksize_bits - 9);

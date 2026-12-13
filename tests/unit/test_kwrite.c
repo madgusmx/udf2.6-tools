@@ -212,6 +212,13 @@ static int kcreate(kmnt_t *m, knode_t *dir, const char *name, u8 ftype, knode_t 
     if ((err = kdir(m, dir, &kd)) == 0)
         err = u26_dir_insert(&m->vol, &m->io, &m->rw.sp, &dir->n, kd.d, kd.cap, cs, (u8)cl,
                              ftype == U26_FT_DIR ? U26_FIDC_DIRECTORY : 0, lbn, fe_pref, (u32)n->unique, b);
+    /* the serial number every tag of the volume has, or Windows' chkdsk drops the file */
+    u64 eb;
+    if (!err && (u26_map(&m->vol, fe_pref, lbn, &eb) || m->io.read(m->io.ctx, eb, b) || (b[6] | b[7] << 8) != 1 ||
+                 (kd.d[6] | kd.d[7] << 8) != 1)) {
+        CHECK(0, "%s: tag serial number %u", name, b[6] | b[7] << 8);
+        err = -U26_EIO;
+    }
     free(kd.d);
     if (!err && ftype == U26_FT_DIR) {
         dir->n.links++;
@@ -454,7 +461,13 @@ static void volume_case(uint16_t rev)
             while (mb->embedded && (err = u26_meta_grow(&m.rw, 4096)) == 0)
                 ;
             CHECK(!mb->embedded, "0250: bitmap still embedded at %u blocks (%d)", mb->bm.nbits, err);
+            /* Windows leaves anything past the bitmap's end */
+            memset(mb->bm.sbd + mb->bm.bytes, 0xFF, mb->bufcap - mb->bm.bytes);
             CHECK(u26_meta_grow(&m.rw, 100) == 0, "0250: growing once more");
+            u32 nf = 0;
+            for (u32 i = 0; i < mb->bm.nbits; i++)
+                nf += mb->bm.sbd[24 + i / 8] >> (i % 8) & 1;
+            CHECK(nf == mb->bm.nfree, "0250: %u free blocks, %u counted", nf, mb->bm.nfree);
             for (int i = 0; i < 20; i++) {
                 snprintf(name, sizeof(name), "after growth %d", i);
                 pattern(data, 5000, 5000u + (unsigned)i);

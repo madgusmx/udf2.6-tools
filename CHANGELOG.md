@@ -1,7 +1,16 @@
 # Changes
 
-## 0.5.17 (not released)
+## 0.5.17 (December 2026)
 
+- Fixed, kernel module: new files and directories had tag serial number 0
+  instead of the volume's. Linux and Windows read them all the same, but
+  Windows' `chkdsk` took them for leftovers: **do not run `chkdsk /f` on a
+  volume written with the module of 0.5.16 or earlier**, it would drop those
+  files. What this version writes passes `chkdsk`.
+- Fixed, kernel module: the count of free metadata blocks could be short
+  after the metadata partition grew on a volume Windows had written.
+- `mkudf26`: formatting a disk Windows had formatted as UDF clears the
+  anchor it leaves near the end (`chkdsk` reported a mismatch).
 - Windows XP: the 32-bit tools (`mkudf26`, `udf-drive`, `udf-inspect`,
   `udf26top`) run there, with encryption.
 - Windows XP: `udf26.sys`, a native file system driver (`windows/nt/`, built

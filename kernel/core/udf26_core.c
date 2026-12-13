@@ -233,6 +233,7 @@ int u26_parse_lvd(struct u26_vol *vol, const struct u26_vds *v, unsigned bs)
 			return -U26_EIO;
 		pm->phys = j;
 	}
+	vol->serial = U26_G16(l, 6);
 	vol->fsd_lbn = U26_G32(l, LVD_FSD + 4);
 	vol->fsd_pref = U26_G16(l, LVD_FSD + 8);
 	vol->lvid_len = U26_G32(l, LVD_INTEGRITY) >> vol->bits;
@@ -662,14 +663,16 @@ static void p64(u8 *p, u32 o, u64 v)
 	p32(p, o + 4, (u32)(v >> 32));
 }
 
-void u26_tag_set(u8 *b, int ident, u16 version, u32 loc, u32 len)
+void u26_tag_set(u8 *b, int ident, u32 version, u32 loc, u32 len)
 {
 	u8 sum = 0;
 	unsigned i;
 
 	p16(b, TAG_IDENT, (u16)ident);
-	p16(b, 2, version);
+	p16(b, 2, (u16)version);
 	b[5] = 0;
+	if (version >> 16)
+		p16(b, 6, (u16)(version >> 16));
 	p32(b, TAG_LOCATION, loc);
 	p16(b, TAG_CRC_LEN, (u16)(len - TAG_SIZE));
 	p16(b, TAG_CRC, crc_itu(b + TAG_SIZE, len - TAG_SIZE));
@@ -788,7 +791,7 @@ u32 u26_fid_len(u32 name_len)
 	return (FID_IU + name_len + 3) & ~3u;
 }
 
-u32 u26_put_fid(u8 *d, u16 version, u32 loc, u8 chars, const u8 *name, u8 name_len, u32 lbn, u16 pref,
+u32 u26_put_fid(u8 *d, u32 version, u32 loc, u8 chars, const u8 *name, u8 name_len, u32 lbn, u16 pref,
 		u32 unique, unsigned bs)
 {
 	u32 l = u26_fid_len(name_len), i;
@@ -878,7 +881,7 @@ u32 u26_put_fe(u8 *b, unsigned bs, const struct u26_fe_new *f)
 	return efe ? EFE_SIZE : FE_SIZE;
 }
 
-void u26_fe_finish(u8 *b, int efe, u16 version, u32 loc, u32 ea_len, u32 ad_len)
+void u26_fe_finish(u8 *b, int efe, u32 version, u32 loc, u32 ea_len, u32 ad_len)
 {
 	u32 hdr = efe ? EFE_SIZE : FE_SIZE;
 
@@ -1372,12 +1375,12 @@ static int node_add(void *ctx, const struct u26_ext *e)
 	return 0;
 }
 
-void u26_node_meta(struct u26_node *n, const u8 *b, const struct u26_fe *fe, u16 pref, u32 lbn)
+void u26_node_meta(const struct u26_vol *vol, struct u26_node *n, const u8 *b, const struct u26_fe *fe, u16 pref, u32 lbn)
 {
 	n->lbn = lbn;
 	n->pref = pref;
 	n->efe = U26_G16(b, TAG_IDENT) == U26_EFE;
-	n->tagver = U26_G16(b, 2);
+	n->tagver = U26_G16(b, 2) | (u32)vol->serial << 16;
 	n->ftype = fe->ftype;
 	n->icbflags = fe->icbflags;
 	n->uid = fe->uid;
@@ -1416,7 +1419,7 @@ int u26_node_load(const struct u26_vol *vol, const struct u26_io *io, u16 pref, 
 		return err < 0 ? err : -U26_EIO;
 	if ((err = u26_parse_fe(b, vol->bs, lbn, &fe)) < 0)
 		return err;
-	u26_node_meta(n, b, &fe, pref, lbn);
+	u26_node_meta(vol, n, b, &fe, pref, lbn);
 	n->f.n = 0;
 	if (n->inicb) {
 		u32 i;
@@ -1905,12 +1908,14 @@ static int fe_short_ads(u8 *b, unsigned bs, u32 loc, const struct u26_ext *e, u3
 /* the metadata bitmap descriptor gets g more bits, all free */
 static void bm_extend(struct u26_bitmap *bm, u32 g)
 {
-	u32 cur = bm->nbits, nbits = cur + g;
+	u32 cur = bm->nbits, nbits = cur + g, i;
 
 	p32(bm->sbd, SBD_NUM_BITS, nbits);
 	p32(bm->sbd, SBD_NUM_BYTES, (nbits + 7) / 8);
 	bm->nbits = nbits;
 	bm->bytes = SBD_BITS + (nbits + 7) / 8;
+	for (i = cur; i < nbits; i++)       /* whatever was past the end does not count */
+		bm->sbd[SBD_BITS + (i >> 3)] &= (u8)~(1u << (i & 7));
 	set_bits(bm, cur, g, 1);
 	bm->dirty_lo = 0;
 	bm->dirty_hi = bm->bytes;

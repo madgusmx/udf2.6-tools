@@ -1,3 +1,14 @@
+udf26 (0.5.17-1) trixie; urgency=medium
+
+  * Module: new files get the volume's tag serial number; without it
+    Windows' chkdsk /f would drop them.
+  * Module: exact free count after the metadata partition grows.
+  * mkudf26 clears the anchor a Windows format leaves near the end.
+  * New package udf26-tools: the same under the name people look for.
+  * The package adds its repository on Kali too.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 12 Dec 2026 18:15:00 -0600
+
 udf26 (0.5.16-1) trixie; urgency=medium
 
   * The kernel module builds on Linux 6.1 to 7.4 (Kali 7.2, Ubuntu 24.04,

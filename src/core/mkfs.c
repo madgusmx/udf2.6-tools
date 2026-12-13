@@ -810,9 +810,20 @@ static int write_volume(mk_t *m)
         make_avdp(m, head + (size_t)L->anchor2 * bs, L->anchor2);
     }
 
+    /* An anchor another formatter left at N-256 (Windows does) would disagree
+     * with ours for chkdsk. Before the partition, which may need the place. */
+    err = 0;
+    if (!L->open_end && !L->anchor3 && !m->dev.have_mmc && L->blocks > 2 * UDF_ANCHOR_BLOCK + 1 &&
+        L->blocks - 257 >= L->part_start) {
+        uint8_t *zero = calloc(1, bs);
+        err = zero ? wr(m, L->blocks - 257, 1, zero) : -ENOMEM;
+        free(zero);
+    }
+
     /* Partition first, volume structure last: an interrupted format is not
      * recognized as UDF. */
-    err = write_partition(m);
+    if (!err)
+        err = write_partition(m);
     if (L->open_end) {
         if (!err)
             err = udf_dev_sync(&m->dev);

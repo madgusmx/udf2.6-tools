@@ -101,6 +101,7 @@ struct u26_vol {
 	u32 fsd_lbn;
 	u16 fsd_pref;
 	u32 lvid_loc, lvid_len;     /* integrity sequence (blocks) */
+	u16 serial;                 /* tag serial number: of every descriptor (Windows' chkdsk insists) */
 };
 
 /* A file entry, decoded. */
@@ -192,8 +193,9 @@ struct u26_fe_new {
 };
 
 /* The tag of descriptor b[0, len): identifier, version (2: UDF 2.01, 3: 2.50+),
- * location, CRC over len - 16 bytes, checksum. */
-void u26_tag_set(u8 *b, int ident, u16 version, u32 loc, u32 len);
+ * location, CRC over len - 16 bytes, checksum. The version's high 16 bits:
+ * the tag serial number (0: the one in b stays). */
+void u26_tag_set(u8 *b, int ident, u32 version, u32 loc, u32 len);
 /* A timestamp in UTC. */
 void u26_put_time(u8 *t, s64 sec, long nsec);
 /* A UTF-8 name to OSTA CS0 (8-bit when it fits, else 16-bit): its length,
@@ -202,7 +204,7 @@ int  u26_utf8_to_cs0(const char *in, int len, u8 *out, int outmax);
 /* File identifier descriptors: the length of one with a CS0 name of
  * name_len bytes; writing one at d (its block loc): its length. */
 u32  u26_fid_len(u32 name_len);
-u32  u26_put_fid(u8 *d, u16 version, u32 loc, u8 chars, const u8 *name, u8 name_len, u32 lbn, u16 pref,
+u32  u26_put_fid(u8 *d, u32 version, u32 loc, u8 chars, const u8 *name, u8 name_len, u32 lbn, u16 pref,
 		 u32 unique, unsigned bs);
 /* Allocation descriptors (len in bytes, type U26_EXT_*). */
 void u26_put_short_ad(u8 *p, u32 bytes, int type, u32 lbn);
@@ -210,7 +212,7 @@ void u26_put_long_ad(u8 *p, u32 bytes, int type, u32 lbn, u16 pref);
 /* A file entry in block b (zeroed first): returns where its allocation
  * descriptors (or embedded data) go; then u26_fe_finish with their length. */
 u32  u26_put_fe(u8 *b, unsigned bs, const struct u26_fe_new *f);
-void u26_fe_finish(u8 *b, int efe, u16 version, u32 loc, u32 ea_len, u32 ad_len);
+void u26_fe_finish(u8 *b, int efe, u32 version, u32 loc, u32 ea_len, u32 ad_len);
 
 /* A space bitmap descriptor, held whole in memory (sbd[0, bytes): its
  * 24-byte header, then one bit per block, 1 = free). Changes are tracked as
@@ -296,7 +298,8 @@ struct u26_io {
  * glue, f.cap extents and vol->bs bytes). */
 struct u26_node {
 	u32 lbn;
-	u16 pref, tagver;
+	u16 pref;
+	u32 tagver;                 /* for u26_tag_set: the entry's version, the volume's serial */
 	int efe, inicb, readonly;   /* readonly: more extents than this code rewrites */
 	u8  ftype;
 	u16 icbflags;               /* without the AD type */
@@ -315,7 +318,7 @@ struct u26_node {
 };
 /* Fill a node's fields (not its extents or contents) from an entry already
  * parsed: b its block, fe what u26_parse_fe gave. */
-void u26_node_meta(struct u26_node *n, const u8 *b, const struct u26_fe *fe, u16 pref, u32 lbn);
+void u26_node_meta(const struct u26_vol *vol, struct u26_node *n, const u8 *b, const struct u26_fe *fe, u16 pref, u32 lbn);
 /* Record an allocation extent descriptor block of the node (as its list is read). */
 int  u26_node_aed_push(const struct u26_io *io, struct u26_node *n, u32 lbn);
 /* The node's blocks, descriptor blocks and entry go back to n->sp. */
