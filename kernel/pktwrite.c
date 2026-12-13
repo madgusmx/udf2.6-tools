@@ -39,7 +39,7 @@
  * read-only on discs it cannot write.
  *
  * Written for the udf26 project; the MMC behaviour follows the MMC-6
- * specification. Linux 5.10 or later (udf26_compat.h).
+ * specification. Linux 4.19 or later (udf26_compat.h).
  */
 #include <linux/module.h>
 #include <linux/version.h>
@@ -70,6 +70,33 @@
 #include <asm/unaligned.h>
 #endif
 #include "udf26_compat.h"
+
+/* 4.20: ciphers that never finish later have a type of their own; before,
+ * one is asked for with the mask */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 20, 0)
+#define crypto_sync_skcipher crypto_skcipher
+#define crypto_alloc_sync_skcipher(name, type, mask) crypto_alloc_skcipher(name, type, (mask) | CRYPTO_ALG_ASYNC)
+#define crypto_free_sync_skcipher(t) crypto_free_skcipher(t)
+#define crypto_sync_skcipher_setkey(t, key, len) crypto_skcipher_setkey(t, key, len)
+#define skcipher_request_set_sync_tfm(req, t) skcipher_request_set_tfm(req, t)
+#define SYNC_SKCIPHER_REQUEST_ON_STACK(req, t) SKCIPHER_REQUEST_ON_STACK(req, t)
+#endif
+/* 5.10, and later ones of the stable series */
+#ifndef U26_HAVE_SYSFS_EMIT
+static __printf(3, 4) int sysfs_emit_at(char *buf, int at, const char *fmt, ...)
+{
+	va_list args;
+	int len;
+
+	if (at < 0 || at >= PAGE_SIZE)
+		return 0;
+	va_start(args, fmt);
+	len = vscnprintf(buf + at, PAGE_SIZE - at, fmt, args);
+	va_end(args);
+	return len;
+}
+#define sysfs_emit(buf, fmt, ...) sysfs_emit_at(buf, 0, fmt, ## __VA_ARGS__)
+#endif
 #include "udf26_port.h"
 #include "pktwrite.h"
 
@@ -291,6 +318,29 @@ static int pw_cd_fixed_packets(struct pw_dev *pw, u8 *buf)
 	sel[7] = (8 + plen) >> 8;
 	sel[8] = 8 + plen;
 	return pw_mmc(pw, sel, sizeof(sel), true, buf, 8 + plen);
+}
+
+int udf26_pkt_profile(struct block_device *bdev)
+{
+	u8 cfg[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };            /* GET CONFIGURATION */
+	struct pw_dev *pw;                      /* only for the drive to ask */
+	u8 *buf;
+	int r;
+
+	if (MAJOR(bdev->bd_dev) != SCSI_CDROM_MAJOR)
+		return -ENOTTY;
+	pw = kzalloc(sizeof(*pw), GFP_KERNEL);
+	buf = kzalloc(8, GFP_KERNEL);
+	r = -ENOMEM;
+	if (pw && buf) {
+		pw->lower = bdev;
+		r = pw_mmc(pw, cfg, sizeof(cfg), false, buf, 8);
+		if (!r)
+			r = buf[6] << 8 | buf[7];
+	}
+	kfree(buf);
+	kfree(pw);
+	return r;
 }
 
 /* What is in the drive: profile, packet size, alignment */
@@ -563,7 +613,7 @@ static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev,
 		if (r && !pw_mmc_t(pw, rcap, sizeof(rcap), false, r, 8, 30 * HZ) && be32_at(r) &&
 		    (u64)(be32_at(r) + 1ULL) * (PW_BS >> SECTOR_SHIFT) > bdev_nr_sectors(pw->lower) && !again) {
 			pr_info("pktwrite: %pg: the cdrom layer has %llu blocks, the disc %u: reading its size again\n",
-				pw->lower, bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT), be32_at(r) + 1);
+				pw->lower, (unsigned long long)bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT), be32_at(r) + 1);
 			u26_force_media_change(pw->lower->bd_disk);
 			kfree(r);
 			pw->lower = saved;
@@ -1189,6 +1239,10 @@ static u26_submit_ret pw_submit_bio(struct bio *bio)
 	return U26_SUBMIT_DONE;
 }
 
+#ifdef U26_MAKE_REQUEST
+static blk_qc_t pw_make_request(struct request_queue *q, struct bio *bio) { return pw_submit_bio(bio); }
+#endif
+
 /* last close (an unmount): everything to the disc */
 static void pw_release(U26_RELEASE_ARGS)
 {
@@ -1203,7 +1257,9 @@ static void pw_release(U26_RELEASE_ARGS)
 
 static const struct block_device_operations pw_fops = {
 	.owner          = THIS_MODULE,
+#ifndef U26_MAKE_REQUEST
 	.submit_bio     = pw_submit_bio,
+#endif
 	.release        = pw_release,
 };
 
@@ -1343,7 +1399,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 		goto fail;
 	}
 #else
-	pw->disk = u26_alloc_disk();
+	pw->disk = u26_alloc_disk(pw_make_request);
 	if (!pw->disk)
 		goto fail;
 	blk_queue_logical_block_size(pw->disk->queue, lim.logical_block_size);

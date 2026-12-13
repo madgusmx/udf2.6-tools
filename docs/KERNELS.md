@@ -6,18 +6,37 @@ Building is all this table says; what was loaded and tested is in the README.
 
 | Kernel | Version | Compiler |
 |--------|---------|----------|
+| 4.19.325 | 4.19.325-0419325-generic | gcc-13 |
+| 5.4.293 | 5.4.293-0504293-generic | gcc-13 |
+| 5.6.19 | 5.6.19-050619-generic | gcc-13 |
+| 5.7 | 5.7.0-050700-generic | gcc-13 |
+| 5.7.19 | 5.7.19-050719-generic | gcc-13 |
+| 5.8 | 5.8.0-050800-generic | gcc-13 |
+| 5.8.18 | 5.8.18-050818-generic | gcc-13 |
+| 5.9 | 5.9.0-050900-generic | gcc-13 |
+| 5.9.16 | 5.9.16-050916-generic | gcc-13 |
 | 5.10 | 5.10.0-051000-generic | gcc-13 |
-| 5.10.200 | 5.10.200-0510200-generic | gcc-13 |
+| 5.10.276 | 5.10.276-0510276-generic | gcc-13 |
 | 5.11 | 5.11.0-051100-generic | gcc-13 |
+| 5.11.22 | 5.11.0-20-generic | gcc-13 |
 | 5.12 | 5.12.0-051200-generic | gcc-13 |
+| 5.12.19 | 5.12.19-051219-generic | gcc-13 |
 | 5.13 | 5.13.0-051300-generic | gcc-13 |
+| 5.13.19 | 5.13.19-051319-generic | gcc-13 |
 | 5.14 | 5.14.0-051400-generic | gcc-13 |
+| 5.14.21 | 5.14.21-051421-generic | gcc-13 |
 | 5.15 | 5.15.0-051500-generic | gcc-13 |
+| 5.15.227 | 5.15.227-0515227-generic | gcc-13 |
 | 5.16 | 5.16.0-051600-generic | gcc-13 |
+| 5.16.20 | 5.16.20-051620-generic | gcc-13 |
 | 5.17 | 5.17.0-051700-generic | gcc-13 |
+| 5.17.15 | 5.17.15-051715-generic | gcc-13 |
 | 5.18 | 5.18.0-051800-generic | gcc-13 |
+| 5.18.19 | 5.18.19-051819-generic | gcc-13 |
 | 5.19 | 5.19.0-051900-generic | gcc-13 |
+| 5.19.17 | 5.19.17-051917-generic | gcc-13 |
 | 6.0 | 6.0.0-060000-generic | gcc-13 |
+| 6.0.19 | 6.0.19-060019-generic | gcc-13 |
 | 6.1 | 6.1.0-060100-generic | gcc-13 |
 | 6.1.193 | 6.1.193-0601193-generic | gcc-13 |
 | 6.2 | 6.2.0-060200-generic | gcc-13 |
@@ -64,6 +83,7 @@ Building is all this table says; what was loaded and tested is in the README.
 | 7.4-rc6 | 7.4.0-070400rc6-generic | gcc-15 |
 | debian-bookworm | 6.1.176 | gcc-13 |
 | debian-bullseye | 5.10.223 | gcc-13 |
+| debian-buster | 4.19.249 | gcc-13 |
 | debian-experimental | 7.4-amd64 | gcc-16 |
 | debian-sid | 7.3.8+deb14-amd64 | gcc-16 |
 | debian-trixie | 6.12.117+deb13-amd64 | gcc-14 |

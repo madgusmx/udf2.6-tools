@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * udf26_compat.h - one source for the kernels udf26 is built on: what moved
- * in the VFS and the block layer between Linux 5.10 (Debian 11) and the
+ * in the VFS and the block layer between Linux 4.19 (Debian 10) and the
  * current kernels is named once here.
  *
- * Supported: 5.10 or later, without gaps (tests/vm/build-matrix.sh builds it
+ * Supported: 4.19 or later, without gaps (tests/vm/build-matrix.sh builds it
  * against every version).
  */
 #ifndef UDF26_COMPAT_H
@@ -17,8 +17,8 @@
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
-#error "udf26: Linux 5.10 or later is needed by this branch"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
+#error "udf26: Linux 4.19 or later is needed by this branch"
 #endif
 
 /* ---- the VFS ---- */
@@ -154,7 +154,22 @@ typedef struct file u26_wbfile;
 #define filemap_splice_read generic_file_splice_read
 #endif
 
+/* 5.8: the pages to read ahead come in a structure, not in a list */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+#define U26_READAHEAD
+#endif
+
+/* 5.2: the inode's memory is given back after the RCU grace period by itself */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)
+#define U26_FREE_INODE
+#endif
+
 /* ---- the block layer ---- */
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
+#define submit_bio_noacct(bio) generic_make_request(bio)
+#define kfree_sensitive(p) kzfree(p)
+#endif
 
 /* 5.16: sizes of block devices (the sectors: 5.11) */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)
@@ -172,15 +187,20 @@ static inline loff_t u26_bdev_bytes(struct block_device *b) { return i_size_read
 #define u26_bdev_bdi(b) ((b)->bd_bdi)
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 19, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+/* asked of the backing device at each write, not kept in the super block */
+#define U26_NO_SB_STABLE_WRITES
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 19, 0)
 #define bdev_stable_writes(b) blk_queue_stable_writes(bdev_get_queue(b))
 #endif
 
 /* 5.12: a flush always waits with GFP_KERNEL */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
 #define u26_issue_flush(b) blkdev_issue_flush(b)
-#else
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 #define u26_issue_flush(b) blkdev_issue_flush(b, GFP_KERNEL)
+#else
+#define u26_issue_flush(b) blkdev_issue_flush(b, GFP_KERNEL, NULL)
 #endif
 
 /* 5.11: lookup_bdev gives the number, not the device */
@@ -240,7 +260,11 @@ static inline struct bio *u26_bio_clone(struct block_device *bdev, struct bio *b
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
 static inline struct bio *bio_split_to_limits(struct bio *bio)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
 	blk_queue_split(&bio);
+#else
+	blk_queue_split(bio->bi_disk->queue, &bio);
+#endif
 	return bio;
 }
 #endif
@@ -274,18 +298,39 @@ typedef blk_qc_t u26_submit_ret;
 /*
  * A disk of our own with its queue: one call from 5.14 on. Freed with
  * u26_put_disk(disk, added): the queue had to be shut down by hand up to 5.19.
+ * Up to 5.8 the bios go to a function of the queue (mkreq), not of the disk.
  */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
+#define U26_MAKE_REQUEST
+#endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
-#define u26_alloc_disk() blk_alloc_disk(NUMA_NO_NODE)
+#define u26_alloc_disk(mkreq) blk_alloc_disk(NUMA_NO_NODE)
 #else
-static inline struct gendisk *u26_alloc_disk(void)
+#ifdef U26_MAKE_REQUEST
+static inline struct request_queue *u26_alloc_queue(make_request_fn *mkreq)
 {
-	struct gendisk *d = alloc_disk(1);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
+	return blk_alloc_queue(mkreq, NUMA_NO_NODE);
+#else
+	struct request_queue *q = blk_alloc_queue(GFP_KERNEL);
 
-	if (d && !(d->queue = blk_alloc_queue(NUMA_NO_NODE))) {
-		put_disk(d);
-		return NULL;
-	}
+	if (q)
+		blk_queue_make_request(q, mkreq);
+	return q;
+#endif
+}
+#else
+#define u26_alloc_queue(mkreq) blk_alloc_queue(NUMA_NO_NODE)
+#endif
+#define u26_alloc_disk(mkreq) u26_disk_with(u26_alloc_queue(mkreq))
+static inline struct gendisk *u26_disk_with(struct request_queue *q)
+{
+	struct gendisk *d = q ? alloc_disk(1) : NULL;
+
+	if (d)
+		d->queue = q;
+	else if (q)
+		blk_cleanup_queue(q);
 	return d;
 }
 #endif

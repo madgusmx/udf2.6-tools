@@ -10,8 +10,6 @@
 #include <linux/backing-dev.h>
 #include <linux/buffer_head.h>
 #include <linux/cdrom.h>
-#include <linux/fs_context.h>
-#include <linux/fs_parser.h>
 #include <linux/key.h>
 #include <keys/user-type.h>
 #include <linux/module.h>
@@ -20,6 +18,28 @@
 #include <linux/writeback.h>
 #include "udf26.h"
 #include "pktwrite.h"
+
+/*
+ * The mount API of 5.1 is complete for this driver in 5.10. Before, the file
+ * system gets flags, device and options as arguments; they are put in a small
+ * structure of the same shape, so that the code below is one.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#include <linux/fs_context.h>
+#include <linux/fs_parser.h>
+#else
+#define U26_OLD_MOUNT
+#define fs_context u26_fs_context
+struct fs_context {
+	struct file_system_type *fs_type;
+	const char              *source;
+	void                    *fs_private;    /* the key's name */
+	void                    *sget_key;
+	struct dentry           *root;
+	unsigned int             sb_flags;
+};
+#define invalfc(fc, fmt, ...) ({ pr_err("udf26: " fmt "\n", ## __VA_ARGS__); -EINVAL; })
+#endif
 
 static struct kmem_cache *udf26_inode_cache;
 
@@ -115,13 +135,45 @@ static int load_meta_file(struct super_block *sb, struct u26_pmap *pm, u32 lbn)
 	return err;
 }
 
+/* What the cdrom layer knows of the disc; an error on any other device.
+ * Before 5.8 it is asked as a program asks, and not for the profile. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+static int u26_last_written(struct block_device *b, long *lw)
+{
+	struct cdrom_device_info *cdi = disk_to_cdi(b->bd_disk);
+
+	return cdi ? cdrom_get_last_written(cdi, lw) : -ENOTTY;
+}
+static int u26_multisession(struct block_device *b, struct cdrom_multisession *ms)
+{
+	struct cdrom_device_info *cdi = disk_to_cdi(b->bd_disk);
+
+	return cdi ? cdrom_multisession(cdi, ms) : -ENOTTY;
+}
+static int u26_profile(struct block_device *b)
+{
+	struct cdrom_device_info *cdi = disk_to_cdi(b->bd_disk);
+
+	return cdi ? cdi->mmc3_profile : -ENOTTY;
+}
+#else
+static int u26_last_written(struct block_device *b, long *lw)
+{
+	return ioctl_by_bdev(b, CDROM_LAST_WRITTEN, (unsigned long)lw);
+}
+static int u26_multisession(struct block_device *b, struct cdrom_multisession *ms)
+{
+	return ioctl_by_bdev(b, CDROMMULTISESSION, (unsigned long)ms);
+}
+#define u26_profile(b) udf26_pkt_profile(b)
+#endif
+
 /* The last recorded block: the drive's last written address, or the device's end. */
 static u64 last_block(struct super_block *sb)
 {
-	struct cdrom_device_info *cdi = disk_to_cdi(sb->s_bdev->bd_disk);
 	long lw = 0;
 
-	if (cdi && !cdrom_get_last_written(cdi, &lw) && lw > 0)
+	if (!u26_last_written(sb->s_bdev, &lw) && lw > 0)
 		return (u64)lw - 1;
 	return (bdev_nr_bytes(sb->s_bdev) >> sb->s_blocksize_bits) - 1;
 }
@@ -129,10 +181,9 @@ static u64 last_block(struct super_block *sb)
 /* Start of the last session of a multi-session disc (0: none). */
 static u64 last_session(struct super_block *sb)
 {
-	struct cdrom_device_info *cdi = disk_to_cdi(sb->s_bdev->bd_disk);
 	struct cdrom_multisession ms = { .addr_format = CDROM_LBA };
 
-	if (cdi && !cdrom_multisession(cdi, &ms) && ms.xa_flag)
+	if (!u26_multisession(sb->s_bdev, &ms) && ms.xa_flag)
 		return ms.addr.lba;
 	return 0;
 }
@@ -382,6 +433,16 @@ static void udf26_free_inode(struct inode *in)
 		kfree(in->i_link);
 	kmem_cache_free(udf26_inode_cache, ui);
 }
+#ifndef U26_FREE_INODE
+static void udf26_free_rcu(struct rcu_head *h)
+{
+	udf26_free_inode(container_of(h, struct inode, i_rcu));
+}
+static void udf26_destroy_inode(struct inode *in)
+{
+	call_rcu(&in->i_rcu, udf26_free_rcu);
+}
+#endif
 
 static void free_sbi(struct udf26_sb_info *sbi)
 {
@@ -407,11 +468,11 @@ static void now(s64 *sec, long *nsec)
  * rewrites in place, block by block (DVD-RW needs aligned packets: later). */
 static const char *medium_refused(struct super_block *sb)
 {
-	struct cdrom_device_info *cdi = disk_to_cdi(sb->s_bdev->bd_disk);
+	int profile = u26_profile(sb->s_bdev);
 
-	if (!cdi)
-		return NULL;
-	switch (cdi->mmc3_profile) {
+	if (profile == -ENOTTY)
+		return NULL;                    /* not an optical drive */
+	switch (profile) {
 	case 0x12:                      /* DVD-RAM */
 	case 0x1A:                      /* DVD+RW */
 	case 0x43:                      /* BD-RE */
@@ -555,10 +616,21 @@ static int udf26_show_devname(struct seq_file *m, struct dentry *root)
 	return 0;
 }
 
+#ifdef U26_OLD_MOUNT
+static int udf26_remount_fs(struct super_block *sb, int *flags, char *data);
+#endif
+
 static const struct super_operations udf26_sops = {
 	.show_devname = udf26_show_devname,
 	.alloc_inode = udf26_alloc_inode,
+#ifdef U26_FREE_INODE
 	.free_inode  = udf26_free_inode,
+#else
+	.destroy_inode = udf26_destroy_inode,
+#endif
+#ifdef U26_OLD_MOUNT
+	.remount_fs  = udf26_remount_fs,
+#endif
 	.write_inode = udf26_write_inode,
 	.evict_inode = udf26_evict_inode,
 	.put_super   = udf26_put_super,
@@ -693,8 +765,10 @@ static int u26_set_bdev(struct super_block *s, struct fs_context *fc)
 	s->s_bdev = fc->sget_key;
 	s->s_dev = s->s_bdev->bd_dev;
 	s->s_bdi = bdi_get(u26_bdev_bdi(s->s_bdev));
+#ifndef U26_NO_SB_STABLE_WRITES
 	if (bdev_stable_writes(s->s_bdev))
 		s->s_iflags |= SB_I_STABLE_WRITES;
+#endif
 	return 0;
 }
 
@@ -706,6 +780,14 @@ static int u26_set_bdev(struct super_block *s, struct fs_context *fc)
 #else
 #define u26_sb_bdev_get(dev, mode, fc) blkdev_get_by_dev(dev, mode, (fc)->fs_type)
 #define u26_sb_bdev_put(bdev, mode, fc) blkdev_put(bdev, mode)
+#endif
+
+#ifdef U26_OLD_MOUNT
+static int u26_test_data(struct super_block *s, void *fc) { return u26_test_bdev(s, fc); }
+static int u26_set_data(struct super_block *s, void *fc) { return u26_set_bdev(s, fc); }
+#define u26_sget(fc) sget((fc)->fs_type, u26_test_data, u26_set_data, (fc)->sb_flags, fc)
+#else
+#define u26_sget(fc) sget_fc(fc, u26_test_bdev, u26_set_bdev)
 #endif
 
 static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
@@ -731,7 +813,7 @@ static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
 	}
 	fc->sb_flags |= SB_NOSEC;
 	fc->sget_key = bdev;
-	s = sget_fc(fc, u26_test_bdev, u26_set_bdev);
+	s = u26_sget(fc);
 	mutex_unlock(&bdev->bd_fsfreeze_mutex);
 	if (IS_ERR(s)) {
 		u26_sb_bdev_put(bdev, mode, fc);
@@ -831,6 +913,21 @@ static int udf26_load_key(struct fs_context *fc, const char *desc, struct udf26_
 	return 0;
 }
 
+#ifdef U26_OLD_MOUNT
+static int u26_fill_old(struct super_block *sb, void *data, int silent)
+{
+	struct fs_context fc = { .sb_flags = sb->s_flags | (silent ? SB_SILENT : 0) };
+
+	return udf26_fill_super(sb, &fc);
+}
+
+static int get_tree_bdev(struct fs_context *fc, int (*fill)(struct super_block *, struct fs_context *))
+{
+	fc->root = mount_bdev(fc->fs_type, fc->sb_flags, fc->source, NULL, u26_fill_old);
+	return PTR_ERR_OR_ZERO(fc->root);
+}
+#endif
+
 static int udf26_get_tree(struct fs_context *fc)
 {
 	const char *keydesc = fc->fs_private;
@@ -862,6 +959,7 @@ static int udf26_get_tree(struct fs_context *fc)
 	return get_tree_bdev(fc, udf26_fill_super);
 }
 
+#ifndef U26_OLD_MOUNT
 enum { Opt_key };
 
 static const struct fs_parameter_spec udf26_params[] = {
@@ -888,6 +986,7 @@ static void udf26_free_fc(struct fs_context *fc)
 {
 	kfree(fc->fs_private);
 }
+#endif
 
 static void udf26_kill_sb(struct super_block *sb)
 {
@@ -897,11 +996,8 @@ static void udf26_kill_sb(struct super_block *sb)
 	udf26_pkt_detach(dev);
 }
 
-static int udf26_reconfigure(struct fs_context *fc)
+static int udf26_remount(struct super_block *sb, int ro)
 {
-	struct super_block *sb = fc->root->d_sb;
-	int ro = !!(fc->sb_flags & SB_RDONLY);
-
 	sync_filesystem(sb);
 	if (ro == sb_rdonly(sb))
 		return 0;
@@ -910,6 +1006,33 @@ static int udf26_reconfigure(struct fs_context *fc)
 		return 0;
 	}
 	return start_writing(sb) ? -EROFS : 0;
+}
+
+#ifdef U26_OLD_MOUNT
+static int udf26_remount_fs(struct super_block *sb, int *flags, char *data)
+{
+	return udf26_remount(sb, !!(*flags & SB_RDONLY));
+}
+
+static struct dentry *udf26_mount(struct file_system_type *type, int flags, const char *dev, void *data)
+{
+	struct fs_context fc = { .fs_type = type, .source = dev, .sb_flags = flags };
+	char *opts = data, *p;
+	int err;
+
+	while ((p = strsep(&opts, ","))) {
+		if (!strncmp(p, "key=", 4))
+			fc.fs_private = p + 4;
+		else if (*p)
+			return ERR_PTR(invalfc(&fc, "unknown option '%s'", p));
+	}
+	err = udf26_get_tree(&fc);
+	return err ? ERR_PTR(err) : fc.root;
+}
+#else
+static int udf26_reconfigure(struct fs_context *fc)
+{
+	return udf26_remount(fc->root->d_sb, !!(fc->sb_flags & SB_RDONLY));
 }
 
 static const struct fs_context_operations udf26_ctx_ops = {
@@ -924,13 +1047,18 @@ static int udf26_init_fs_context(struct fs_context *fc)
 	fc->ops = &udf26_ctx_ops;
 	return 0;
 }
+#endif
 
 static struct file_system_type udf26_fs_type = {
 	.owner           = THIS_MODULE,
 	.name            = "udf26",
+#ifdef U26_OLD_MOUNT
+	.mount           = udf26_mount,
+#else
 	.init_fs_context = udf26_init_fs_context,
-	.kill_sb         = udf26_kill_sb,
 	.parameters      = udf26_params,
+#endif
+	.kill_sb         = udf26_kill_sb,
 	.fs_flags        = FS_REQUIRES_DEV,
 };
 MODULE_ALIAS_FS("udf26");

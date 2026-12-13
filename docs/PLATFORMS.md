@@ -2,8 +2,8 @@
 
 | Platform | State |
 |----------|-------|
-| Linux (FUSE: udf26fs, tools) | done; Debian packages (Debian 12 and 13) |
-| Linux kernel module (udf26) | Linux 6.1 to 7.4 ([KERNELS.md](KERNELS.md)); 5.10, 4.19, 2.6, 2.4 backports planned |
+| Linux (FUSE: udf26fs, tools) | done; Debian packages (Debian 10 to 13) |
+| Linux kernel module (udf26) | Linux 4.19 to 7.4 ([KERNELS.md](KERNELS.md)); 4.9 and older, 2.6, 2.4 backports planned |
 | Windows | next: a driver with the same LUKS2-compatible encryption |
 | Android | to study |
 

@@ -554,12 +554,21 @@ static int udf26_readpage(struct file *f, struct page *page)
 }
 #endif
 
+#ifdef U26_READAHEAD
 static void udf26_readahead(struct readahead_control *rac)
 {
 	if (UDF26_I(rac->mapping->host)->node.inicb)
 		return;                     /* read_folio copies it */
 	mpage_readahead(rac, udf26_get_block);
 }
+#else
+static int udf26_readpages(struct file *file, struct address_space *m, struct list_head *pages, unsigned int n)
+{
+	if (UDF26_I(m->host)->node.inicb)
+		return 0;                   /* readpage copies it */
+	return mpage_readpages(m, pages, n, udf26_get_block);
+}
+#endif
 
 static int udf26_writepages(struct address_space *mapping, struct writeback_control *wbc)
 {
@@ -616,7 +625,11 @@ const struct address_space_operations udf26_aops = {
 #else
 	.readpage            = udf26_readpage,
 #endif
+#ifdef U26_READAHEAD
 	.readahead           = udf26_readahead,
+#else
+	.readpages           = udf26_readpages,
+#endif
 	.writepages          = udf26_writepages,
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
 	.writepage           = udf26_writepage,

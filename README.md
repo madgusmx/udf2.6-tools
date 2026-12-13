@@ -28,11 +28,11 @@ other UDF drivers.
 |--------|----------|
 | Windows 11 and 10, 64-bit (7 not tried yet) | [udf26-latest-x64.exe](https://www.cdrecord.net/downloads/udf26-latest-x64.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x64.exe.sha256)); not signed, Windows warns |
 | Windows XP SP3 and 7, 32-bit | [udf26-latest-x86.exe](https://www.cdrecord.net/downloads/udf26-latest-x86.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x86.exe.sha256)): a native driver, new; disks, USB sticks and rewritable DVD and BD read and write, write-once discs read only; not signed |
-| Debian 13 and 12 | the signed apt repository, below |
+| Debian 13, 12, 11 and 10 | the signed apt repository, below |
 | **All of them on one disc** | [udf26-latest.iso](https://www.cdrecord.net/downloads/udf26-latest.iso) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest.iso.sha256)), 12 MB: the installers above, the Debian package and the source |
 
 On the ISO, `setup.exe` picks the installer for the Windows it runs on, and
-`sudo sh install.sh` installs the package on Debian 12 or later and its
+`sudo sh install.sh` installs the package on Debian 10 or later and its
 relatives. Burn it, or copy it to a stick, and keep it with your DVD or BD
 drive. **Makers and sellers of drives are welcome to ship it with them**: free
 of charge, as it is, with the source it already carries (GPL-3.0).
@@ -50,7 +50,8 @@ Debian 13 (trixie), 64-bit:
 sudo sh -c 'wget -qO /usr/share/keyrings/cdrecord-net-archive-keyring.gpg http://debian.cdrecord.net/cdrecord-net-archive-keyring.gpg && printf "Types: deb\nURIs: http://debian.cdrecord.net/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/cdrecord-net-archive-keyring.gpg\n" > /etc/apt/sources.list.d/cdrecord-net.sources && apt-get update && apt-get install -y udf26'
 ```
 
-Debian 12 (bookworm), 64-bit or 32-bit (i386):
+Debian 12 (bookworm), 64-bit or 32-bit (i386); for Debian 11 or 10, write
+`bullseye` or `buster` for `bookworm`:
 
 ```bash
 sudo sh -c 'wget -qO /usr/share/keyrings/cdrecord-net-archive-keyring.gpg http://debian.cdrecord.net/cdrecord-net-archive-keyring.gpg && printf "Types: deb\nURIs: http://debian.cdrecord.net/\nSuites: bookworm\nComponents: main\nSigned-By: /usr/share/keyrings/cdrecord-net-archive-keyring.gpg\n" > /etc/apt/sources.list.d/cdrecord-net.sources && apt-get update && apt-get install -y udf26'
@@ -67,11 +68,11 @@ Anywhere else, build from source (see [Building](#building)).
 |--------------|--------|:------:|:------:|:-------:|:------:|:----------:|--------|
 | Debian 13 trixie | 6.12 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Debian 12 bookworm | 6.1 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
-| Debian 11 bullseye | 5.10 | ✅ | 🔜 | ✅ | ✅ | 🔜 | ready, tested on images (VM) |
-| Debian 10 buster | 4.19 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | considered |
+| Debian 11 bullseye | 5.10 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
+| Debian 10 buster | 4.19 | ✅ | ⬜ | ✅ | ✅ | 🔜 | ready, tested on images (VM) |
 | Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
-| Any other on Linux 5.10 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 5.10–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
+| Any other on Linux 4.19 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.19–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2) |
 | Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with DVD-RW and BD-RE (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
 | Windows 10 | | ✅ | ✅ | ✅ | ✅ | 🔜 | 64-bit: works, tested on images (VM, version 1803); 32-bit: the driver of 7 and XP, tested on disks (VM, 22H2) |
@@ -238,8 +239,9 @@ so that it can be carried back to old kernels where FUSE is not an option.
   open
 
 Tested on Debian 13 (Linux 6.12), Kali (Linux 7.2), Debian 12 (Linux
-6.1, 64-bit and 32-bit) and Debian 11 (Linux 5.10). It builds without
-warnings on every series from 5.10 to 7.4 and on what Debian, Ubuntu and Kali ship:
+6.1), Debian 11 (Linux 5.10) and Debian 10 (Linux 4.19), 64-bit and 32-bit
+(Debian 10: 64-bit). It builds without warnings on the series from 4.19 to
+7.4 (5.0 to 5.3 and 5.5 not tried) and on what Debian, Ubuntu and Kali ship:
 [docs/KERNELS.md](docs/KERNELS.md), made again every week by
 `scripts/check-kernels.sh`. What the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and

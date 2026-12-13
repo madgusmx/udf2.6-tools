@@ -27,4 +27,7 @@ struct udf26_crypt {
 int udf26_pkt_attach(const char *path, dev_t *devt, const struct udf26_crypt *crypt, bool ro);
 /* Remove the device udf26_pkt_attach made; false if devt is not one. */
 bool udf26_pkt_detach(dev_t devt);
+/* The MMC profile of the disc in an optical drive (sr); -ENOTTY: not one. */
+struct block_device;
+int udf26_pkt_profile(struct block_device *bdev);
 #endif

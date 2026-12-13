@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh - udf2.6-tools from this disc, on Linux:   sudo sh install.sh
 #
-# Debian 11 and later, and what descends from them (Ubuntu 22.04 and later, Kali...):
+# Debian 10 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
 # the package, with apt, which brings what it needs from the network. Any
 # other system: how to build it from the source, also here.
 set -eu

@@ -2,7 +2,7 @@ udf26 (0.5.21-1) trixie; urgency=high
 
   * Kernel module: data added to a small file written by udf26fs or Windows
     was lost. Fixed.
-  * Debian 11 (Linux 5.10, libfuse 3.10).
+  * Debian 11 and 10 (Linux 5.10 and 4.19, libfuse 3.4 and later).
 
  -- madgusmx <madgusmx@users.noreply.github.com>  Sun, 13 Dec 2026 01:45:00 -0600
 
