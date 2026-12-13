@@ -9,7 +9,7 @@ USB sticks, disks), formats them, and repairs them after a power cut.
 
 WIN64       Windows 7, 10 and 11, 64-bit (on WinFsp, inside the installer)
 WIN32       Windows XP SP3, 7 and 10, 32-bit (its own driver, not signed)
-LINUX       Debian 10 and later and relatives: the package (apt brings
+LINUX       Debian 9 and later and relatives: the package (apt brings
             what it needs to build from the network); the source for the rest
 
 Windows 7, 64-bit: to mount discs it needs two updates of Microsoft's, KB4490628

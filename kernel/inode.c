@@ -747,6 +747,9 @@ const struct inode_operations udf26_file_iops = {
 
 const struct inode_operations udf26_symlink_iops = {
 	.get_link = simple_get_link,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
+	.readlink = generic_readlink,   /* what readlink(2) does by itself later */
+#endif
 	.setattr  = udf26_setattr,
 };
 

@@ -233,7 +233,7 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
             break;
         }
         /* blank or appendable: written once, like a CD-R */
-        __attribute__((fallthrough));
+        /* fall through */
     case MMC_PROF_CD_R:
         in->write_once = true;
         in->write_unit = in->cd_packet = 32;

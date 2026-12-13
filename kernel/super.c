@@ -764,7 +764,7 @@ static int u26_set_bdev(struct super_block *s, struct fs_context *fc)
 {
 	s->s_bdev = fc->sget_key;
 	s->s_dev = s->s_bdev->bd_dev;
-	s->s_bdi = bdi_get(u26_bdev_bdi(s->s_bdev));
+	s->s_bdi = u26_bdev_bdi(s->s_bdev);
 #ifndef U26_NO_SB_STABLE_WRITES
 	if (bdev_stable_writes(s->s_bdev))
 		s->s_iflags |= SB_I_STABLE_WRITES;

@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh - udf2.6-tools from this disc, on Linux:   sudo sh install.sh
 #
-# Debian 10 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
+# Debian 9 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
 # the package, with apt, which brings what it needs from the network. Any
 # other system: how to build it from the source, also here.
 set -eu
@@ -12,7 +12,7 @@ echo "$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"), Linux $(uname -r)
 
 from_source() {
     echo "$1"
-    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later):"
+    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later, or 2.9):"
     echo
     echo "  tar xf '$src' && cd '$(basename "$src" .tar.xz)' && ./setup.sh"
     echo

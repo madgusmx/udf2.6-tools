@@ -7,8 +7,8 @@
   or a change through `mmap`, was lost or took the place of what was there.
   Files the module wrote itself were not affected. Update if you use
   `mount -t udf26`.
-- Debian 11 and 10, and kernels from 4.19 on: the module, and `udf26fs` with
-  libfuse 3.2 or later (it was 3.12).
+- Debian 11, 10 and 9, and kernels from 4.9 on: the module, and `udf26fs` with
+  libfuse 3.2 or later (it was 3.12), or with 2.9 where there is no other.
 - Windows 7, 64-bit: tested; the installer and the README say which two
   updates of Microsoft's it needs. Windows 10, 32-bit: the native driver,
   tested.

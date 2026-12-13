@@ -34,7 +34,8 @@ DOCDIR := $(PREFIX)/share/doc/$(PROJECT_NAME)
 
 # pkg-config for FUSE
 PKG_CONFIG ?= pkg-config
-FUSE_PKG := fuse3
+# libfuse 3, or 2.9 where there is no other (Debian 9 and older)
+FUSE_PKG := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 
 # ============================================================================
 # Compiler Flags
@@ -47,8 +48,8 @@ INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
 CFLAGS += $(INCLUDES)
 CFLAGS += -DUDF_VERSION='"$(VERSION)"'
-# libfuse's interface: that of 3.12, or the one before (3.2 to 3.11)
-CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) && echo 312 || echo 32)
+# libfuse's interface: that of 3.12, the one before (3.2 to 3.11), or that of 2
+CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) && echo 312 || { $(PKG_CONFIG) --atleast-version=3 $(FUSE_PKG) && echo 32 || echo 26; })
 
 # Linker flags
 LDFLAGS := $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread

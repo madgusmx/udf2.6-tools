@@ -58,8 +58,8 @@ missing_deps() {
     command -v gcc >/dev/null || m="$m gcc"
     command -v make >/dev/null || m="$m make"
     command -v pkg-config >/dev/null || m="$m pkg-config"
-    pkg-config --atleast-version=3.2 fuse3 2>/dev/null || m="$m libfuse3-dev"
-    command -v fusermount3 >/dev/null || m="$m fuse3"
+    pkg-config --atleast-version=3.2 fuse3 2>/dev/null || pkg-config --atleast-version=2.9 fuse 2>/dev/null || m="$m libfuse3-dev"
+    command -v fusermount3 >/dev/null || command -v fusermount >/dev/null || m="$m fuse3"
     echo "$m"
 }
 install_deps() {
@@ -68,7 +68,8 @@ install_deps() {
     [ $DEPS -eq 1 ] || die "missing:$m (and --no-deps given)"
     echo "  ...   installing:$m"
     case "$(pm)" in
-        apt)    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential pkg-config libfuse3-dev fuse3 ;;
+        apt)    apt-get update -qq && { DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential pkg-config libfuse3-dev fuse3 ||
+                DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential pkg-config libfuse-dev fuse; } ;;
         dnf)    dnf install -y -q gcc make pkgconf-pkg-config fuse3-devel fuse3 ;;
         zypper) zypper -n -q install gcc make pkg-config fuse3-devel fuse3 ;;
         pacman) pacman -S --needed --noconfirm gcc make pkgconf fuse3 ;;

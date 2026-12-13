@@ -9,6 +9,7 @@ ccflags-y += $(if $(shell grep -s simple_inode_init_ts $(srctree)/include/linux/
 # krealloc_array: 5.11, and some 5.10.y
 ccflags-y += $(if $(shell grep -s krealloc_array $(srctree)/include/linux/slab.h),-DU26_HAVE_KREALLOC_ARRAY)
 ccflags-y += $(if $(shell grep -s sysfs_emit_at $(srctree)/include/linux/sysfs.h),-DU26_HAVE_SYSFS_EMIT)
+ccflags-y += $(if $(shell grep -s d_instantiate_new $(srctree)/include/linux/dcache.h),-DU26_HAVE_D_INSTANTIATE_NEW)
 # kernels before 5.18 are C89 by default; the glue here is C11
 ccflags-y += -std=gnu11 -Wno-declaration-after-statement
 CFLAGS_udf26_core.o := -std=gnu89 -Wdeclaration-after-statement

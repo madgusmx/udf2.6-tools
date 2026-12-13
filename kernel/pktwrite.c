@@ -39,7 +39,7 @@
  * read-only on discs it cannot write.
  *
  * Written for the udf26 project; the MMC behaviour follows the MMC-6
- * specification. Linux 4.19 or later (udf26_compat.h).
+ * specification. Linux 4.9 or later (udf26_compat.h).
  */
 #include <linux/module.h>
 #include <linux/version.h>
@@ -54,10 +54,14 @@
 #include <linux/workqueue.h>
 #include <linux/major.h>
 #include <linux/wait.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
 #include <linux/sched/mm.h>
+#else
+#include <linux/sched.h>
+#endif
 #include <scsi/scsi_cmnd.h>
 #include <scsi/scsi_device.h>
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
 #include <scsi/scsi_request.h>
 #endif
 #include <crypto/skcipher.h>
@@ -154,6 +158,7 @@ struct pw_dev {
 	struct page *scratch[PW_MAX_PACKET * PW_BS / PAGE_SIZE];
 	u8 *vbuf;                               /* one packet, read back to verify */
 	bool no_verify;                         /* the drive refuses reads with FUA */
+	u8 sbuf[SCSI_SENSE_BUFFERSIZE];         /* where an old kernel leaves the sense data */
 	u8 sense[3];                            /* of the last failed MMC command */
 
 	u64 packets_written, blocks_gathered, rmw_reads;
@@ -186,14 +191,45 @@ struct pw_dev {
 static int pw_major;
 static DEFINE_MUTEX(pw_ctl);
 static struct pw_dev *pw_devs[PW_MAX_DEVS];
-static struct bio_set pw_bs;
+/* 4.18: a bio_set is not always on its own memory */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+static struct bio_set pw_bs_mem;
+#define pw_bs (&pw_bs_mem)
+static int pw_bs_init(void) { return bioset_init(pw_bs, BIO_POOL_SIZE, 0, 0); }
+static void pw_bs_exit(void) { bioset_exit(pw_bs); }
+#else
+static struct bio_set *pw_bs;
+static int pw_bs_init(void)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)
+	pw_bs = bioset_create(BIO_POOL_SIZE, 0, 0);
+#else
+	pw_bs = bioset_create(BIO_POOL_SIZE, 0);
+#endif
+	return pw_bs ? 0 : -ENOMEM;
+}
+static void pw_bs_exit(void) { bioset_free(pw_bs); }
+#endif
 
 /* ---------- MMC commands to the drive below ---------- */
 
 /* A request with a SCSI command, sent once; its result and sense data. Up to
- * 5.17 the command is in a struct scsi_request, then in the scsi_cmnd. */
-static struct request *u26_scsi_request(struct request_queue *q, bool out, const u8 *cdb, unsigned int len)
+ * 4.10 the command is in the request (and the sense data where it says:
+ * sbuf), up to 5.17 in a struct scsi_request, then in the scsi_cmnd. */
+static struct request *u26_scsi_request(struct request_queue *q, bool out, const u8 *cdb, unsigned int len, u8 *sbuf)
 {
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
+	struct request *rq = blk_get_request(q, out ? WRITE : READ, GFP_KERNEL);
+
+	if (!IS_ERR(rq)) {
+		blk_rq_set_block_pc(rq);
+		memcpy(rq->cmd, cdb, len);
+		rq->cmd_len = len;
+		rq->retries = 1;
+		rq->sense = sbuf;
+	}
+	return rq;
+#else
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)
 	struct request *rq = scsi_alloc_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
 
@@ -209,17 +245,38 @@ static struct request *u26_scsi_request(struct request_queue *q, bool out, const
 	struct request *rq = scsi_alloc_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
 	struct request *rq = blk_get_request(q, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
-#else
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
 	struct request *rq = blk_get_request(q, out ? REQ_OP_SCSI_OUT : REQ_OP_SCSI_IN, 0);
+#else
+	struct request *rq = blk_get_request(q, out ? REQ_OP_SCSI_OUT : REQ_OP_SCSI_IN, GFP_KERNEL);
 #endif
 
 	if (!IS_ERR(rq)) {
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
+		scsi_req_init(rq);
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+		scsi_req_init(scsi_req(rq));
+#endif
 		memcpy(scsi_req(rq)->cmd, cdb, len);
 		scsi_req(rq)->cmd_len = len;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
 		scsi_req(rq)->retries = 1;
+#else
+		rq->retries = 1;
+#endif
 	}
 #endif
 	return rq;
+#endif
+}
+
+static void u26_scsi_free(struct request *rq)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+	blk_mq_free_request(rq);
+#else
+	blk_put_request(rq);                    /* the queue may not be a multi-queue one */
+#endif
 }
 
 static int u26_scsi_execute(struct request *rq, const u8 **sense)
@@ -234,6 +291,12 @@ static int u26_scsi_execute(struct request *rq, const u8 **sense)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)
 	*sense = ((struct scsi_cmnd *)blk_mq_rq_to_pdu(rq))->sense_buffer;
 	return ((struct scsi_cmnd *)blk_mq_rq_to_pdu(rq))->result;
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
+	*sense = rq->sense;
+	return rq->errors;
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
+	*sense = scsi_req(rq)->sense;
+	return rq->errors;
 #else
 	*sense = scsi_req(rq)->sense;
 	return scsi_req(rq)->result;
@@ -251,7 +314,7 @@ static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool
 	if (!pw->lower)
 		return -ENODEV;                 /* released: the disc is gone */
 	q = bdev_get_queue(pw->lower);
-	rq = u26_scsi_request(q, out, cdb, cdb_len);
+	rq = u26_scsi_request(q, out, cdb, cdb_len, pw->sbuf);
 	if (IS_ERR(rq))
 		return PTR_ERR(rq);
 	rq->timeout = timeout;
@@ -269,7 +332,7 @@ static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool
 			err = -EIO;
 		}
 	}
-	blk_mq_free_request(rq);
+	u26_scsi_free(rq);
 	return err;
 }
 
@@ -1004,7 +1067,7 @@ static blk_status_t pw_encrypt_written(struct pw_dev *pw, u64 blk, u64 nblk)
 /* a read of the encrypted area: from the disc, decrypted into the bio */
 static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u64 nblk)
 {
-	struct bio *clone = u26_bio_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
+	struct bio *clone = u26_bio_clone(pw->lower, bio, GFP_NOIO, pw_bs);
 	struct bvec_iter iter;
 	struct bio_vec bv;
 	unsigned int at = 0;
@@ -1150,7 +1213,7 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 			st = pw_read_wait(pw, bio, blk, nblk);
 			break;
 		}
-		clone = u26_bio_clone(pw->lower, bio, GFP_NOIO, &pw_bs);
+		clone = u26_bio_clone(pw->lower, bio, GFP_NOIO, pw_bs);
 		if (!clone) {
 			st = BLK_STS_RESOURCE;
 			break;
@@ -1553,6 +1616,7 @@ static ssize_t stats_show(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struc
 static CLASS_ATTR_RO(devices);
 static CLASS_ATTR_RO(stats);
 
+#ifndef U26_CLASS_FILES
 static struct attribute *pw_class_attrs[] = {
 	&class_attr_add.attr,
 	&class_attr_remove.attr,
@@ -1566,6 +1630,23 @@ static struct class pw_class = {
 	.name = "pktwrite",
 	.class_groups = pw_class_groups,
 };
+#define pw_class_register() class_register(&pw_class)
+#else
+static struct class pw_class = { .name = "pktwrite", .owner = THIS_MODULE };
+static int pw_class_register(void)
+{
+	int err = class_register(&pw_class);
+
+	if (err)
+		return err;
+	if ((err = class_create_file(&pw_class, &class_attr_add)) ||
+	    (err = class_create_file(&pw_class, &class_attr_remove)) ||
+	    (err = class_create_file(&pw_class, &class_attr_devices)) ||
+	    (err = class_create_file(&pw_class, &class_attr_stats)))
+		class_unregister(&pw_class);    /* its files go with it */
+	return err;
+}
+#endif
 
 /* ---------- for udf26 ---------- */
 
@@ -1629,19 +1710,19 @@ bool udf26_pkt_detach(dev_t devt)
 
 int udf26_pkt_init(void)
 {
-	int err = bioset_init(&pw_bs, BIO_POOL_SIZE, 0, 0);
+	int err = pw_bs_init();
 
 	if (err)
 		return err;
 	pw_major = register_blkdev(0, "pktwrite");
 	if (pw_major < 0) {
-		bioset_exit(&pw_bs);
+		pw_bs_exit();
 		return pw_major;
 	}
-	err = class_register(&pw_class);
+	err = pw_class_register();
 	if (err) {
 		unregister_blkdev(pw_major, "pktwrite");
-		bioset_exit(&pw_bs);
+		pw_bs_exit();
 	}
 	return err;
 }
@@ -1658,5 +1739,5 @@ void udf26_pkt_exit(void)
 	mutex_unlock(&pw_ctl);
 	class_unregister(&pw_class);
 	unregister_blkdev(pw_major, "pktwrite");
-	bioset_exit(&pw_bs);
+	pw_bs_exit();
 }

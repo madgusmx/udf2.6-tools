@@ -11,7 +11,7 @@
  * Part of the UDF FUSE driver. License: GPL-3.0.
  */
 
-#ifndef FUSE_USE_VERSION            /* the Makefile says: 32 with a libfuse older than 3.12 */
+#ifndef FUSE_USE_VERSION            /* the Makefile says: 32 before libfuse 3.12, 26 with libfuse 2 */
 #define FUSE_USE_VERSION 312
 #endif
 
@@ -38,6 +38,9 @@
 #include "udf_dev.h"
 #include "udf_fs.h"
 #include "udf_mon.h"
+#if FUSE_USE_VERSION < 30
+#include "fuse2.h"
+#endif
 
 #ifndef UDF_VERSION
 #define UDF_VERSION "0.4.0"
@@ -98,6 +101,10 @@ static void op_init(void *userdata, struct fuse_conn_info *conn)
         conn->want &= ~FUSE_CAP_SPLICE_READ;
     conn->max_write = MAX_IO;
     conn->max_readahead = MAX_IO;
+#if FUSE_USE_VERSION < 30
+    conn->want |= conn->capable & FUSE_CAP_BIG_WRITES;      /* always so in libfuse 3 */
+    conn->async_read = !g_sync_read;
+#endif
     if (g_sync_read)
         conn->want &= ~FUSE_CAP_ASYNC_READ;
     else if (conn->capable & FUSE_CAP_ASYNC_READ)
@@ -120,7 +127,13 @@ static void op_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
     reply_entry(req, err, &st);
 }
 
-static void op_forget(fuse_req_t req, fuse_ino_t ino, uint64_t n)
+#if FUSE_USE_VERSION < 30
+typedef unsigned long forget_t;
+#else
+typedef uint64_t forget_t;
+#endif
+
+static void op_forget(fuse_req_t req, fuse_ino_t ino, forget_t n)
 {
     udf_mon_op(MON_FORGET);
     udf_fs_forget(g_fs, ino_in(ino), n);
@@ -230,6 +243,13 @@ static void op_rename(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_
     udf_mon_op(MON_RENAME);
     fuse_reply_err(req, -udf_fs_rename(g_fs, ino_in(parent), name, ino_in(newparent), newname, flags));
 }
+#if FUSE_USE_VERSION < 30
+static void op_rename2(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_ino_t newparent, const char *newname)
+{
+    op_rename(req, parent, name, newparent, newname, 0);
+}
+#define op_rename op_rename2
+#endif
 
 static void op_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 {
@@ -494,7 +514,9 @@ static const struct fuse_opt OPT_SPEC[] = {
     FUSE_OPT_END
 };
 
+#if FUSE_USE_VERSION >= 30
 static char *g_mountpoint;
+#endif
 
 static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outargs)
 {
@@ -734,6 +756,8 @@ int main(int argc, char **argv)
         fuse_loop_cfg_set_max_threads(lc, 16);
         rc = fuse_session_loop_mt(se, lc) ? 1 : 0;
         fuse_loop_cfg_destroy(lc);
+#elif FUSE_USE_VERSION < 30
+        rc = fuse_session_loop_mt(se) ? 1 : 0;
 #else
         struct fuse_loop_config lc = { .clone_fd = 0, .max_idle_threads = 10 };
         rc = fuse_session_loop_mt(se, &lc) ? 1 : 0;

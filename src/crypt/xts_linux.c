@@ -16,8 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -88,6 +89,7 @@ static int one_unit(udf_xts_t *x, int encrypt, uint64_t tweak, uint8_t *p, unsig
     struct msghdr msg;
     struct cmsghdr *cm;
     struct af_alg_iv *iv;
+    uint32_t op = encrypt ? ALG_OP_ENCRYPT : ALG_OP_DECRYPT;
     struct iovec io = { p, n };
     ssize_t r;
     int i;
@@ -102,7 +104,7 @@ static int one_unit(udf_xts_t *x, int encrypt, uint64_t tweak, uint8_t *p, unsig
     cm->cmsg_level = SOL_ALG;
     cm->cmsg_type = ALG_SET_OP;
     cm->cmsg_len = CMSG_LEN(sizeof(uint32_t));
-    *(uint32_t *)(void *)CMSG_DATA(cm) = encrypt ? ALG_OP_ENCRYPT : ALG_OP_DECRYPT;
+    memcpy(CMSG_DATA(cm), &op, sizeof(op));
     cm = CMSG_NXTHDR(&msg, cm);
     cm->cmsg_level = SOL_ALG;
     cm->cmsg_type = ALG_SET_IV;
@@ -131,20 +133,47 @@ int udf_xts_crypt(udf_xts_t *x, int encrypt, uint64_t sector, unsigned unit, uin
     return err;
 }
 
+/* glibc has getrandom since 2.25, Linux since 3.17. Before: /dev/urandom,
+ * once /dev/random says that the kernel has gathered enough to start. */
 int udf_crypt_random(void *buf, size_t n)
 {
     uint8_t *p = buf;
-    while (n) {
-        ssize_t r = getrandom(p, n, 0);
-        if (r < 0) {
-            if (errno == EINTR)
-                continue;
-            return -errno;
+    int fd = -1, err = 0;
+
+    while (n && !err) {
+        ssize_t r = -1;
+
+        errno = ENOSYS;
+#ifdef SYS_getrandom
+        if (fd < 0)
+            r = syscall(SYS_getrandom, p, n, 0);
+#endif
+        if (r < 0 && errno == ENOSYS && fd < 0) {
+            struct pollfd seeded = { .fd = open("/dev/random", O_RDONLY | O_CLOEXEC), .events = POLLIN };
+
+            if (seeded.fd >= 0) {
+                while (poll(&seeded, 1, -1) < 0 && errno == EINTR)
+                    ;
+                close(seeded.fd);
+            }
+            fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+            if (fd < 0)
+                return -errno;
         }
-        p += r;
-        n -= (size_t)r;
+        if (fd >= 0)
+            r = read(fd, p, n);
+        if (r > 0) {
+            p += r;
+            n -= (size_t)r;
+        } else if (r == 0) {
+            err = -EIO;
+        } else if (errno != EINTR) {
+            err = -errno;
+        }
     }
-    return 0;
+    if (fd >= 0)
+        close(fd);
+    return err;
 }
 
 static int tty_line(const char *prompt, char *buf, size_t size)

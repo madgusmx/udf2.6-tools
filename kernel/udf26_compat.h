@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * udf26_compat.h - one source for the kernels udf26 is built on: what moved
- * in the VFS and the block layer between Linux 4.19 (Debian 10) and the
+ * in the VFS and the block layer between Linux 4.9 (Debian 9) and the
  * current kernels is named once here.
  *
- * Supported: 4.19 or later, without gaps (tests/vm/build-matrix.sh builds it
+ * Supported: 4.9 or later, without gaps (tests/vm/build-matrix.sh builds it
  * against every version).
  */
 #ifndef UDF26_COMPAT_H
@@ -17,11 +17,20 @@
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
-#error "udf26: Linux 4.19 or later is needed by this branch"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
+#error "udf26: Linux 4.9 or later is needed by this branch"
 #endif
 
 /* ---- the VFS ---- */
+
+/* 4.18: the times of an inode are timespec64 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
+#define U26_TS(t) (t)
+#define U26_TS64(t) (t)
+#else
+#define U26_TS(t) timespec64_to_timespec(t)
+#define U26_TS64(t) timespec_to_timespec64(t)
+#endif
 
 /* 6.3: the id mapping of the mount is a struct mnt_idmap; 7.4: a const one */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
@@ -59,14 +68,69 @@ typedef struct user_namespace u26_idmap;
 
 /* 5.11, and some 5.10.y (Kbuild looks) */
 #ifndef U26_HAVE_KREALLOC_ARRAY
-#include <linux/overflow.h>
 #include <linux/slab.h>
 static inline void *krealloc_array(void *p, size_t n, size_t size, gfp_t gfp)
 {
-	size_t bytes;
-
-	return check_mul_overflow(n, size, &bytes) ? NULL : krealloc(p, bytes, gfp);
+	return size && n > SIZE_MAX / size ? NULL : krealloc(p, n * size, gfp);
 }
+#endif
+
+/* 4.14: the flags of a super block are not those of mount(2) */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+#ifndef SB_RDONLY
+#define SB_RDONLY MS_RDONLY
+#define SB_SILENT MS_SILENT
+#define SB_NOSEC  MS_NOSEC
+#define SB_ACTIVE MS_ACTIVE
+#endif
+#define sb_rdonly(sb) (((sb)->s_flags & MS_RDONLY) != 0)
+#endif
+
+/* 4.12: memory from kmalloc or else from vmalloc */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
+#include <linux/slab.h>
+#include <linux/vmalloc.h>
+static inline void *kvmalloc(size_t size, gfp_t gfp)
+{
+	void *p = kmalloc(size, gfp | __GFP_NOWARN | __GFP_NORETRY);
+
+	return p ? p : __vmalloc(size, gfp | __GFP_HIGHMEM, PAGE_KERNEL);
+}
+static inline void *kvmalloc_array(size_t n, size_t size, gfp_t gfp)
+{
+	return size && n > SIZE_MAX / size ? NULL : kvmalloc(n * size, gfp);
+}
+#define kvzalloc(size, gfp) kvmalloc(size, (gfp) | __GFP_ZERO)
+#endif
+
+/* 4.19: an inode being made that will not be */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
+static inline void u26_discard_new_inode(struct inode *in)
+{
+	unlock_new_inode(in);
+	iput(in);
+}
+#define discard_new_inode(in) u26_discard_new_inode(in)
+#endif
+
+/* 4.17, and the stable series (Kbuild looks): its name and the end of its making at once */
+#ifndef U26_HAVE_D_INSTANTIATE_NEW
+static inline void d_instantiate_new(struct dentry *de, struct inode *in)
+{
+	unlock_new_inode(in);
+	d_instantiate(de, in);
+}
+#endif
+
+/* 4.13: errors of the writeback seen by each open file */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
+#define file_write_and_wait_range(f, from, to) filemap_write_and_wait_range((f)->f_mapping, from, to)
+#endif
+
+/* 4.11: the key's contents by this name, with its semaphore held */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
+#define user_key_payload_locked(key) \
+	((const struct user_key_payload *)rcu_dereference_protected((key)->payload.rcu_data0, rwsem_is_locked(&(key)->sem)))
 #endif
 
 /* 5.18: inodes come from the super block's own lists */
@@ -76,10 +140,10 @@ static inline void *krealloc_array(void *p, size_t n, size_t size, gfp_t gfp)
 
 /* the ctime accessors: 6.6, and whatever stable kernel took them (Kbuild looks) */
 #ifndef U26_HAVE_CTIME
-static inline struct timespec64 inode_get_ctime(const struct inode *in) { return in->i_ctime; }
+static inline struct timespec64 inode_get_ctime(const struct inode *in) { return U26_TS64(in->i_ctime); }
 static inline struct timespec64 inode_set_ctime_to_ts(struct inode *in, struct timespec64 ts)
 {
-	in->i_ctime = ts;
+	in->i_ctime = U26_TS(ts);
 	return ts;
 }
 static inline struct timespec64 inode_set_ctime_current(struct inode *in)
@@ -90,24 +154,24 @@ static inline struct timespec64 inode_set_ctime_current(struct inode *in)
 
 /* the same for atime and mtime: 6.7, and 6.6.y */
 #ifndef U26_HAVE_AMTIME
-static inline struct timespec64 inode_get_atime(const struct inode *in) { return in->i_atime; }
-static inline struct timespec64 inode_get_mtime(const struct inode *in) { return in->i_mtime; }
+static inline struct timespec64 inode_get_atime(const struct inode *in) { return U26_TS64(in->i_atime); }
+static inline struct timespec64 inode_get_mtime(const struct inode *in) { return U26_TS64(in->i_mtime); }
 static inline struct timespec64 inode_set_atime_to_ts(struct inode *in, struct timespec64 ts)
 {
-	in->i_atime = ts;
+	in->i_atime = U26_TS(ts);
 	return ts;
 }
 static inline struct timespec64 inode_set_mtime_to_ts(struct inode *in, struct timespec64 ts)
 {
-	in->i_mtime = ts;
+	in->i_mtime = U26_TS(ts);
 	return ts;
 }
 static inline struct timespec64 simple_inode_init_ts(struct inode *in)
 {
 	struct timespec64 ts = inode_set_ctime_current(in);
 
-	in->i_atime = ts;
-	in->i_mtime = ts;
+	in->i_atime = U26_TS(ts);
+	in->i_mtime = U26_TS(ts);
 	return ts;
 }
 #endif
@@ -166,6 +230,9 @@ typedef struct file u26_wbfile;
 
 /* ---- the block layer ---- */
 
+#ifndef SECTOR_SHIFT                            /* 4.17 */
+#define SECTOR_SHIFT 9
+#endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
 #define submit_bio_noacct(bio) generic_make_request(bio)
 #define kfree_sensitive(p) kzfree(p)
@@ -180,11 +247,49 @@ static inline loff_t u26_bdev_bytes(struct block_device *b) { return i_size_read
 #define bdev_nr_sectors(b) ((sector_t)(bdev_nr_bytes(b) >> SECTOR_SHIFT))
 #endif
 
-/* 5.15: the backing device is the disk's */
+/* 5.15: the backing device is the disk's; 4.12: counted by who uses it */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
-#define u26_bdev_bdi(b) ((b)->bd_disk->bdi)
+#define u26_bdev_bdi(b) bdi_get((b)->bd_disk->bdi)
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
+#define u26_bdev_bdi(b) bdi_get((b)->bd_bdi)
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
+#define u26_bdev_bdi(b) (bdev_get_queue(b)->backing_dev_info)
 #else
-#define u26_bdev_bdi(b) ((b)->bd_bdi)
+#define u26_bdev_bdi(b) (&bdev_get_queue(b)->backing_dev_info)
+#endif
+
+/* 4.10: what the cache of the device has of blocks that get a new use */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
+#define clean_bdev_aliases(b, block, n) unmap_underlying_metadata(b, block)     /* n is 1 here */
+#endif
+
+/* 4.14: a bio names disk and partition (until 5.12) */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+#define bio_set_dev(bio, b) ((bio)->bi_bdev = (b))
+#endif
+
+/* 4.13: the result of a bio has a type of its own; before, an errno */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
+typedef int blk_status_t;
+#define bi_status bi_error
+#define BLK_STS_OK       0
+#define BLK_STS_IOERR    (-EIO)
+#define BLK_STS_RESOURCE (-ENOMEM)
+#define BLK_STS_NOTSUPP  (-EOPNOTSUPP)
+#define errno_to_blk_status(err) (err)
+#endif
+
+/* 4.18: pages put in a bio that was made with room for them */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)
+#define __bio_add_page(bio, page, len, off) ((void)bio_add_page(bio, page, len, off))
+#endif
+
+/* 4.12: files of a class in groups, with short names for their kinds */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
+#define U26_CLASS_FILES                         /* made one by one */
+#ifndef CLASS_ATTR_WO
+#define CLASS_ATTR_WO(name) struct class_attribute class_attr_##name = __ATTR_WO(name)
+#endif
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
@@ -235,7 +340,12 @@ static inline struct bio *u26_bio_alloc(struct block_device *bdev, unsigned shor
 
 	if (bio) {
 		bio_set_dev(bio, bdev);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0)
 		bio->bi_opf = opf;
+#else
+		/* the operation is in the high bits there; the low ones, flags not used here */
+		bio_set_op_attrs(bio, opf & 7, opf & ~7u);
+#endif
 	}
 	return bio;
 }
@@ -250,7 +360,7 @@ static inline struct bio *u26_bio_clone(struct block_device *bdev, struct bio *b
 #endif
 
 /* 5.12: a bio names its block device, not disk and partition */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0) || LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
 #define u26_bio_disk(bio) ((bio)->bi_bdev->bd_disk)
 #else
 #define u26_bio_disk(bio) ((bio)->bi_disk)
@@ -263,7 +373,13 @@ static inline struct bio *bio_split_to_limits(struct bio *bio)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
 	blk_queue_split(&bio);
 #else
-	blk_queue_split(bio->bi_disk->queue, &bio);
+	struct request_queue *q = u26_bio_disk(bio)->queue;
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)
+	blk_queue_split(q, &bio);
+#else
+	blk_queue_split(q, &bio, q->bio_split);
+#endif
 #endif
 	return bio;
 }
