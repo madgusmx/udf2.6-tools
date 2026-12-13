@@ -70,6 +70,39 @@ void udf_tag_make(uint8_t *desc, uint16_t ident, uint16_t version, uint32_t loca
     desc[TAG_CHECKSUM] = tag_checksum(desc);
 }
 
+static uint32_t fid_fits(const uint8_t *d, uint64_t o, uint64_t size)
+{
+    if (o + FID_IU > size || get16(d + o, TAG_IDENT) != TID_FID)
+        return 0;
+    uint32_t iul = get16(d + o, FID_IU_LEN), nl = d[o + FID_NAME_LEN];
+    if (o + FID_IU + iul + nl > size)
+        return 0;
+    return (uint32_t)fid_size(iul, nl);
+}
+
+uint32_t udf_fid_at(const uint8_t *d, uint64_t o, uint64_t size, bool *sound)
+{
+    uint32_t len = fid_fits(d, o, size);
+    if (!len)
+        return 0;
+    uint64_t left = size - o;
+    bool ok = udf_tag_ok(d + o, left > 65536 ? 65536 : (size_t)left, TID_FID, get32(d + o, TAG_LOCATION));
+    if (sound)
+        *sound = ok;
+    if (ok || o + len + FID_IU > size || fid_fits(d, o + len, size))
+        return len;
+    return 0;
+}
+
+uint64_t udf_fid_next(const uint8_t *d, uint64_t o, uint64_t size)
+{
+    bool ok;
+    for (o = (o + 4) & ~(uint64_t)3; o + FID_IU <= size; o += 4)
+        if (get16(d + o, TAG_IDENT) == TID_FID && udf_fid_at(d, o, size, &ok) && ok)
+            return o;
+    return size;
+}
+
 bool udf_regid_is(const uint8_t *regid, const char *id)
 {
     size_t n = strlen(id);

@@ -180,16 +180,16 @@ int fs_dir_load(udf_fs_t *fs, udf_inode_t *d)
     uint64_t o = 0;
     while (o + FID_IU <= d->size) {
         uint8_t *f = data + o;
-        if (get16(f, TAG_IDENT) != TID_FID) {
-            fprintf(stderr, "udf: bad directory entry at offset %llu in directory %u:%u\n",
-                    (unsigned long long)o, d->icb.pref, d->icb.lbn);
-            break;
+        uint32_t len = udf_fid_at(data, o, d->size, NULL);
+        if (!len) {
+            uint64_t n = udf_fid_next(data, o, d->size);
+            fprintf(stderr, "udf: directory %u:%u is damaged at bytes %llu-%llu (fsck.udf26 repairs it)\n",
+                    d->icb.pref, d->icb.lbn, (unsigned long long)o, (unsigned long long)n - 1);
+            o = n;
+            continue;
         }
         uint16_t iul = get16(f, FID_IU_LEN);
         uint8_t nl = f[FID_NAME_LEN], ch = f[FID_CHARS];
-        size_t len = fid_size(iul, nl);
-        if (o + FID_IU + iul + nl > d->size)
-            break;
         udf_lbaddr_t icb;
         udf_lbaddr_get(f + FID_ICB + 4, &icb);
         if (ch & FIDC_PARENT) {
@@ -366,6 +366,8 @@ int fs_dir_reserve(udf_fs_t *fs, udf_inode_t *d)
                 d->ext.n--;
         }
     }
+    if (d->inl && get16(d->raw, TAG_IDENT))     /* (an entry never recorded has nothing to lose) */
+        d->dir_moved = true;
     d->inl = false;
     return fs_inode_reserve_ads(fs, d);
 }
@@ -376,12 +378,12 @@ int fs_dir_reserve(udf_fs_t *fs, udf_inode_t *d)
 
 static size_t put_fid(uint8_t *f, uint8_t chars, udf_lbaddr_t icb, uint16_t ad_flags, uint32_t uniq,
                       uint16_t version, const uint8_t *iu, uint16_t iul, const uint8_t *name,
-                      uint8_t nl, uint32_t loc, uint32_t bs, uint16_t tagver)
+                      uint8_t nl, uint32_t loc, uint32_t bs, uint16_t tagver, uint16_t serial)
 {
     size_t len = fid_size(iul, nl);
     memset(f, 0, len);
     put16(f, TAG_VERSION, tagver);
-    put16(f, TAG_SERIAL, 1);
+    put16(f, TAG_SERIAL, serial);
     put16(f, FID_VERSION, version ? version : 1);
     f[FID_CHARS] = chars;
     f[FID_NAME_LEN] = nl;
@@ -430,7 +432,7 @@ int fs_dir_store(udf_fs_t *fs, udf_inode_t *d)
     udf_inode_t *par = fs_iget_ino(fs, fs_ino_of(fs, d->parent));
     uint32_t puniq = par ? (uint32_t)par->uniq : 0;
     o += put_fid(buf + o, FIDC_DIRECTORY | FIDC_PARENT, d->parent, 0, puniq, 1, NULL, 0, NULL, 0,
-                 stream_lbn(fs, d, o), bs, tv);
+                 stream_lbn(fs, d, o), bs, tv, fs->vol->serial);
     for (uint32_t i = 0; i < d->nents; i++) {
         udf_dirent_t *e = d->ents[i];
         uint8_t name[NAME_MAX_CS0 + 1];
@@ -438,7 +440,7 @@ int fs_dir_store(udf_fs_t *fs, udf_inode_t *d)
         if (nl < 0)
             nl = 0;
         o += put_fid(buf + o, e->chars, e->icb, e->ad_flags, e->uniq, e->version, e->iu, e->iu_len,
-                     name, (uint8_t)nl, stream_lbn(fs, d, o), bs, tv);
+                     name, (uint8_t)nl, stream_lbn(fs, d, o), bs, tv, fs->vol->serial);
     }
     int err = 0;
     if (d->inl) {
@@ -453,13 +455,13 @@ int fs_dir_store(udf_fs_t *fs, udf_inode_t *d)
             uint64_t left = (size - pos + bs - 1) / bs;
             uint32_t n = left < nb ? (uint32_t)left : nb;
             err = udf_vol_write(fs->vol, d->ext.v[i].loc.pref, d->ext.v[i].loc.lbn, n, buf + pos,
-                                UDF_BC_META);
+                                d->dir_moved ? UDF_BC_DATA : UDF_BC_META);
             pos += (uint64_t)nb * bs;
         }
         free(buf);
         d->size = size;
     }
     if (!err)
-        d->dir_dirty = false;
+        d->dir_dirty = d->dir_moved = false;
     return err;
 }

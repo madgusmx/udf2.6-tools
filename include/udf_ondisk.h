@@ -344,6 +344,16 @@ int  udf_utf8_to_cs0(const char *in, uint8_t *out, size_t out_size);
 int  udf_dstring_decode(const uint8_t *p, size_t field_len, char *out, size_t out_size);
 void udf_dstring_encode(uint8_t *p, size_t field_len, const char *utf8);
 
+/*
+ * Directory streams (4/14.4). udf_fid_at: length of the File Identifier
+ * Descriptor at d[o], or 0 if there is none; *sound (may be NULL): its
+ * checksum and CRC are right too. One that is not sound is still taken when
+ * what follows it is another one or the end. udf_fid_next: the offset of the
+ * next sound one after a damaged stretch, or `size`.
+ */
+uint32_t udf_fid_at(const uint8_t *d, uint64_t o, uint64_t size, bool *sound);
+uint64_t udf_fid_next(const uint8_t *d, uint64_t o, uint64_t size);
+
 /* Allocation descriptors */
 static inline void udf_lbaddr_get(const uint8_t *p, udf_lbaddr_t *a) { a->lbn = get32(p, 0); a->pref = get16(p, 4); }
 static inline void udf_lbaddr_put(uint8_t *p, udf_lbaddr_t a) { put32(p, 0, a.lbn); put16(p, 4, a.pref); }

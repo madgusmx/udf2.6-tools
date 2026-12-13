@@ -551,7 +551,8 @@ int main(int argc, char **argv)
                L.mvds, L.rvds, L.lvid, L.anchor2);
         if (L.open_end)
             printf("  medium written in order (quick-formatted DVD-RW): it fills as it is used;\n"
-                   "  other systems read it once it is written to the end\n");
+                   "  other systems and drives may take it for an unfinished sequential disc until\n"
+                   "  its session is closed: udf-drive --close %s (or udf26fs -o close)\n", path);
         if (L.sparable)
             printf("  sparable            %u spare packets of 32 blocks at %u; sparing tables at %u and %u\n",
                    L.spare_blocks / 32, L.spare_start, L.stable_loc[0], L.stable_loc[1]);

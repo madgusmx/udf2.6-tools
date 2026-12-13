@@ -554,6 +554,7 @@ static int read_vds(udf_vol_t *vol, uint32_t loc, uint32_t len, uint8_t *buf)
 static int parse_lvd(udf_vol_t *vol)
 {
     const uint8_t *l = vol->lvd;
+    vol->serial = get16(l, TAG_SERIAL);
     if (get32(l, LVD_BLOCK_SIZE) != vol->bs) {
         vlog("logical block size %u does not match %u", get32(l, LVD_BLOCK_SIZE), vol->bs);
         return -EINVAL;
@@ -592,7 +593,7 @@ static int parse_lvd(udf_vol_t *vol)
                 pm->bitmap_lbn = get32(m, PMM_BITMAP_FILE);
                 pm->alloc_unit = get32(m, PMM_ALLOC_UNIT);
                 pm->align_unit = get16(m, PMM_ALIGN_UNIT);
-                pm->duplicate = m[PMM_FLAGS] & 1;
+                pm->duplicate = pm->dup_flag = m[PMM_FLAGS] & 1;
                 vol->meta_pref = (int)i;
             } else if (udf_regid_is(m + PM2_TYPE_ID, ID_UDF_VIRTUAL)) {
                 pm->kind = PM_VIRTUAL;
@@ -711,6 +712,48 @@ static int read_lvid(udf_vol_t *vol, uint8_t *buf)
     return 0;
 }
 
+/*
+ * opt->check: the integrity descriptor is lost. One is made up in RAM, open,
+ * with no counts (the check finds them), to be written over the first block
+ * of the sequence.
+ */
+static int make_lvid(udf_vol_t *vol)
+{
+    uint32_t np = (uint32_t)vol->npmaps;
+    size_t iu = LVID_TABLES + (size_t)8 * np;
+    if (!vol->lvid_seq_len || iu + LVIDIU_SIZE > vol->bs)
+        return -EIO;
+    uint8_t *d = calloc(1, vol->bs);
+    if (!d)
+        return -ENOMEM;
+    put16(d, TAG_VERSION, get16(vol->lvd, TAG_VERSION));
+    put16(d, TAG_SERIAL, vol->serial);
+    put16(d, TAG_CRC_LEN, (uint16_t)(iu + LVIDIU_SIZE - TAG_SIZE));
+    put32(d, LVID_NUM_PARTS, np);
+    put32(d, LVID_IU_LEN, LVIDIU_SIZE);
+    for (uint32_t i = 0; i < np; i++) {
+        bool phys = vol->pmaps[i].kind == PM_PHYSICAL || vol->pmaps[i].kind == PM_SPARABLE;
+        put32(d, LVID_TABLES + 4 * i, 0xFFFFFFFF);
+        put32(d, LVID_TABLES + 4 * (np + i), phys ? vol->parts[vol->pmaps[i].part].length : 0xFFFFFFFF);
+    }
+    static const uint8_t os[2] = { 4, 5 };
+    udf_regid_set(d + iu + LVIDIU_IMPL_ID, "*udf-fuse", os, 2);
+    uint16_t rev = vol->domain_rev;
+    put16(d, iu + LVIDIU_MIN_READ, rev == 0x0260 ? 0x0250 : rev);
+    put16(d, iu + LVIDIU_MIN_WRITE, rev);
+    put16(d, iu + LVIDIU_MAX_WRITE, rev);
+    free(vol->lvid);
+    vol->lvid = d;
+    vol->lvid_loc = vol->lvid_seq_loc;
+    vol->lvid_open = true;
+    vol->next_unique_id = 16;
+    vol->num_files = vol->num_dirs = 0;
+    vol->min_read = get16(d, iu + LVIDIU_MIN_READ);
+    vol->min_write = vol->max_write = rev;
+    vol->broken |= UDF_BROKEN_LVID;
+    return 0;
+}
+
 static int load_metadata_partition(udf_vol_t *vol, uint8_t *buf)
 {
     udf_pmap_t *pm = &vol->pmaps[vol->meta_pref];
@@ -748,6 +791,9 @@ static int load_metadata_partition(udf_vol_t *vol, uint8_t *buf)
         pm->duplicate = false;
         pm->meta_fe = pm->mirror_fe;
         pm->mirror_fe = NULL;
+        vol->broken |= UDF_BROKEN_META;
+    } else if (err_mirror && pm->mirror_lbn != 0xFFFFFFFF) {
+        vol->broken |= UDF_BROKEN_MIRROR;
     }
     return 0;
 }
@@ -886,7 +932,99 @@ static int bitmap_from_sbd(udf_vol_t *vol, udf_bitmap_t *bm, uint8_t *sbd, uint3
     return 0;
 }
 
-static int load_bitmaps(udf_vol_t *vol, uint8_t *buf)
+/* opt->check: a bitmap that cannot be read: an empty descriptor, every block
+ * "free", for the check to fill in from what the files use. */
+static int make_bitmap(udf_vol_t *vol, udf_bitmap_t *bm, uint32_t nbits, uint32_t lbn, uint16_t pref)
+{
+    uint32_t nbytes = (nbits + 7) / 8, nblk = (SBD_BITMAP + nbytes + vol->bs - 1) / vol->bs;
+    uint8_t *sbd = calloc(nblk, vol->bs);
+    if (!sbd)
+        return -ENOMEM;
+    put16(sbd, TAG_IDENT, TID_SBD);
+    put16(sbd, TAG_VERSION, get16(vol->lvd, TAG_VERSION));
+    put16(sbd, TAG_SERIAL, vol->serial);
+    put16(sbd, TAG_CRC_LEN, 8);
+    put32(sbd, TAG_LOCATION, lbn);
+    put32(sbd, SBD_NUM_BITS, nbits);
+    put32(sbd, SBD_NUM_BYTES, nbytes);
+    for (uint32_t i = 0; i < nbits; i++)
+        sbd[SBD_BITMAP + i / 8] |= (uint8_t)(1u << (i & 7));
+    free(bm->sbd);
+    bm->sbd = NULL;
+    int err = bitmap_from_sbd(vol, bm, sbd, nblk * vol->bs);
+    bm->pref = pref;
+    return err;
+}
+
+static int load_phys_bitmap(udf_vol_t *vol, const udf_part_t *pp)
+{
+    uint16_t pref = (uint16_t)vol->phys_pref;
+    uint32_t nblk = (pp->ubm_bytes + vol->bs - 1) / vol->bs;
+    uint8_t *sbd = malloc((size_t)nblk * vol->bs);
+    if (!sbd)
+        return -ENOMEM;
+    int err = udf_vol_read(vol, pref, pp->ubm_lbn, nblk, sbd);
+    if (err || !udf_tag_ok(sbd, vol->bs, TID_SBD, pp->ubm_lbn)) {
+        free(sbd);
+        vlog("cannot read the space bitmap of partition %u", pp->number);
+        return err ? err : -EIO;
+    }
+    return bitmap_from_sbd(vol, &vol->phys_bm, sbd, nblk * vol->bs);
+}
+
+static int load_meta_bitmap(udf_vol_t *vol, udf_pmap_t *pm, uint8_t *buf)
+{
+    int err;
+    uint16_t ppref = (uint16_t)vol->phys_pref;
+    if ((err = read_fe(vol, ppref, pm->bitmap_lbn, buf)) < 0) {
+        vlog("cannot read the metadata bitmap file");
+        return err;
+    }
+    if (buf[ICB_FILE_TYPE] != FT_METADATA_BITMAP)
+        vlog("warning: metadata bitmap has file type %u", buf[ICB_FILE_TYPE]);
+    uint8_t *data;
+    uint64_t size;
+    if ((err = udf_vol_read_fe_data(vol, buf, ppref, &data, &size)) < 0)
+        return err;
+    /* keep the descriptor in whole blocks: it is written back block by block */
+    uint64_t padded = (size + vol->bs - 1) / vol->bs * vol->bs;
+    uint8_t *p = realloc(data, padded ? padded : vol->bs);
+    if (!p) {
+        free(data);
+        return -ENOMEM;
+    }
+    memset(p + size, 0, padded - size);
+    data = p;
+    if ((err = bitmap_from_sbd(vol, &vol->meta_bm, data, (uint32_t)size)) < 0) {
+        vlog("malformed metadata bitmap");
+        return err;
+    }
+    vol->meta_bm.pref = ppref;
+    size_t off;
+    uint32_t alen;
+    int adt;
+    if (fe_ad_area(buf, vol->bs, &off, &alen, &adt) < 0)
+        return -EIO;
+    /* keep the entry: it is rewritten when the bitmap grows or (if the
+     * bitmap is embedded in it, as Windows does) at every change */
+    if (!(vol->meta_bm.fe = malloc(vol->bs)))
+        return -ENOMEM;
+    memcpy(vol->meta_bm.fe, buf, vol->bs);
+    vol->meta_bm.fe_lbn = pm->bitmap_lbn;
+    vol->meta_bm.fe_off = (uint32_t)off;
+    if (adt == AD_IN_ICB) {
+        vol->meta_bm.embedded = true;
+        if (alen < vol->meta_bm.sbd_bytes) {
+            vlog("malformed metadata bitmap (embedded data shorter than the descriptor)");
+            return -EIO;
+        }
+    } else {
+        udf_vol_fe_extents(vol, buf, ppref, &vol->meta_bm.where);
+    }
+    return 0;
+}
+
+static int load_bitmaps(udf_vol_t *vol, uint8_t *buf, bool check)
 {
     int err;
     udf_part_t *pp = &vol->parts[vol->pmaps[vol->phys_pref].part];
@@ -894,17 +1032,14 @@ static int load_bitmaps(udf_vol_t *vol, uint8_t *buf)
     if (pp->ust_bytes)
         vlog("warning: unallocated space tables are not supported; volume is read-only");
     if (pp->ubm_bytes) {
-        uint32_t nblk = (pp->ubm_bytes + vol->bs - 1) / vol->bs;
-        uint8_t *sbd = malloc((size_t)nblk * vol->bs);
-        if (!sbd)
-            return -ENOMEM;
-        if ((err = udf_vol_read(vol, (uint16_t)vol->phys_pref, pp->ubm_lbn, nblk, sbd)) < 0 ||
-            !udf_tag_ok(sbd, vol->bs, TID_SBD, pp->ubm_lbn)) {
-            free(sbd);
-            vlog("cannot read the space bitmap of partition %u", pp->number);
-            return err ? err : -EIO;
+        err = load_phys_bitmap(vol, pp);
+        if (check && (err || vol->phys_bm.nbits != pp->length)) {
+            if (SBD_BITMAP + (uint64_t)(pp->length + 7) / 8 > ((uint64_t)pp->ubm_bytes + vol->bs - 1) / vol->bs * vol->bs)
+                return -EIO;                    /* no room for a whole one there */
+            err = make_bitmap(vol, &vol->phys_bm, pp->length, pp->ubm_lbn, (uint16_t)vol->phys_pref);
+            vol->broken |= UDF_BROKEN_BITMAP;
         }
-        if ((err = bitmap_from_sbd(vol, &vol->phys_bm, sbd, nblk * vol->bs)) < 0)
+        if (err)
             return err;
         vol->phys_bm.pref = (uint16_t)vol->phys_pref;
         udf_extlist_push(&vol->phys_bm.where,
@@ -913,53 +1048,18 @@ static int load_bitmaps(udf_vol_t *vol, uint8_t *buf)
 
     if (vol->meta_pref >= 0) {
         udf_pmap_t *pm = &vol->pmaps[vol->meta_pref];
-        if (pm->bitmap_lbn != 0xFFFFFFFF) {
-            uint16_t ppref = (uint16_t)vol->phys_pref;
-            if ((err = read_fe(vol, ppref, pm->bitmap_lbn, buf)) < 0) {
-                vlog("cannot read the metadata bitmap file");
+        if (pm->bitmap_lbn != 0xFFFFFFFF && (err = load_meta_bitmap(vol, pm, buf)) < 0) {
+            if (!check)
                 return err;
-            }
-            if (buf[ICB_FILE_TYPE] != FT_METADATA_BITMAP)
-                vlog("warning: metadata bitmap has file type %u", buf[ICB_FILE_TYPE]);
-            uint8_t *data;
-            uint64_t size;
-            if ((err = udf_vol_read_fe_data(vol, buf, ppref, &data, &size)) < 0)
+            udf_bitmap_t *bm = &vol->meta_bm;
+            udf_extlist_free(&bm->where);
+            free(bm->fe);
+            bm->fe = NULL;
+            bm->embedded = false;
+            if ((err = make_bitmap(vol, bm, (uint32_t)(pm->meta_size / vol->bs), 0, (uint16_t)vol->phys_pref)))
                 return err;
-            /* keep the descriptor in whole blocks: it is written back block by block */
-            uint64_t padded = (size + vol->bs - 1) / vol->bs * vol->bs;
-            uint8_t *p = realloc(data, padded ? padded : vol->bs);
-            if (!p) {
-                free(data);
-                return -ENOMEM;
-            }
-            memset(p + size, 0, padded - size);
-            data = p;
-            if ((err = bitmap_from_sbd(vol, &vol->meta_bm, data, (uint32_t)size)) < 0) {
-                vlog("malformed metadata bitmap");
-                return err;
-            }
-            vol->meta_bm.pref = ppref;
-            size_t off;
-            uint32_t alen;
-            int adt;
-            if (fe_ad_area(buf, vol->bs, &off, &alen, &adt) < 0)
-                return -EIO;
-            /* keep the entry: it is rewritten when the bitmap grows or (if the
-             * bitmap is embedded in it, as Windows does) at every change */
-            if (!(vol->meta_bm.fe = malloc(vol->bs)))
-                return -ENOMEM;
-            memcpy(vol->meta_bm.fe, buf, vol->bs);
-            vol->meta_bm.fe_lbn = pm->bitmap_lbn;
-            vol->meta_bm.fe_off = (uint32_t)off;
-            if (adt == AD_IN_ICB) {
-                vol->meta_bm.embedded = true;
-                if (alen < vol->meta_bm.sbd_bytes) {
-                    vlog("malformed metadata bitmap (embedded data shorter than the descriptor)");
-                    return -EIO;
-                }
-            } else {
-                udf_vol_fe_extents(vol, buf, ppref, &vol->meta_bm.where);
-            }
+            bm->fe_lbn = pm->bitmap_lbn;
+            vol->broken |= UDF_BROKEN_MBITMAP;
         }
     }
     return 0;
@@ -1037,6 +1137,7 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
     if (!err && (err = read_vds(vol, vol->mvds_loc, vol->mvds_len, buf)) < 0) {
         vlog("main volume descriptor sequence unusable, trying the reserve copy");
         err = read_vds(vol, vol->rvds_loc, vol->rvds_len, buf);
+        vol->broken |= UDF_BROKEN_MVDS;
     }
     /* the fingerprint by which this disc is known again if it goes away */
     if (!err && vol->pvd)
@@ -1045,7 +1146,8 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
     for (int i = 0; !err && i < vol->npmaps; i++)
         if (vol->pmaps[i].kind == PM_SPARABLE)
             err = load_sparing_table(vol, &vol->pmaps[i]);
-    if (!err) err = read_lvid(vol, buf);
+    if (!err && (err = read_lvid(vol, buf)) && opt->check)
+        err = make_lvid(vol);
     if (!err && vol->meta_pref >= 0) err = load_metadata_partition(vol, buf);
     if (!err && vol->virt_pref >= 0) {
         err = load_vat(vol, buf);
@@ -1076,7 +1178,7 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
     }
     vol->sysdir_loc = vol->nas_loc = (udf_lbaddr_t){ 0, 0xFFFF };
     if (!err) err = read_fsd(vol, buf);
-    if (!err) err = load_bitmaps(vol, buf);
+    if (!err) err = load_bitmaps(vol, buf, opt->check);
     free(buf);
     if (!err) err = udf_vol_load_zones(vol);
 
@@ -1089,8 +1191,8 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
             vlog("volume mounted read-only (metadata partition without a bitmap)");
             vol->rw = false;
         } else if (vol->lvid_open && !opt->force) {
-            vlog("volume was not closed cleanly (integrity descriptor open): mounted read-only;"
-                 " check it, or force a read-write mount");
+            vlog("volume was not closed cleanly: mounted read-only;"
+                 " repair it with fsck.udf26");
             vol->rw = false;
         }
     }
@@ -1121,7 +1223,14 @@ int udf_vol_finish(udf_vol_t *vol)
         return 0;
     vol->finished = true;
     if (vol->bc && vol->rw && vol->lvid && vol->phys_bm.avail) {
-        /* Record the volume as closed; the final commit writes it last. */
+        /* Record the volume as closed; the final commit writes it last. If
+         * nothing was committed yet, the medium still says closed from before:
+         * a first commit marks it open (a cut must not go unnoticed). */
+        pthread_mutex_lock(&vol->fs_lock);
+        bool first = vol->changed && !vol->lvid_marked_open && !vol->append;
+        pthread_mutex_unlock(&vol->fs_lock);
+        if (first)
+            udf_bc_sync(vol->bc);               /* (if it fails, the final commit tries again) */
         pthread_mutex_lock(&vol->fs_lock);
         vol->closing = true;
         if (vol->changed || vol->lvid_marked_open)

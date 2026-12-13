@@ -188,7 +188,7 @@ static int walk_tree(walk_t *w, udf_inode_t *root)
 }
 
 /* Point file blocks [fblk, fblk+n) of `in` at lbn.. (same type), splitting extents. */
-static int remap(udf_fs_t *fs, udf_inode_t *in, uint64_t fblk, uint32_t n, uint32_t lbn)
+int fs_remap(udf_fs_t *fs, udf_inode_t *in, uint64_t fblk, uint32_t n, uint32_t lbn)
 {
     uint32_t bs = fs->bs;
     uint64_t pos = 0;
@@ -257,12 +257,12 @@ static int do_move(udf_fs_t *fs, move_t *m, uint8_t *b, uint64_t *lost)
                 }
             }
         }
-        if ((err = remap(fs, m->in, m->fblk + done, got, lbn)) < 0)
+        if ((err = fs_remap(fs, m->in, m->fblk + done, got, lbn)) < 0)
             return err;
         done += got;
     }
     fs_mark_dirty(fs, m->in);
-    return 0;
+    return fs_inode_reserve_ads(fs, m->in);     /* an extent split in three may need another block of them */
 }
 
 int fs_relocate_unit(udf_vol_t *vol, void *arg, uint64_t start, uint32_t len)

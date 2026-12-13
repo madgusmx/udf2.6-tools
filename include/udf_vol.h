@@ -89,6 +89,7 @@ typedef struct udf_pmap {
     uint32_t      alloc_unit;
     uint16_t      align_unit;
     bool          duplicate;        /* mirror holds a full copy of the metadata file */
+    bool          dup_flag;         /* ... as the partition map says */
     udf_extlist_t meta, mirror;     /* extents of the metadata / mirror file (physical partition) */
     uint64_t      meta_size;        /* bytes */
     uint8_t      *meta_fe, *mirror_fe;  /* their file entry blocks (to grow the partition) */
@@ -139,6 +140,14 @@ typedef struct udf_vol {
     int            virt_pref;       /* ... of the virtual (VAT) partition, or -1 */
     int            file_pref;       /* where file entries and directories live */
     uint16_t       domain_rev;      /* UDF revision in the LVD domain identifier */
+    uint16_t       serial;          /* tag serial number of the volume's descriptors (Windows' chkdsk insists) */
+    unsigned       broken;          /* opened with opt->check: UDF_BROKEN_*, made up in RAM */
+#define UDF_BROKEN_MVDS     0x01    /* main volume descriptor sequence (the reserve one was used) */
+#define UDF_BROKEN_LVID     0x02    /* integrity descriptor */
+#define UDF_BROKEN_BITMAP   0x04    /* space bitmap of the physical partition (all blocks "free") */
+#define UDF_BROKEN_MBITMAP  0x08    /* metadata bitmap (idem) */
+#define UDF_BROKEN_META     0x10    /* metadata file's entry (the mirror's was used) */
+#define UDF_BROKEN_MIRROR   0x20    /* metadata mirror file's entry */
 
     /* Logical Volume Integrity Descriptor (current = last in the sequence) */
     uint8_t       *lvid;            /* one block */
@@ -216,6 +225,7 @@ typedef enum udf_space {
 typedef struct udf_vol_options {
     bool             read_only;
     bool             force;         /* mount read-write even if the volume was not closed */
+    bool             check;         /* fsck.udf26: go on without the integrity descriptor or a bitmap (vol->broken) */
     bool             close_disc;    /* DVD-RW written in order: close it at unmount (readable everywhere) */
     udf_bc_config_t *cache;         /* NULL = defaults */
 } udf_vol_options_t;
@@ -282,6 +292,12 @@ int udf_vol_add_damaged(udf_vol_t *vol, uint64_t start, uint64_t len);
 /* Read the recorded zones at mount (zones.c); record them at a commit. */
 int udf_vol_load_zones(udf_vol_t *vol);
 int udf_vol_write_zones(udf_vol_t *vol);
+/* An Extended File Entry with `ads` (or, AD_IN_ICB, contents) in block b; a
+ * File Identifier Descriptor at f (zeroed by the caller), returns its length. */
+void udf_vol_make_efe(udf_vol_t *vol, uint8_t *b, uint32_t loc, uint8_t ftype, uint16_t flags, uint64_t info,
+                      uint64_t blocks, const uint8_t *ads, uint32_t adlen);
+uint32_t udf_vol_make_fid(udf_vol_t *vol, uint8_t *f, uint8_t chars, udf_lbaddr_t icb, const uint8_t *fi,
+                          uint8_t fil, uint32_t loc);
 /* Rewrite every copy of the sparing tables that changed. */
 int udf_vol_write_sparing(udf_vol_t *vol);
 /* Failed writes (zones.c): the cache's on_error hook queues them; each
@@ -311,6 +327,9 @@ int      udf_vol_alloc_aligned(udf_vol_t *vol, udf_space_t sp, uint32_t count, u
                                uint32_t *lbn);
 /* Grow the metadata partition by at least `blocks` (done by udf_vol_alloc on demand). */
 int      udf_vol_grow_meta(udf_vol_t *vol, uint32_t blocks);
+/* Replace a whole bitmap (fsck.udf26): bit set in `used` = block in use. The
+ * metadata partition's may change its size. */
+int      udf_vol_set_bitmap(udf_vol_t *vol, udf_space_t sp, const uint8_t *used, uint32_t nbits);
 /* Free blocks; they become allocatable once the current epoch is committed. */
 int      udf_vol_free(udf_vol_t *vol, udf_space_t sp, uint32_t lbn, uint32_t count);
 uint16_t udf_vol_space_pref(const udf_vol_t *vol, udf_space_t sp);

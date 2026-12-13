@@ -4,6 +4,7 @@
  * Copyright (C) 2025-2026 Gustavo Guillermo. GPL-3.0-or-later.
  */
 #include <stdarg.h>
+#include <winioctl.h>
 #include <string.h>
 
 #undef open
@@ -62,6 +63,10 @@ int udf_win_open(const char *path, int flags, ...)
         errno = udf_win_errno(GetLastError());
         return -1;
     }
+    /* a volume to its last sector: its file system (udfs.sys) refuses reads of
+     * the last 64 KiB, where the last anchor is, unless told otherwise */
+    DWORD got;
+    DeviceIoControl(h, FSCTL_ALLOW_EXTENDED_DASD_IO, NULL, 0, NULL, 0, &got, NULL);
     int fd = _open_osfhandle((intptr_t)h, ((flags & O_ACCMODE) == O_RDONLY ? O_RDONLY : O_RDWR) | O_BINARY);
     if (fd < 0)
         CloseHandle(h);

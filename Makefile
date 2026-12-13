@@ -7,7 +7,7 @@
 
 # Project information
 PROJECT_NAME := udf2.6-tools
-VERSION := 0.5.19
+VERSION := 0.5.20
 
 # Compiler and tools
 CC := gcc
@@ -136,6 +136,12 @@ $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)
 
 tools: $(TOOL_BINS)
 
+# fsck.udf26 repairs through the file system layer too
+$(BIN_DIR)/tools/fsck.udf26: $(TOOL_DIR)/fsck.udf26.c $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)/tools
+	$(ECHO) "  LD      $@"
+	$(Q)mkdir -p $(OBJ_DIR)/tools
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) -pthread $(EXTRA_LDFLAGS) -o $@
+
 # mkudf26 (formatter) and udf-inspect (volume dump) link only the new core
 $(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS) | $(BIN_DIR)/tools
 	$(ECHO) "  LD      $@"
@@ -208,6 +214,8 @@ install: all
 	$(Q)ln -sf $(BINDIR)/udf26-unlock $(DESTDIR)/sbin/mount.udf26
 	$(Q)# mkfs -t udf26 runs mkfs.udf26
 	$(Q)ln -sf $(BINDIR)/mkudf26 $(DESTDIR)/sbin/mkfs.udf26
+	$(Q)# fsck(8) runs fsck.udf26
+	$(Q)ln -sf $(BINDIR)/fsck.udf26 $(DESTDIR)/sbin/fsck.udf26
 	$(Q)$(INSTALL) -d $(PREFIX)/share/man/man8
 	$(Q)$(INSTALL) -m 644 man/*.8 $(PREFIX)/share/man/man8/
 	$(Q)$(INSTALL) -d $(DOCDIR)
@@ -221,9 +229,9 @@ uninstall:
 	$(Q)for tool in $(TOOL_BINS); do \
 		rm -f $(BINDIR)/$$(basename $$tool); \
 	done
-	$(Q)rm -f $(DESTDIR)/sbin/mount.udf26 $(DESTDIR)/sbin/mkfs.udf26
+	$(Q)rm -f $(DESTDIR)/sbin/mount.udf26 $(DESTDIR)/sbin/mkfs.udf26 $(DESTDIR)/sbin/fsck.udf26
 	$(Q)rm -f $(PREFIX)/share/man/man8/mkudf26.8 $(PREFIX)/share/man/man8/udf26fs.8 $(PREFIX)/share/man/man8/udf26-unlock.8 \
-		$(PREFIX)/share/man/man8/udf26top.8
+		$(PREFIX)/share/man/man8/udf26top.8 $(PREFIX)/share/man/man8/fsck.udf26.8
 	$(Q)rm -rf $(DOCDIR)
 	$(ECHO) "Uninstallation complete!"
 

@@ -156,6 +156,38 @@ static unsigned volume_disks(HANDLE v, DWORD *disk, unsigned max)
     return n;
 }
 
+int udf_win_fsync(int fd)
+{
+    HANDLE h = udf_win_handle(fd);
+    if (FlushFileBuffers(h))
+        return 0;
+    /* Windows 7's RAW file system (a partition never formatted) has no such
+     * request; what is written to a volume is not cached by Windows anyway */
+    DWORD e = GetLastError(), disk[32];
+    if (e == ERROR_INVALID_FUNCTION)
+        return 0;
+    /* a volume whose file system was dismounted refuses (ERROR_NOT_READY):
+     * the disks it lies on do it */
+    unsigned n = volume_disks(h, disk, 32);
+    bool ok = n > 0;
+    for (unsigned i = 0; i < n && ok; i++) {
+        char name[40];
+        snprintf(name, sizeof(name), "\\\\.\\PhysicalDrive%lu", (unsigned long)disk[i]);
+        HANDLE d = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        if (d == INVALID_HANDLE_VALUE || !FlushFileBuffers(d)) {
+            e = GetLastError();
+            ok = false;
+        }
+        if (d != INVALID_HANDLE_VALUE)
+            CloseHandle(d);
+    }
+    if (ok)
+        return 0;
+    errno = udf_win_errno(e);
+    return -1;
+}
+
 int udf_win_claim_disk(int fd)
 {
     HANDLE h = udf_win_handle(fd);
@@ -165,8 +197,12 @@ int udf_win_claim_disk(int fd)
     if (!DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &dn, sizeof(dn), &got, NULL) ||
         volume_disks(h, on, 32) > 0 || dn.PartitionNumber != 0) {
         /* one volume ("\\.\X:") */
-        if (udf_win_lock_volume(fd))
-            return -EBUSY;
+        /* (just after it was let go, Windows looks at it for a moment) */
+        for (int t = 0; udf_win_lock_volume(fd); t++) {
+            if (t == 20)
+                return -EBUSY;
+            Sleep(250);
+        }
         /* also the last sectors, past the end of the file system that was
          * there (NTFS leaves one out): refused otherwise */
         DeviceIoControl(h, FSCTL_ALLOW_EXTENDED_DASD_IO, NULL, 0, NULL, 0, &got, NULL);
@@ -219,6 +255,14 @@ int udf_win_eject(int fd)
     DeviceIoControl(h, IOCTL_STORAGE_MEDIA_REMOVAL, &pmr, sizeof(pmr), NULL, 0, &got, NULL);
     return DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &got, NULL)
                ? 0 : -udf_win_errno(GetLastError());
+}
+
+bool udf_win_present(int fd)
+{
+    GET_LENGTH_INFORMATION li;
+    DWORD got;
+    return DeviceIoControl(udf_win_handle(fd), IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &li, sizeof(li), &got, NULL) &&
+           DeviceIoControl(udf_win_handle(fd), IOCTL_STORAGE_CHECK_VERIFY, NULL, 0, NULL, 0, &got, NULL);
 }
 
 int udf_win_reread(int fd, uint64_t *bytes)

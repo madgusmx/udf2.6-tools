@@ -22,6 +22,8 @@ int udf_win_lock_volume(int fd);
  * up every volume on it. -EBUSY when one is in use (the system's always is). */
 int udf_win_claim_disk(int fd);
 int udf_win_eject(int fd);
+/* is the disk or stick still there (one unplugged leaves a dead handle) */
+bool udf_win_present(int fd);
 /* the disc sized anew after a format */
 int udf_win_reread(int fd, uint64_t *bytes);
 #endif

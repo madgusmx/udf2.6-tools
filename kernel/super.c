@@ -478,7 +478,7 @@ static int start_writing(struct super_block *sb)
 		sbi->writable = 1;
 	mutex_unlock(&sbi->lock);
 	if (err == -EUCLEAN)
-		pr_notice("udf26: the volume was not closed cleanly (check it with fsck); mounting read-only\n");
+		pr_notice("udf26: the volume was not closed cleanly (repair it with fsck.udf26); mounting read-only\n");
 	else if (err == -EROFS)
 		pr_notice("udf26: this volume cannot be written yet (write-once, sparable, read-only partition or a separate metadata mirror); mounting read-only\n");
 	else if (err)
@@ -973,4 +973,4 @@ module_init(udf26_init);
 module_exit(udf26_exit);
 MODULE_DESCRIPTION("UDF 2.01/2.50/2.60 file system");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.5.19");
+MODULE_VERSION("0.5.20");

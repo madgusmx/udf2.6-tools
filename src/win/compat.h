@@ -100,17 +100,8 @@ ssize_t udf_win_pwrite(int fd, const void *buf, size_t n, int64_t off);
 #define pread(fd, b, n, o)  udf_win_pread(fd, b, n, (int64_t)(o))
 #define pwrite(fd, b, n, o) udf_win_pwrite(fd, b, n, (int64_t)(o))
 
-static inline int fsync(int fd)
-{
-    if (FlushFileBuffers(udf_win_handle(fd)))
-        return 0;
-    /* Windows 7's RAW file system (a partition never formatted) has no such
-     * request; what is written to a volume is not cached by Windows anyway */
-    if (GetLastError() == ERROR_INVALID_FUNCTION)
-        return 0;
-    errno = udf_win_errno(GetLastError());
-    return -1;
-}
+int udf_win_fsync(int fd);
+#define fsync udf_win_fsync
 #define fdatasync fsync
 
 /* (msvcrt's _mkgmtime is not in Windows XP) days since 1970 of a date of the

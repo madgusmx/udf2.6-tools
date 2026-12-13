@@ -694,7 +694,8 @@ static void faults_from_env(udf_dev_t *dev)
         if (!c)
             continue;
         for (char *o = t; o < c; o++)
-            ops |= *o == 'r' ? UDF_FAULT_READ : *o == 'w' ? UDF_FAULT_WRITE : *o == 'c' ? UDF_FAULT_CORRUPT : 0;
+            ops |= *o == 'r' ? UDF_FAULT_READ : *o == 'w' ? UDF_FAULT_WRITE : *o == 'c' ? UDF_FAULT_CORRUPT
+                   : *o == 't' ? UDF_FAULT_TORN : 0;
         unsigned long long start = 0;
         unsigned len = 1, period = 0, count = 1;
         if (sscanf(c + 1, "%llu+%u/%ux%u", &start, &len, &period, &count) >= 1 && ops)
@@ -773,7 +774,11 @@ static int raw_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
             return -ENODEV;
     }
     if (dev->nfaults) {
-        uint64_t hit = fault_hit(dev, lba, count, write ? UDF_FAULT_WRITE : UDF_FAULT_READ);
+        uint64_t hit = fault_hit(dev, lba, count, write ? UDF_FAULT_WRITE : UDF_FAULT_READ | UDF_FAULT_TORN);
+        for (unsigned i = 0; write && i < dev->nfaults; i++)
+            if (dev->faults[i].ops == UDF_FAULT_TORN && dev->faults[i].start >= lba &&
+                dev->faults[i].start + dev->faults[i].len <= lba + count)
+                dev->faults[i].ops = 0;
         if (hit != UINT64_MAX) {
             atomic_fetch_add(&dev->fault_hits, 1);
             tls_bad_lba = hit;
@@ -948,10 +953,15 @@ static bool gone_error(udf_dev_t *dev, int err)
             return true;
     }
     if (dev->kind == UDF_DEV_BLOCK && err == -EIO && dev->path) {
+#ifdef _WIN32
+        if (!udf_win_present(dev->fd))
+            return true;
+#else
         /* a disk unplugged: its node is gone or is another device now */
         struct stat a, b;
         if (stat(dev->path, &a) < 0 || fstat(dev->fd, &b) < 0 || a.st_rdev != b.st_rdev)
             return true;
+#endif
     }
     return false;
 }
@@ -1277,12 +1287,17 @@ int udf_dev_read(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf)
     return err;
 }
 
-int udf_dev_rescue_read(udf_dev_t *dev, uint64_t lba, void *buf)
+int udf_dev_read_once(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf)
 {
     tls_rescue = true;
-    int err = xfer(dev, false, lba, 1, buf);
+    int err = xfer(dev, false, lba, count, buf);
     tls_rescue = false;
     return err;
+}
+
+int udf_dev_rescue_read(udf_dev_t *dev, uint64_t lba, void *buf)
+{
+    return udf_dev_read_once(dev, lba, 1, buf);
 }
 
 /* Read [lba, lba+count) for a read-modify-write; blocks never written (blank,
@@ -1297,6 +1312,16 @@ static int rmw_read(udf_dev_t *dev, uint64_t lba, uint32_t count, uint8_t *p)
                 (dev->last_sense[0] == 3 && dev->last_sense[1] == 0x11 &&
                  dev->mmc.profile == MMC_PROF_DVD_RW_RO))) {        /* unrecorded packet */
         memset(p, 0, (size_t)count * dev->block_size);
+        err = 0;
+    }
+    if (err == -EIO && dev->fill_unreadable) {
+        for (uint32_t i = 0; i < count; i++) {
+            uint8_t *q = p + (size_t)i * dev->block_size;
+            if (udf_dev_rescue_read(dev, lba + i, q) && udf_dev_rescue_read(dev, lba + i, q)) {
+                memset(q, 0, dev->block_size);
+                fprintf(stderr, "udf: block %llu cannot be read: written as zeros\n", (unsigned long long)(lba + i));
+            }
+        }
         err = 0;
     }
     return err;
@@ -1889,7 +1914,14 @@ int udf_dev_remove_spare(const char *path, const char *who)
                 who, path);
         uint8_t sk[3] = { 0 };
         int err = udf_mmc_format_dvdrw_quick(fd, sk);
+        /* some drives go on seeing the old mode until the disc is put in again */
+        bool stale = !err && !udf_mmc_probe(fd, &m) && m.profile == MMC_PROF_DVD_RW_SEQ;
         close(fd);
+        if (stale) {
+            fprintf(stderr, "%s: %s: quick-formatted, but the drive still sees it in sequential mode: take the\n"
+                            "  disc out, put it back and run this again (or try another drive)\n", who, path);
+            return -EAGAIN;
+        }
         if (err) {
             fprintf(stderr, "%s: %s: quick format failed: %s (drive sense %02X/%02X/%02X)\n", who, path,
                     strerror(-err), sk[0], sk[1], sk[2]);

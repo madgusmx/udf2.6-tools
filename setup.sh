@@ -97,12 +97,15 @@ install_all() {
     install -m 644 man/udf26fs.8 man/mkudf26.8 "$PREFIX/share/man/man8/"
     install -m 755 tools/mount.udf26 "$SBIN/mount.udf26"
     install -m 755 tools/umount.udf26 "$SBIN/umount.fuse.udf26"
-    ok "installed in $PREFIX, mount helpers in $SBIN"
+    install -m 755 build/bin/tools/fsck.udf26 "$SBIN/fsck.udf26"
+    install -m 644 man/fsck.udf26.8 "$PREFIX/share/man/man8/"
+    ok "installed in $PREFIX, mount helpers and fsck.udf26 in $SBIN"
     if [ $TRANSPARENT -eq 1 ]; then
         if [ -e "$SBIN/mount.udf" ] && [ "$(readlink "$SBIN/mount.udf")" != mount.udf26 ]; then
             die "$SBIN/mount.udf exists and is not ours; not replacing it"
         fi
         ln -sf mount.udf26 "$SBIN/mount.udf"
+        [ -e "$SBIN/fsck.udf" ] || ln -s fsck.udf26 "$SBIN/fsck.udf"
         ok "transparent: every UDF mount now goes through udf26fs ($SBIN/mount.udf)"
     fi
     command -v mandb >/dev/null && mandb -q 2>/dev/null
@@ -114,7 +117,8 @@ uninstall_all() {
     for b in $BINS; do rm -f "$PREFIX/bin/$b"; done
     rm -f "$PREFIX/share/man/man8/udf26fs.8" "$PREFIX/share/man/man8/mkudf26.8"
     [ "$(readlink "$SBIN/mount.udf" 2>/dev/null)" = mount.udf26 ] && rm -f "$SBIN/mount.udf"
-    rm -f "$SBIN/mount.udf26" "$SBIN/umount.fuse.udf26"
+    [ "$(readlink "$SBIN/fsck.udf" 2>/dev/null)" = fsck.udf26 ] && rm -f "$SBIN/fsck.udf"
+    rm -f "$SBIN/mount.udf26" "$SBIN/umount.fuse.udf26" "$SBIN/fsck.udf26" "$PREFIX/share/man/man8/fsck.udf26.8"
     ok "removed; UDF mounts use the kernel driver again"
 }
 

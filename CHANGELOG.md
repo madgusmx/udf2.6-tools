@@ -1,5 +1,30 @@
 # Changes
 
+## 0.5.20 (December 2026)
+
+- `fsck.udf26`: checks a UDF volume and repairs it. After a power cut, or a
+  medium taken out while it was written, the volume mounts read-only; this
+  puts it right and closes it. Lost descriptors, bitmaps, metadata mirror and
+  counts are made again, names without a file removed, files without a name
+  put in `/lost+found`. `--scan` reads the blocks in use and moves files out of
+  what fails; `--list` shows the damaged zones. Tried with damage on purpose,
+  power cuts at 210 points of the writing, a DVD+RW cut for real, and Windows'
+  `chkdsk` afterwards. `fsck` runs it (`/sbin/fsck.udf26`).
+- Windows: the right button on a drive (USB sticks too) offers to check and
+  repair it, and to format it as UDF 2.60, 2.50 or 2.01. On Windows 11 under
+  "Show more options".
+- Fixed, `udf26fs`: the volume was marked open on the medium only at the end
+  of the first commit; a cut right then left a volume that looked closed and
+  was not whole. It is marked first now. The kernel module always did.
+- Fixed, `udf26fs`: a root directory that outgrew its entry could lose its
+  names in a cut at that moment.
+- `mkudf26` on a DVD-RW checks that the drive took the quick format, and says
+  how to close the session (`udf-drive --close`): other drives may take an open
+  one for a sequential disc.
+- Fixed, Windows: formatting the same disk again failed ("did not confirm");
+  `udf-inspect` could wait for minutes on a disk Windows had mounted, and any
+  read error on a disk was taken for an unplugged one.
+
 ## 0.5.19 (December 2026)
 
 - 32-bit Windows, XP SP3 and 7: the native driver writes rewritable optical

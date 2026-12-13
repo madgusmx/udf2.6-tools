@@ -28,8 +28,12 @@ and put the disc in again.
 To format, in "udf26 command prompt" (Start menu):
 
   mkudf26 -L MYDISK E:     format E: as UDF 2.60 (ERASES it)
+  fsck.udf26 E:            check it, and repair it (after a power cut)
   udf-inspect E:           what is in it
   udf-drive D:             what an optical drive and its disc are
+
+The right button on a drive also has "Check and repair UDF" and "Format as
+UDF" (2.60, 2.50 or 2.01).
 
 A disc that was already open in Windows before installing: take it out and
 put it in again.

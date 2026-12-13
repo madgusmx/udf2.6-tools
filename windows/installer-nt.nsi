@@ -41,6 +41,18 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Spanish"
 
+; The right button on a drive (Windows 11: under "Show more options")
+LangString MENU_CHECK ${LANG_ENGLISH} "Check and repair UDF (udf26)..."
+LangString MENU_CHECK ${LANG_SPANISH} "Revisar y reparar UDF (udf26)..."
+LangString MENU_FORMAT ${LANG_ENGLISH} "Format as UDF (udf26)..."
+LangString MENU_FORMAT ${LANG_SPANISH} "Formatear como UDF (udf26)..."
+!define VERBS "Software\Classes\Drive\shell"
+!macro MENU_VERB VERB TEXT
+    WriteRegStr HKLM "${VERBS}\udf26.${VERB}" "" "${TEXT}"
+    WriteRegStr HKLM "${VERBS}\udf26.${VERB}" "HasLUAShield" ""
+    WriteRegStr HKLM "${VERBS}\udf26.${VERB}\command" "" '"$SYSDIR\cmd.exe" /c ""$INSTDIR\udf26-menu.cmd" ${VERB} "%1""'
+!macroend
+
 Function .onInit
     ${If} ${RunningX64}
         MessageBox MB_OK|MB_ICONSTOP "This installer is for 32-bit Windows; take the one for 64-bit Windows." /SD IDOK
@@ -104,6 +116,10 @@ Section "udf2.6-tools"
     File "${BIN}/mkudf26.exe"
     File "${BIN}/udf-drive.exe"
     File "${BIN}/udf-inspect.exe"
+    File "${BIN}/fsck.udf26.exe"
+    File "udf26-menu.cmd"
+    !insertmacro MENU_VERB check "$(MENU_CHECK)"
+    !insertmacro MENU_VERB format "$(MENU_FORMAT)"
     File "/oname=README.txt" "README-nt.txt"
     File "/oname=LICENSE.txt" "${LICENSE}"
     WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -143,6 +159,10 @@ Section "Uninstall"
     Delete "$INSTDIR\mkudf26.exe"
     Delete "$INSTDIR\udf-drive.exe"
     Delete "$INSTDIR\udf-inspect.exe"
+    Delete "$INSTDIR\fsck.udf26.exe"
+    Delete "$INSTDIR\udf26-menu.cmd"
+    DeleteRegKey HKLM "${VERBS}\udf26.check"
+    DeleteRegKey HKLM "${VERBS}\udf26.format"
     Delete "$INSTDIR\README.txt"
     Delete "$INSTDIR\LICENSE.txt"
     Delete "$INSTDIR\uninstall.exe"

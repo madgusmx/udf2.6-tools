@@ -414,6 +414,50 @@ static uint64_t ext_blocks(const udf_vol_t *vol, const udf_extlist_t *l)
     return n;
 }
 
+/* The metadata bitmap has sbd_bytes now: where its descriptor lives (in its
+ * file entry while it fits, else in blocks of its own). */
+static int place_meta_bitmap(udf_vol_t *vol, udf_bitmap_t *bm)
+{
+    uint32_t sbd_bytes = bm->sbd_bytes, nblk = sbd_blocks(vol, bm);
+    int err;
+    if (bm->embedded) {
+        bool efe = get16(bm->fe, TAG_IDENT) == TID_EFE;
+        if (bm->fe_off + sbd_bytes > vol->bs) {
+            bm->embedded = false;           /* no longer fits in its file entry */
+            bm->where.n = 0;
+        } else {
+            put32(bm->fe, efe ? EFE_AD_LEN : FE_AD_LEN, sbd_bytes);
+            put64(bm->fe, FE_INFO_LEN, sbd_bytes);
+            if (efe)
+                put64(bm->fe, EFE_OBJECT_SIZE, sbd_bytes);
+        }
+    }
+    if (!bm->embedded && ext_blocks(vol, &bm->where) < nblk) {
+        uint32_t blbn, want = nblk * 2;      /* room to grow again */
+        if ((err = udf_vol_alloc_aligned(vol, UDF_SPACE_DATA, want, 1, &blbn)))
+            return err;
+        for (uint32_t i = 0; i < bm->where.n; i++)
+            udf_vol_free(vol, UDF_SPACE_DATA, bm->where.v[i].loc.lbn,
+                         (bm->where.v[i].len + vol->bs - 1) / vol->bs);
+        bm->where.n = 0;
+        if ((err = ext_append(vol, &bm->where, blbn, want)))
+            return err;
+        put32(bm->sbd, TAG_LOCATION, blbn);
+    }
+    if (!bm->embedded) {
+        /* The extent is longer than needed (room to grow); the file's length
+         * must cover all of it, in whole blocks, or Windows chkdsk calls the
+         * bitmap file corrupt. Readers take the bitmap size from the SBD. */
+        udf_extlist_t one = bm->where;
+        uint64_t nb = ext_blocks(vol, &bm->where);
+        if ((err = fe_set_short_ads(vol, bm->fe, &one, nb * vol->bs, nb)))
+            return err;
+        bm->fe_dirty = true;
+        bm->fe_off = 0;
+    }
+    return 0;
+}
+
 int udf_vol_grow_meta(udf_vol_t *vol, uint32_t blocks)
 {
     if (vol->meta_pref < 0 || !vol->meta_bm.avail)
@@ -479,42 +523,8 @@ int udf_vol_grow_meta(udf_vol_t *vol, uint32_t blocks)
     memset(bm->dirty_blk, 1, nblk);
     bm->dirty = true;
 
-    /* where the bitmap descriptor lives */
-    if (bm->embedded) {
-        bool efe = get16(bm->fe, TAG_IDENT) == TID_EFE;
-        if (bm->fe_off + sbd_bytes > vol->bs) {
-            bm->embedded = false;           /* no longer fits in its file entry */
-            bm->where.n = 0;
-        } else {
-            put32(bm->fe, efe ? EFE_AD_LEN : FE_AD_LEN, sbd_bytes);
-            put64(bm->fe, FE_INFO_LEN, sbd_bytes);
-            if (efe)
-                put64(bm->fe, EFE_OBJECT_SIZE, sbd_bytes);
-        }
-    }
-    if (!bm->embedded && ext_blocks(vol, &bm->where) < nblk) {
-        uint32_t blbn, want = nblk * 2;      /* room to grow again */
-        if ((err = udf_vol_alloc_aligned(vol, UDF_SPACE_DATA, want, 1, &blbn)))
-            return err;
-        for (uint32_t i = 0; i < bm->where.n; i++)
-            udf_vol_free(vol, UDF_SPACE_DATA, bm->where.v[i].loc.lbn,
-                         (bm->where.v[i].len + vol->bs - 1) / vol->bs);
-        bm->where.n = 0;
-        if ((err = ext_append(vol, &bm->where, blbn, want)))
-            return err;
-        put32(bm->sbd, TAG_LOCATION, blbn);
-    }
-    if (!bm->embedded) {
-        /* The extent is longer than needed (room to grow); the file's length
-         * must cover all of it, in whole blocks, or Windows chkdsk calls the
-         * bitmap file corrupt. Readers take the bitmap size from the SBD. */
-        udf_extlist_t one = bm->where;
-        uint64_t nb = ext_blocks(vol, &bm->where);
-        if ((err = fe_set_short_ads(vol, bm->fe, &one, nb * vol->bs, nb)))
-            return err;
-        bm->fe_dirty = true;
-        bm->fe_off = 0;
-    }
+    if ((err = place_meta_bitmap(vol, bm)))
+        return err;
 
     /* metadata and mirror files */
     if ((err = ext_append(vol, &pm->meta, lbn, (uint32_t)g)))
@@ -527,6 +537,61 @@ int udf_vol_grow_meta(udf_vol_t *vol, uint32_t blocks)
     fprintf(stderr, "udf: metadata partition grown by %llu blocks to %u\n",
             (unsigned long long)g, nbits);
     return 0;
+}
+
+int udf_vol_set_bitmap(udf_vol_t *vol, udf_space_t sp, const uint8_t *used, uint32_t nbits)
+{
+    udf_bitmap_t *bm = space_bm(vol, sp);
+    bool meta = bm == &vol->meta_bm;
+    if (!bm->bits || !bm->avail || (!meta && nbits != bm->nbits))
+        return -EINVAL;
+    uint32_t nbytes = (nbits + 7) / 8, nblk = (SBD_BITMAP + nbytes + vol->bs - 1) / vol->bs;
+    bool resized = nbits != bm->nbits;
+    if (resized) {
+        uint8_t *sbd = calloc(nblk, vol->bs), *avail = malloc(nbytes ? nbytes : 1), *dirty = malloc(nblk);
+        if (!sbd || !avail || !dirty) {
+            free(sbd);
+            free(avail);
+            free(dirty);
+            return -ENOMEM;
+        }
+        memcpy(sbd, bm->sbd, SBD_BITMAP);
+        free(bm->sbd);
+        free(bm->avail);
+        free(bm->dirty_blk);
+        bm->sbd = sbd;
+        bm->bits = sbd + SBD_BITMAP;
+        bm->avail = avail;
+        bm->dirty_blk = dirty;
+        bm->nbits = nbits;
+        bm->sbd_bytes = SBD_BITMAP + nbytes;
+        bm->head = 0;
+        put32(sbd, SBD_NUM_BITS, nbits);
+        put32(sbd, SBD_NUM_BYTES, nbytes);
+    }
+    bm->nfree = 0;
+    memset(bm->bits, 0, nbytes);
+    for (uint32_t i = 0; i < nbits; i++)
+        if (!bit_get(used, i)) {
+            bit_set(bm->bits, i);
+            bm->nfree++;
+        }
+    memcpy(bm->avail, bm->bits, nbytes);
+    memset(bm->dirty_blk, 1, nblk);
+    bm->dirty = true;
+    changed(vol);
+    if (!meta || (!resized && bm->fe))
+        return 0;
+    if (!bm->fe) {                              /* its file entry was lost too */
+        if (!(bm->fe = malloc(vol->bs)))
+            return -ENOMEM;
+        udf_vol_make_efe(vol, bm->fe, bm->fe_lbn, FT_METADATA_BITMAP, AD_IN_ICB, 0, 0, bm->fe, 0);
+        bm->fe_off = EFE_SIZE;
+        bm->where.n = 0;
+        bm->embedded = true;                    /* until it is seen not to fit */
+        put32(bm->sbd, TAG_LOCATION, 0);
+    }
+    return place_meta_bitmap(vol, bm);
 }
 
 static int write_meta_fes(udf_vol_t *vol)
@@ -772,7 +837,9 @@ int udf_vol_write_lvid(udf_vol_t *vol, bool close)
     put32(d, iu + LVIDIU_NUM_DIRS, vol->num_dirs);
 
     udf_tag_make(d, TID_LVID, get16(d, TAG_VERSION), vol->lvid_loc, get16(d, TAG_CRC_LEN));
-    int err = udf_bc_write(vol->bc, vol->lvid_loc, 1, d, UDF_BC_LVID);
+    /* The open mark goes before the barrier that precedes the metadata: cut
+     * in the middle of the first commit, the volume must say it is open. */
+    int err = udf_bc_write(vol->bc, vol->lvid_loc, 1, d, close ? UDF_BC_LVID : UDF_BC_DATA);
     if (!err)
         memcpy(vol->lvid, d, vol->bs);
     free(d);

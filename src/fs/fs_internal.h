@@ -72,6 +72,8 @@ typedef struct udf_inode {
 
     bool          dirty;            /* file entry must be rewritten */
     bool          dir_dirty;        /* directory contents must be rewritten */
+    bool          dir_moved;        /* ... for the first time outside its entry: before the entry itself, or a
+                                       power cut between the two loses every name */
     bool          on_dirty;
     struct udf_inode *dnext;        /* dirty list */
     struct udf_inode *hnext;        /* inode table chain */
@@ -132,5 +134,10 @@ int          fs_ext_insert(udf_extlist_t *l, uint32_t at, udf_extent_t e);
 
 /* relocate.c: move contents out of a damaged skip unit (vol->fs_relocate) */
 int          fs_relocate_unit(udf_vol_t *vol, void *arg, uint64_t start, uint32_t len);
+int          fs_remap(udf_fs_t *fs, udf_inode_t *in, uint64_t fblk, uint32_t n, uint32_t lbn);
+
+/* fs.c: the file system on an open volume, with fs_lock held (it owns the
+ * volume from then on, also when this fails: udf_fs_unmount) */
+int          fs_attach(udf_vol_t *vol, uid_t uid, gid_t gid, udf_fs_t **out);
 
 #endif /* UDF_FS_INTERNAL_H */

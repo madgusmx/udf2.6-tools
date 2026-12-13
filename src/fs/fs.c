@@ -99,6 +99,42 @@ static void live_remove(udf_fs_t *fs)
     pthread_mutex_unlock(&live_mu);
 }
 
+int fs_attach(udf_vol_t *vol, uid_t uid, gid_t gid, udf_fs_t **out)
+{
+    udf_fs_t *fs = calloc(1, sizeof(*fs));
+    if (!fs || !(fs->itab = calloc(1024, sizeof(*fs->itab)))) {
+        free(fs);
+        *out = NULL;
+        return -ENOMEM;
+    }
+    fs->vol = vol;
+    fs->itab_size = 1024;
+    fs->rw = vol->rw;
+    fs->bs = vol->bs;
+    fs->uid = uid;
+    fs->gid = gid;
+    fs->file_pref = (uint16_t)vol->file_pref;
+    fs->data_pref = (uint16_t)vol->phys_pref;
+    fs->use_efe = vol->domain_rev >= 0x0250;
+    *out = fs;
+
+    int err = fs_iget(fs, vol->root, &fs->root);
+    if (!err && fs->root->ftype != FT_DIR)
+        err = -ENOTDIR;
+    if (!err)
+        err = fs_dir_load(fs, fs->root);
+    if (!err) {
+        fs->root->nlookup = 1;                  /* pinned */
+        vol->fs_snapshot = fs_snapshot;
+        vol->fs_snapshot_arg = fs;
+        vol->fs_relocate = fs_relocate_unit;
+    } else {
+        fprintf(stderr, "udf: cannot read the root directory: %s\n", strerror(-err));
+    }
+    live_add(fs);
+    return err;
+}
+
 int udf_fs_mount(const char *path, const udf_fs_options_t *opt, udf_fs_t **out)
 {
     udf_fs_options_t defaults = { .uid = 0, .gid = 0 };
@@ -110,39 +146,15 @@ int udf_fs_mount(const char *path, const udf_fs_options_t *opt, udf_fs_t **out)
     int err = udf_vol_open(path, &vo, &vol);
     if (err)
         return err;
-    udf_fs_t *fs = calloc(1, sizeof(*fs));
-    if (!fs || !(fs->itab = calloc(1024, sizeof(*fs->itab)))) {
-        free(fs);
-        udf_vol_close(vol);
-        return -ENOMEM;
-    }
-    fs->vol = vol;
-    fs->itab_size = 1024;
-    fs->rw = vol->rw;
-    fs->bs = vol->bs;
-    fs->uid = opt->uid;
-    fs->gid = opt->gid;
-    fs->file_pref = (uint16_t)vol->file_pref;
-    fs->data_pref = (uint16_t)vol->phys_pref;
-    fs->use_efe = vol->domain_rev >= 0x0250;
-
-    LOCK(fs);
-    err = fs_iget(fs, vol->root, &fs->root);
-    if (!err && fs->root->ftype != FT_DIR)
-        err = -ENOTDIR;
-    if (!err)
-        err = fs_dir_load(fs, fs->root);
-    if (!err) {
-        fs->root->nlookup = 1;                  /* pinned */
-        vol->fs_snapshot = fs_snapshot;
-        vol->fs_snapshot_arg = fs;
-        vol->fs_relocate = fs_relocate_unit;
-    }
-    UNLOCK(fs);
-    live_add(fs);
+    udf_fs_t *fs;
+    pthread_mutex_lock(&vol->fs_lock);
+    err = fs_attach(vol, opt->uid, opt->gid, &fs);
+    pthread_mutex_unlock(&vol->fs_lock);
     if (err) {
-        fprintf(stderr, "udf: cannot read the root directory: %s\n", strerror(-err));
-        udf_fs_unmount(fs);
+        if (fs)
+            udf_fs_unmount(fs);
+        else
+            udf_vol_close(vol);
         return err;
     }
     *out = fs;

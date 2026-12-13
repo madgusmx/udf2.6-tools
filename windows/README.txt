@@ -12,6 +12,11 @@ In "udf26 command prompt" (Start menu; it runs as administrator):
   udf26top                 speed, what is left to write, errors, messages
   udf-drive D:             what the drive and the disc are
 
+  fsck.udf26 D:            check it, and repair it (after a power cut)
+
+The right button on a drive also has "Check and repair UDF" and "Format as
+UDF" (2.60, 2.50 or 2.01) (Windows 11: under "Show more options").
+
 Everything is written when unmounting: do NOT take the disc out until
 udf26fs says "the disc can be removed now".
 

@@ -39,7 +39,8 @@ enum udf_dev_op { UDF_DEV_OP_READ = 0, UDF_DEV_OP_WRITE, UDF_DEV_OP_SYNC };
  * for k = 0 .. count-1 (count 1: one range). A radial scratch is a few
  * blocks failing every turn: len = blocks hit per turn, period = blocks per
  * turn, count = turns crossed. */
-enum { UDF_FAULT_READ = 1, UDF_FAULT_WRITE = 2, UDF_FAULT_CORRUPT = 4 };    /* CORRUPT: writes "succeed", data stored wrong */
+enum { UDF_FAULT_READ = 1, UDF_FAULT_WRITE = 2, UDF_FAULT_CORRUPT = 4,    /* CORRUPT: writes "succeed", data stored wrong */
+       UDF_FAULT_TORN = 8 };    /* a write cut short by a power failure: unreadable until written again whole */
 typedef struct udf_fault {
     uint64_t start;
     uint32_t len, period, count;
@@ -83,6 +84,8 @@ typedef struct udf_dev {
     udf_fault_t     faults[UDF_DEV_MAX_FAULTS];
     unsigned        nfaults;
     atomic_uint_fast64_t fault_hits;    /* commands that touched an injected fault */
+    bool            fill_unreadable;    /* fsck.udf26: part of a write unit is written and the rest cannot be read
+                                           (a write cut short by a power failure): what is unreadable becomes zeros */
     uint32_t        read_delay_us;      /* tests: each read of a file or block device takes this long (a drive's latency) */
     uint64_t        unreadable[32];     /* blocks a slow rescue pass gave up on (this mount): not tried again */
     unsigned        nunreadable;
@@ -164,6 +167,8 @@ void udf_dev_close(udf_dev_t *dev);
 int  udf_dev_read(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf);
 /* One block, one attempt, no retries, even inside a damaged zone (rescue). */
 int  udf_dev_rescue_read(udf_dev_t *dev, uint64_t lba, void *buf);
+/* count blocks with one command and no retries: 0 or the error. */
+int  udf_dev_read_once(udf_dev_t *dev, uint64_t lba, uint32_t count, void *buf);
 /* The block that failed this thread's last command, if known (else ~0). */
 uint64_t udf_dev_bad_lba(void);
 int  udf_dev_write(udf_dev_t *dev, uint64_t lba, uint32_t count, const void *buf);

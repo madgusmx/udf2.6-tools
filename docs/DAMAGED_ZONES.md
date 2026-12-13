@@ -156,12 +156,25 @@ driver spreads the wear and steps around what fails.
 
 ## fsck.udf26
 
-- Checks descriptors, VAT, space bitmap and counts; repairs what is safe
-  (e.g. closes the integrity of a volume left open by a power cut).
-- `--scan`: reads the whole disc once, unit by unit, without retries;
-  failing units are recorded in the stream and the files they touch are
-  rescued.
-- `--list`: recorded zones, space lost, damaged files.
+- `src/fs/check.c`, tool in `tools/fsck.udf26.c`, manual page
+  `fsck.udf26(8)`. Checks descriptors, directories, entries, bitmaps and
+  counts, with a reader that goes on past damage; repairs through the same
+  file system layer as `udf26fs`, in one commit. Write-once volumes (VAT)
+  are only checked: a cut there leaves the last VAT valid.
+- **After a cut.** The volume is marked open on the medium before any
+  metadata is written (`udf_vol_write_lvid`), so a cut is never unnoticed.
+  What a cut can leave: names whose entry was not written (removed), an older
+  entry in its place (told apart by the unique ID), entries whose directory
+  was not written (`/lost+found`), bitmaps and counts behind. A write unit cut
+  short reads as a medium error until it is written again whole: repairing
+  writes around it, with zeros for what cannot be read.
+- `--scan`: reads every block in use once, without retries; what fails is set
+  aside like a failed write and the files it touches are moved. Free space is
+  not read: a quick-formatted disc was never written there, and the drive
+  fails on it for that reason alone.
+- `--list`: recorded zones, space lost, files with blocks in them.
+- An entry the medium cannot read is kept, with its space, unless
+  `--drop-unreadable` is given: another drive may read it.
 - Installed as `/sbin/fsck.udf26` (and `fsck.udf` with `setup.sh
   --transparent`), found by `fsck` like `mount.udf26` by `mount`.
 
@@ -182,7 +195,7 @@ driver spreads the wear and steps around what fails.
 | DVD-RW full format (`udf-drive --format-full`), fully formatted discs left alone | implemented; not yet verified on a real disc |
 | Write-once media (VAT) | not yet |
 | Lower drive retries (mode page 01h), short timeouts | not yet |
-| `fsck.udf26` (`--scan`, `--list`) | not yet |
+| `fsck.udf26` (`--scan`, `--list`) | done: `unit.check` (damage on purpose, power cuts at every stage of writing, random damage) |
 
 ## Tests
 

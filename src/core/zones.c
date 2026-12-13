@@ -190,12 +190,13 @@ int udf_vol_load_zones(udf_vol_t *vol)
     return 0;
 }
 
-static void make_efe(udf_vol_t *vol, uint8_t *b, uint32_t loc, uint8_t ftype, uint16_t flags, uint64_t info,
+void udf_vol_make_efe(udf_vol_t *vol, uint8_t *b, uint32_t loc, uint8_t ftype, uint16_t flags, uint64_t info,
                      uint64_t blocks, const uint8_t *ads, uint32_t adlen)
 {
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     memset(b, 0, vol->bs);
+    put16(b, TAG_SERIAL, vol->serial);
     put16(b, ICB_STRATEGY, 4);
     put16(b, ICB_MAX_ENTRIES, 1);
     b[ICB_FILE_TYPE] = ftype;
@@ -220,19 +221,20 @@ static void make_efe(udf_vol_t *vol, uint8_t *b, uint32_t loc, uint8_t ftype, ui
 }
 
 /* A FID at f (zeroed by the caller); returns its length. */
-static uint32_t make_fid(uint8_t *f, uint8_t chars, udf_lbaddr_t icb, uint32_t bs, const uint8_t *fi, uint8_t fil,
-                         uint16_t tagver, uint32_t loc)
+uint32_t udf_vol_make_fid(udf_vol_t *vol, uint8_t *f, uint8_t chars, udf_lbaddr_t icb, const uint8_t *fi,
+                          uint8_t fil, uint32_t loc)
 {
     uint32_t l = (FID_FIXED + fil + 3) & ~3u;
+    put16(f, TAG_SERIAL, vol->serial);
     put16(f, FID_VERSION, 1);
     f[FID_CHARS] = chars;
     f[FID_NAME_LEN] = fil;
-    put32(f, FID_ICB, bs);
+    put32(f, FID_ICB, vol->bs);
     udf_lbaddr_put(f + FID_ICB + 4, icb);
     put16(f, FID_IU_LEN, 0);
     if (fil)
         memcpy(f + FID_IU, fi, fil);
-    udf_tag_make(f, TID_FID, tagver, loc, l - TAG_SIZE);
+    udf_tag_make(f, TID_FID, get16(vol->fsd, TAG_VERSION), loc, l - TAG_SIZE);
     return l;
 }
 
@@ -296,7 +298,7 @@ int udf_vol_write_zones(udf_vol_t *vol)
         free(ads);
         return -ENOMEM;
     }
-    make_efe(vol, b, vol->nas_loc.lbn, FT_FILE, AD_LONG | ICBF_SYSTEM | ICBF_STREAM, total * bs, total, ads,
+    udf_vol_make_efe(vol, b, vol->nas_loc.lbn, FT_FILE, AD_LONG | ICBF_SYSTEM | ICBF_STREAM, total * bs, total, ads,
              nads * 16);
     free(ads);
     err = udf_vol_write(vol, vol->nas_loc.pref, vol->nas_loc.lbn, 1, b, UDF_BC_META);
@@ -309,7 +311,7 @@ int udf_vol_write_zones(udf_vol_t *vol)
         return -ENOMEM;
     }
     if (!err) {
-        dl += make_fid(d, FIDC_DIRECTORY | FIDC_PARENT, vol->sysdir_loc, bs, NULL, 0, tagver, vol->sysdir_loc.lbn);
+        dl += udf_vol_make_fid(vol, d, FIDC_DIRECTORY | FIDC_PARENT, vol->sysdir_loc, NULL, 0, vol->sysdir_loc.lbn);
         for (uint32_t o = 0, l; vol->sysdir_data && (l = fid_len(vol->sysdir_data, o, vol->sysdir_len)); o += l) {
             const uint8_t *f = vol->sysdir_data + o;
             if ((f[FID_CHARS] & FIDC_PARENT) || is_nas(vol->sysdir_data, o) || (f[FID_CHARS] & 0x04))
@@ -323,12 +325,12 @@ int udf_vol_write_zones(udf_vol_t *vol)
             dl += l;
         }
         if (!err && dl + FID_FIXED + NAS_FI_LEN + 3 <= bs - EFE_SIZE)
-            dl += make_fid(d + dl, FIDC_METADATA, vol->nas_loc, bs, nas_fi, NAS_FI_LEN, tagver, vol->sysdir_loc.lbn);
+            dl += udf_vol_make_fid(vol, d + dl, FIDC_METADATA, vol->nas_loc, nas_fi, NAS_FI_LEN, vol->sysdir_loc.lbn);
         else if (!err)
             err = -EFBIG;
     }
     if (!err) {
-        make_efe(vol, b, vol->sysdir_loc.lbn, FT_STREAMDIR, AD_IN_ICB | ICBF_SYSTEM, dl, 0, d, dl);
+        udf_vol_make_efe(vol, b, vol->sysdir_loc.lbn, FT_STREAMDIR, AD_IN_ICB | ICBF_SYSTEM, dl, 0, d, dl);
         err = udf_vol_write(vol, vol->sysdir_loc.pref, vol->sysdir_loc.lbn, 1, b, UDF_BC_META);
     }
     free(d);

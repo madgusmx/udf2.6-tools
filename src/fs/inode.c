@@ -582,7 +582,7 @@ int fs_inode_new(udf_fs_t *fs, udf_inode_t *dir, uint8_t ftype, uint32_t uid, ui
     }
     uint8_t *b = in->raw;
     put16(b, TAG_VERSION, fs->vol->domain_rev >= 0x0200 ? 3 : 2);
-    put16(b, TAG_SERIAL, 1);
+    put16(b, TAG_SERIAL, fs->vol->serial);
     put16(b, ICB_STRATEGY, 4);
     put16(b, ICB_MAX_ENTRIES, 1);
     put32(b, in->efe ? EFE_CHECKPOINT : FE_CHECKPOINT, 1);

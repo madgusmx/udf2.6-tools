@@ -12,6 +12,7 @@ and the format of Blu-ray data discs) mount read-only. This project provides:
 |---------|--------------|
 | `udf26fs` | FUSE driver: mounts UDF 2.01, 2.50 and 2.60 read-write, including volumes with a metadata partition (with or without a duplicate) |
 | `mkudf26` | Formatter for UDF 2.01, 2.50 and 2.60 (volumes Windows `chkdsk` accepts) |
+| `fsck.udf26` | Checks a volume and repairs it: after a power cut, or a medium taken out while it was written |
 | `udf-inspect` | Prints a volume's structure and space counts (debugging, tests) |
 | `udf-drive` | Shows what the driver learns from an optical drive (medium, formatting, write unit) |
 | `udf26.ko` | Linux kernel module (experimental): `mount -t udf26`, reads every volume above, writes disks, images and every rewritable disc (DVD-RW and CD-RW through its own packet layer) |
@@ -25,7 +26,7 @@ other UDF drivers.
 
 | System | Binaries |
 |--------|----------|
-| Windows 11, 64-bit (7 and 10 not tried yet) | [udf26-latest-x64.exe](https://www.cdrecord.net/downloads/udf26-latest-x64.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x64.exe.sha256)); not signed, Windows warns |
+| Windows 11 and 10, 64-bit (7 not tried yet) | [udf26-latest-x64.exe](https://www.cdrecord.net/downloads/udf26-latest-x64.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x64.exe.sha256)); not signed, Windows warns |
 | Windows XP SP3 and 7, 32-bit | [udf26-latest-x86.exe](https://www.cdrecord.net/downloads/udf26-latest-x86.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x86.exe.sha256)): a native driver, new; disks, USB sticks and rewritable DVD and BD read and write, write-once discs read only; not signed |
 | Debian 13 and 12 | the signed apt repository, below |
 
@@ -92,7 +93,7 @@ Working and tested on disks, USB sticks and image files:
 - rename (including `RENAME_NOREPLACE`), unlink of open files, `fsync`
 - the metadata partition grows on demand (as Windows does)
 - volumes are marked open while mounted and closed on unmount; a volume left
-  open by a crash mounts read-only unless `-o force`
+  open by a crash mounts read-only until `fsck.udf26 -y` repairs it (or `-o force`)
 
 Interoperability checked by the automated tests: volumes written by
 `udf26fs` and `mkudf26` are read correctly by the Linux kernel and pass
@@ -380,7 +381,7 @@ In memory of Jörg Schilling, who taught us to burn discs on any Unix.
 
 ## License
 
-The programs (`udf26fs`, `mkudf26`, `udf-inspect`, `udf-drive`) are
+The programs (`udf26fs`, `mkudf26`, `fsck.udf26`, `udf-inspect`, `udf-drive`) are
 GPL-3.0: see [LICENSE](LICENSE).
 
 The kernel module (`kernel/`) is GPL-2.0-or-later, as the Linux kernel

@@ -1,0 +1,124 @@
+.TH FSCK.UDF26 8 "December 2026" "udf2.6-tools" "System Administration"
+.SH NAME
+fsck.udf26 \- check a UDF volume and repair it
+.SH SYNOPSIS
+.B fsck.udf26
+[\fIoptions\fR] \fIDEVICE\fR|\fIIMAGE\fR
+.SH DESCRIPTION
+Checks a UDF 2.01, 2.50 or 2.60 volume: disks, USB sticks, rewritable optical
+discs and image files, encrypted ones too. The volume must not be mounted.
+.PP
+A power cut, or a medium taken out while it is written, leaves the volume
+marked open, and from then on it mounts read-only.
+.B fsck.udf26
+finds what the cut left half done, repairs it and closes the volume.
+.PP
+Without options nothing is written: it tells what is wrong and, at a
+terminal, asks whether to repair it. Repairs are worked out in memory and
+written in one go, by the rules of the medium (slow write speed, whole
+packets, read back and compared), and then the volume is checked again.
+.SS What is checked and repaired
+.IP \(bu 2
+The anchors, both copies of the volume descriptors, the integrity descriptor,
+the metadata file, its mirror and its bitmap: what is lost is made again from
+the copy that remains or from the files.
+.IP \(bu 2
+Every directory and file entry. A name without an entry is removed; the sound
+part of a damaged directory is kept; a list of blocks that is cut short or
+leaves the volume ends where it is still right.
+.IP \(bu 2
+Files and directories in use that no directory names: they go to
+.IR /lost+found ,
+as
+.IR entry-NUMBER .
+Deleted files do not come back.
+.IP \(bu 2
+Blocks claimed twice: each file gets its own copy.
+.IP \(bu 2
+The space bitmaps, free space, link counts, file counts, unique IDs and the
+tag serial numbers (those that the kernel module up to 0.5.16 wrote as 0, which
+Windows'
+.B chkdsk
+does not accept).
+.PP
+An entry that the medium cannot read is not removed: another drive may read
+it. Write-once discs are only checked: what was recorded before the last
+closing is always whole there.
+.SH OPTIONS
+.TP
+.BR \-n ", " \-\-no\-repair
+Only check; ask nothing.
+.TP
+.BR \-y ", " \-\-repair
+Repair without asking.
+.TP
+.BR \-a ", " \-p ", " \-\-auto
+Repair without asking, but only look at volumes that were not closed. This is
+how
+.BR fsck (8)
+calls it when the system starts (sixth field of
+.I /etc/fstab
+not 0).
+.TP
+.BR \-f ", " \-\-force
+With
+.BR \-a :
+check the volume even if it was closed.
+.TP
+.BR \-l ", " \-\-list
+List the damaged zones set aside on the medium and the files with blocks in
+them.
+.TP
+.B \-\-scan
+Also read every block in use, once, and name the files in blocks that cannot
+be read. With
+.BR \-y ,
+those areas are set aside and the files in them are moved; what cannot be read
+becomes zeros. Media that can be written in any order only.
+.TP
+.B \-\-drop\-unreadable
+With
+.BR \-y :
+remove the names of files whose entry the medium cannot read, and free their
+space. Try another drive first.
+.TP
+.BI "\-s, \-\-speed " N
+Optical write speed: the fastest offered up to \fIN\fRx. By default the slowest
+offered, at most 4x on DVD and BD.
+.TP
+.BI \-\-key\-file " FILE"
+The passphrase of an encrypted medium: the whole contents of FILE (\- for
+standard input). Without it, it is asked at the terminal.
+.TP
+.BR \-q ", " \-\-quiet
+Print only the problems.
+.TP
+.BR \-V ", " \-\-version ", " \-h ", " \-\-help
+.SH EXIT STATUS
+.TP
+.B 0
+No problems.
+.TP
+.B 1
+There were problems and all were repaired.
+.TP
+.B 4
+Problems remain.
+.TP
+.B 8
+The volume could not be checked, or the repairs could not be written.
+.TP
+.B 16
+Wrong usage.
+.SH EXAMPLES
+.nf
+fsck.udf26 /dev/sdb1             look, and ask before repairing
+fsck.udf26 \-y /dev/sr0           repair a disc after a power cut
+fsck.udf26 \-y \-\-scan /dev/sr0    also move files out of what fails
+.fi
+.SH SEE ALSO
+.BR udf26fs (8),
+.BR mkudf26 (8),
+.BR fsck (8)
+.SH LICENSE
+GPL-3.0.
