@@ -55,6 +55,13 @@ struct vol {
 	int err;                                /* of the last transfer that failed: one of Windows' */
 	u8 *scratch;                            /* a block, for the core */
 	struct node *nodes;
+	/* optical discs (pkt.c) */
+	u8 plen;                                /* sectors in a packet; 0: not one of those */
+	u8 held, blind, suspect, flushing, failed;
+	u16 profile;
+	u32 pmax;                               /* sectors in one command */
+	u32 sense;                              /* of the last command that failed */
+	u8 *pbuf, *pcmd;                        /* 64 KB, and a page for commands */
 	u8 ident[32 + 64];                      /* what tells this disc from another */
 };
 
@@ -123,6 +130,19 @@ void cache_drop(struct vol *v);
 void cache_forget(struct vol *v, u64 blk, u32 n);
 int io_read(void *ctx, u64 block, u8 *buf);
 int io_write(void *ctx, u64 block, const u8 *buf);
+
+void free_iop(u8 *iop);
+struct line *line_of(struct vol *v, u32 no);
+struct line *line_need(struct vol *v, u32 no);
+struct line *dirty_from(struct vol *v, u32 at);
+void all_clean(struct vol *v);
+
+/* pkt.c: optical discs */
+int pkt_start(struct vol *v);
+void pkt_end(struct vol *v);
+void pkt_hold(struct vol *v, int hold);
+int pkt_flush(struct vol *v);
+int pkt_same(struct vol *v);
 
 /* vol.c */
 int __cdecl fs_mount(struct ioreq *r);

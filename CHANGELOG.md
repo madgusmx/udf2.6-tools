@@ -1,5 +1,16 @@
 # Changes
 
+## Unreleased
+
+- **Windows 95 and 98 write rewritable optical discs**, in whole packets that
+  are read back and compared, as the other drivers do.
+- **Fixed, kernel module: writes to an old DVD or BD drive could be dropped
+  without an error.** Drives that say they are SCSI-1, on some controllers
+  (virtio-scsi among them), are taken by the kernel for CD-ROM readers, and
+  every write to them vanishes: the module's verification saw it and gave up.
+  Now the packets are sent as commands. Reads larger than a USB bridge takes
+  are repeated in pieces.
+
 ## 0.5.22 (December 2026)
 
 - **Windows 95 and 98**: a driver of their own, `udf26.vxd`, with its

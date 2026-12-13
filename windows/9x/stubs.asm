@@ -96,6 +96,9 @@ csvc    _CreateMutex,           VXD_VMM, 101h
 csvc    _DestroyMutex,          VXD_VMM, 102h
 csvc    _EnterMutex,            VXD_VMM, 12Eh
 csvc    _LeaveMutex,            VXD_VMM, 12Fh
+csvc    _RegOpenKey,           VXD_VMM, 148h
+csvc    _RegCloseKey,          VXD_VMM, 149h
+csvc    _RegQueryValueEx,      VXD_VMM, 151h
 csvc    _BlockOnID,             VXD_VMM, 0FAh
 csvc    _SignalID,              VXD_VMM, 127h
 
@@ -169,6 +172,24 @@ _ios_version:
         ret
 
 csvc    IOS_Register,           VXD_IOS, 7
+
+; void ios_send_scsi(IOR *, block device part of the DCB)
+        public _ios_send_scsi
+_ios_send_scsi:
+        push    ebx
+        push    esi
+        push    edi
+        push    ebp
+        mov     esi, [esp + 20]
+        mov     edi, [esp + 24]
+        mov     ebx, edi
+        rsvc    VXD_IOS, 4              ; IOS_SendCommand
+        cld
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ebx
+        ret
 
 ; void ios_send(IOR *, device handle)
         public _ios_send

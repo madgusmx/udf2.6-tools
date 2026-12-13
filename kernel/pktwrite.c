@@ -109,7 +109,8 @@ static __printf(3, 4) int sysfs_emit_at(char *buf, int at, const char *fmt, ...)
 #define PW_MAX_PACKET   64                      /* blocks */
 #define PW_DIRTY_BYTES  (4u << 20)
 #define PW_DIRTY_AGE    5                       /* seconds */
-#define PW_READ_BLOCKS  64                      /* largest read sent on (some drives refuse 128) */
+#define PW_READ_BLOCKS  60                      /* largest read sent on: 120 KB, all that some USB bridges take */
+#define PW_READ_PIECE   16                      /* and of one that failed */
 
 static bool pkt_verify = true;
 module_param(pkt_verify, bool, 0644);
@@ -158,6 +159,7 @@ struct pw_dev {
 	struct page *scratch[PW_MAX_PACKET * PW_BS / PAGE_SIZE];
 	u8 *vbuf;                               /* one packet, read back to verify */
 	bool no_verify;                         /* the drive refuses reads with FUA */
+	bool by_command;                        /* the kernel drops writes to this drive: sent as commands */
 	u8 sbuf[SCSI_SENSE_BUFFERSIZE];         /* where an old kernel leaves the sense data */
 	u8 sense[3];                            /* of the last failed MMC command */
 
@@ -580,6 +582,36 @@ static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **
 }
 
 /*
+ * A packet to the disc. Where the sr driver could not read what the drive is
+ * able to do (it answers no MODE SENSE(6), and passes for a SCSI-1 reader), it
+ * drops every write without asking the drive. Found out here, at the first
+ * write that fails without sense data: the same packet is sent as a WRITE(10)
+ * command and, if that works, so are the ones after it.
+ */
+static int pw_write_pages(struct pw_dev *pw, struct pw_packet *p)
+{
+	u8 cdb[10] = { 0x2a, 0, p->lba >> 24, p->lba >> 16, p->lba >> 8, p->lba, 0,
+		       pw->packet >> 8, pw->packet, 0 };
+	unsigned int b;
+	int err;
+
+	if (!pw->by_command) {
+		err = pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet);
+		if (!err || pw->plain || !pw->lower)
+			return err;
+	}
+	for (b = 0; b < pw->packet; b++)
+		memcpy(pw->vbuf + b * PW_BS, pw_block_addr(p->pages, b), PW_BS);
+	err = pw_mmc_t(pw, cdb, sizeof(cdb), true, pw->vbuf, pw->packet * PW_BS, 60 * HZ);
+	if (!err && !pw->by_command) {
+		pr_info("pktwrite: %s: the kernel does not let writes through to this drive: they are sent as commands\n",
+			pw->lower_name);
+		pw->by_command = true;
+	}
+	return err;
+}
+
+/*
  * SYNCHRONIZE CACHE, sent as an MMC command: sr declares no write cache, so
  * the block layer completes flush requests to it without telling the drive.
  * Until it gets one after packet writes, a DVD-RW drive answers reads of its
@@ -755,6 +787,7 @@ static int pw_reopen(struct pw_dev *pw)
 		pw->lower_file = f;
 		pw->lower_mode = mode;
 		pw->lower = bdev;
+		pw->by_command = false;
 		snprintf(pw->lower_name, sizeof(pw->lower_name), "%pg", bdev);
 		if (!pw->plain && (pw_probe_medium(pw, pw->want_packet, pw->automatic, pw->tfm != NULL) ||
 				   pw->packet != packet || pw->offset != offset)) {
@@ -842,7 +875,7 @@ static int pw_write_packet(struct pw_dev *pw, struct pw_packet *p)
 			memcpy(pw_block_addr(p->pages, b), pw_block_addr(pw->scratch, b), PW_BS);
 		}
 	}
-	err = pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet);
+	err = pw_write_pages(pw, p);
 	if (!err)
 		pw->packets_written++;
 	pw->need_sync = true;
@@ -889,7 +922,7 @@ static int pw_retry_packet(struct pw_dev *pw, struct pw_packet *p)
 	int err;
 
 	pw->rewrites++;
-	err = pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet);
+	err = pw_write_pages(pw, p);
 	pw->need_sync = true;
 	if (!err && pkt_verify && !pw->no_verify) {
 		err = pw_sync_lower(pw);
@@ -1064,24 +1097,40 @@ static blk_status_t pw_encrypt_written(struct pw_dev *pw, u64 blk, u64 nblk)
 	return BLK_STS_OK;
 }
 
-/* a read of the encrypted area: from the disc, decrypted into the bio */
-static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u64 nblk)
+/* blocks of a read, from the disc into the bio */
+static int pw_read_part(struct pw_dev *pw, struct bio *bio, unsigned int first, unsigned int n)
 {
 	struct bio *clone = u26_bio_clone(pw->lower, bio, GFP_NOIO, pw_bs);
+	int err;
+
+	if (!clone)
+		return -ENOMEM;
+	if (first)
+		bio_advance(clone, first * PW_BS);
+	clone->bi_iter.bi_size = n * PW_BS;
+	clone->bi_iter.bi_sector += pw->coff * (PW_BS >> SECTOR_SHIFT);
+	err = submit_bio_wait(clone);
+	bio_put(clone);
+	return err;
+}
+
+/* A read here, not in passing: of the encrypted area, decrypted into the bio,
+ * or one that failed: in pieces, for a drive (or a USB bridge) that takes
+ * less at once than the kernel believes. */
+static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u64 nblk)
+{
 	struct bvec_iter iter;
 	struct bio_vec bv;
 	unsigned int at = 0;
 	int err;
 
-	if (!clone)
-		return BLK_STS_RESOURCE;
-	if (nblk > PW_READ_BLOCKS) {
-		bio_put(clone);
+	if (nblk > PW_READ_BLOCKS)
 		return BLK_STS_IOERR;
-	}
-	clone->bi_iter.bi_sector += pw->coff * (PW_BS >> SECTOR_SHIFT);
-	err = submit_bio_wait(clone);
-	bio_put(clone);
+	err = pw_read_part(pw, bio, 0, nblk);
+	if (err && nblk > PW_READ_PIECE && !pw_gone(pw))
+		for (at = 0, err = 0; !err && at < nblk; at += PW_READ_PIECE)
+			err = pw_read_part(pw, bio, at, min_t(u64, nblk - at, PW_READ_PIECE));
+	at = 0;
 	if (err)
 		return errno_to_blk_status(err);
 	if (!pw->tfm)

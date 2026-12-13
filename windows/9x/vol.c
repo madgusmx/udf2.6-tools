@@ -274,6 +274,8 @@ static void vol_free(struct vol *v)
 	nodes_purge(v, 1);
 	cache_drop(v);
 	u26_rw_release(&v->rw, &v->io);
+	pkt_hold(v, 0);
+	pkt_end(v);
 	for (i = 0; i < U26_MAX_PMAPS; i++) {
 		zfree(v->vol.pmaps[i].meta);
 		zfree(v->vol.pmaps[i].vat);
@@ -387,18 +389,26 @@ static struct vol *by_vrp(struct vrp *p)
 
 /*
  * The volume tracker asks whether the disc in the drive is the one it was:
- * through its handle, or without it when the request comes by way of the
- * volume's record.
+ * through its record, or through our own handle of it.
  */
 static int verify(struct ioreq *r)
 {
-	struct vrp *p = (struct vrp *)r->a1.volh;
-	struct vol *v = by_vrp(p), *now;
+	struct vol *v = by_vrp((struct vrp *)r->a1.volh), *now;
 	int err, same;
 
 	if (!v)
+		for (v = vols; v && (u32)v != r->a2.ul; v = v->next)
+			;
+	if (!v)
 		return E_WRONG_DISK;
-	err = vol_open(p, v->drive, &now);
+	if (v->held) {
+		/* The tray is locked, and the drive only said that it is busy writing. No command can be sent from
+		 * here: IOS waits for the answer. The disc is looked at before anything else is read or written. */
+		trace("udf26: drive %u: verify: locked\n", v->drive);
+		v->suspect = 1;
+		return 0;
+	}
+	err = vol_open(v->vrp, v->drive, &now);
 	if (err)
 		return err == E_NOT_READY ? err : E_WRONG_DISK;
 	same = !memcmp(now->ident, v->ident, sizeof(v->ident));

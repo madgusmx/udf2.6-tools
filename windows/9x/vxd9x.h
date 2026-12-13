@@ -29,6 +29,10 @@ enum {
 
 void *__cdecl _HeapAllocate(u32 bytes, u32 flags);
 u32 __cdecl _HeapFree(void *p, u32 flags);
+#define HKEY_LOCAL_MACHINE      0x80000002
+u32 __cdecl _RegOpenKey(u32 key, const char *name, u32 *out);
+u32 __cdecl _RegCloseKey(u32 key);
+u32 __cdecl _RegQueryValueEx(u32 key, const char *name, u32 *reserved, u32 *type, void *data, u32 *size);
 void *__cdecl _PageAllocate(u32 pages, u32 type, u32 vm, u32 align, u32 min, u32 max, u32 *phys, u32 flags);
 u32 __cdecl _PageFree(void *p, u32 flags);
 u32 __cdecl _GetFreePageCount(u32 flags);
@@ -273,6 +277,8 @@ enum { IOR_READ = 0, IOR_WRITE = 1, IOR_MEDIA_CHECK = 5, IOR_LOCK_MEDIA = 9, IOR
 #define IORF_SYNC_COMMAND       0x00000100
 #define IORF_DOUBLE_BUFFER      0x00000040
 #define IORF_VERSION_002        0x00000400
+#define IORF_CHAR_COMMAND       0x00000200      /* counts in bytes */
+#define IORF_INHIBIT_GEOM       0x00004000
 #define IORF_SRB_VALID          0x00008000
 #define IORF_LOGICAL_START      0x00080000
 
@@ -321,9 +327,11 @@ struct drp {                                    /* says who we are */
 
 struct ilb {                                    /* the services IOS gives us */
 	void (__cdecl *service)(void *isp);
-	void *dprintf, *wait, *internal;
+	void *dprintf;
+	void (__cdecl *wait)(void);             /* a tenth of a second */
+	void *internal;
 	int (__cdecl *criteria)(struct ior *);
-	void *int_criteria;
+	int (__cdecl *int_criteria)(void *iop);
 	u32 dvt, mem, enqueue, dequeue, reserved[2];
 	u16 flags;
 	u8 number, pad;
@@ -335,6 +343,7 @@ enum { ISP_CREATE_IOP = 2, ISP_DEALLOC_MEM = 4, ISP_MUST_SUCCEED = 2 };
 u32 __cdecl ios_version(void);
 void __cdecl IOS_Register(struct drp *);
 void __cdecl ios_send(struct ior *, u32 device);
+void __cdecl ios_send_scsi(struct ior *, void *bdd);
 void __cdecl aer(void *aep);
 
 #endif

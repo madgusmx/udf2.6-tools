@@ -1,0 +1,530 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * pkt.c - writing to rewritable optical discs, in whole packets.
+ *
+ * Windows' CD-ROM drivers do not write: the commands are sent to the drive as
+ * SCSI requests through the I/O supervisor, the way Windows' own ASPI layer
+ * (APIX) does. A packet is 16 sectors on a DVD, a piece of the cache; 32 on a
+ * BD or a CD-RW formatted in fixed packets, two pieces. A flush completes the
+ * changed packets from the disc, writes them in ascending order, has the
+ * drive record them (SYNCHRONIZE CACHE), reads them back from the disc (FORCE
+ * UNIT ACCESS) and compares; what differs is written once more. The same
+ * scheme as kernel/pktwrite.c on Linux and windows/nt/pkt.c.
+ *
+ * The tray is locked while the volume is marked open. After the drive's "unit
+ * attention" nothing is written until the disc proved to be the same one.
+ */
+#include "udf26w9x.h"
+
+#define SECT            2048
+#define PER             (LINE / SECT)           /* sectors in a piece of the cache */
+
+/* Where things are in the supervisor's structures (the DDK's dcb.h, iop.h) */
+#define DCB_EXPANSION   0x04                    /* what the layers add to a request */
+#define DCB_UNIT        0x15
+#define DCB_FLAGS       0x20
+#define DCB_BUS         0x75
+#define DCB_MAX_SG      0x77
+#define DCB_TARGET      0x7C
+#define DCB_LUN         0x7D
+#define DCB_SRB_EXT     0x80
+#define DCB_BDD         0xC3
+#define IOP_ORIGINAL    0x08
+#define IOP_SRB         0x20
+#define IOP_IOR         0x64
+#define IOP_SIZE        0xBC
+#define D8(d, o)        (((const u8 *)(d))[o])
+#define D16(d, o)       (*(const u16 *)((const u8 *)(d) + (o)))
+#define D32(d, o)       (*(u32 *)((u8 *)(d) + (o)))
+
+struct srb {                                    /* a SCSI request block */
+	u16 length;
+	u8 func, status, scsi, path, target, lun, tag, action, cdb_len, sense_len;
+	u32 flags, len, timeout;
+	void *data, *sense, *next, *original, *ext;
+	u32 sort;
+	u8 cdb[16];
+	void *iop;                              /* (as APIX leaves it) */
+	u32 more[3];
+};
+
+#define SRB_IN          0x40
+#define SRB_OUT         0x80
+#define SRB_NO_FREEZE   0x100
+#define SRB_OK          1
+#define SRB_HAS_SENSE   0x80
+
+#define TOO_BIG         -2                      /* the adapter does not take that much at once */
+
+/* The physical device: a volume knows the block device part of its DCB (as IOS' own criteria routine finds it) */
+static void *dcb_of(struct vol *v)
+{
+	u8 *dcb = (u8 *)v->vrp->device - DCB_BDD;
+
+	return D8(dcb, DCB_FLAGS + 1) & 0x20 ? dcb : *(void **)dcb;
+}
+
+/* One command, once; buf: pinned. 0, TOO_BIG, or -1: v->sense is key << 16 | code << 8 | qualifier, or 0. */
+static int command(struct vol *v, const u8 *cdb, u32 n, int dir, void *buf, u32 len, u32 seconds)
+{
+	void *dcb = dcb_of(v);
+	u32 sg = D8(dcb, DCB_MAX_SG), expansion = D32(dcb, DCB_EXPANSION), err;
+	struct isp_iop c;
+	struct srb *s;
+	struct ior *r;
+	u8 *iop;
+
+	v->sense = 0;
+	memset(v->pcmd, 0, 64);
+	memset(&c, 0, sizeof(c));
+	c.func = ISP_CREATE_IOP;
+	c.size = (u16)(expansion + IOP_SIZE + 16 * sg + sizeof(*s) + D16(dcb, DCB_SRB_EXT));
+	c.delta = expansion + IOP_IOR;
+	c.flags = ISP_MUST_SUCCEED;
+	ilb.service(&c);
+	if (c.result || !c.iop)
+		return -1;
+	r = (struct ior *)(c.iop + c.delta);
+	iop = (u8 *)r - IOP_IOR;
+	memset(iop, 0, IOP_SIZE + 16 * sg + sizeof(*s) + D16(dcb, DCB_SRB_EXT));
+	s = (struct srb *)(iop + IOP_SIZE + 16 * sg);
+	r->func = IOR_SCSI;
+	r->status = 0x12;
+	r->flags = IORF_SRB_VALID | IORF_INHIBIT_GEOM | IORF_VERSION_002 | IORF_CHAR_COMMAND | IORF_SYNC_COMMAND;
+	r->count = len;
+	r->buffer = len ? buf : (u8 *)(r + 1) + 8 * sg;
+	r->usage[0] = c.size;
+	r->req_handle = (u32)iop;
+	r->sgd = r + 1;
+	r->drive = D8(dcb, DCB_UNIT);
+	D32(iop, IOP_ORIGINAL) = (u32)dcb;
+	D32(iop, IOP_SRB) = (u32)s;
+	s->length = 0x40;
+	s->path = D8(dcb, DCB_BUS);
+	s->target = D8(dcb, DCB_TARGET);
+	s->lun = D8(dcb, DCB_LUN);
+	s->cdb_len = (u8)n;
+	s->flags = (dir == 1 ? SRB_IN : dir == 2 ? SRB_OUT : 0) | SRB_NO_FREEZE;
+	s->len = len;
+	s->timeout = seconds;
+	s->sense = v->pcmd;
+	s->sense_len = 18;
+	s->ext = s + 1;
+	s->iop = iop;
+	memcpy(s->cdb, cdb, n);
+	if (ilb.int_criteria(iop)) {
+		free_iop(c.iop);
+		return len > SECT ? TOO_BIG : -1;
+	}
+	ios_send_scsi(r, (u8 *)dcb + DCB_BDD);
+	/* the request's own status is not set for these: the SCSI block has it */
+	for (n = ms_now(); !s->status && ms_now() - n < (seconds + 10) * 1000; )
+		ilb.wait();
+	err = (s->status & 0x3F) != SRB_OK || s->scsi;
+	if (err && (s->status & SRB_HAS_SENSE || v->pcmd[2]))
+		v->sense = (u32)(v->pcmd[2] & 15) << 16 | (u32)v->pcmd[12] << 8 | v->pcmd[13];
+	if (err && v->sense >> 8 != 0x0204)
+		trace("udf26: command %x: srb %x, scsi %x, sense %x\n", cdb[0], s->status, s->scsi,
+		      v->sense);
+	n = err && !v->sense && s->scsi == 2 && cdb[0] != 0x03;
+	free_iop(c.iop);
+	if (n) {                                        /* the adapter did not ask what was wrong */
+		static const u8 ask[6] = { 0x03, 0, 0, 0, 18, 0 };
+		u8 *b = v->pcmd + 64;
+		memset(b, 0, 18);
+		if (!command(v, ask, 6, 1, b, 18, 10))
+			v->sense = (u32)(b[2] & 15) << 16 | (u32)b[12] << 8 | b[13];
+	}
+	return err ? -1 : 0;
+}
+
+/* The same, again while the drive is only getting ready. */
+static int scsi(struct vol *v, const u8 *cdb, u32 n, int dir, void *buf, u32 len, u32 seconds)
+{
+	u32 start = ms_now();
+	int i, err;
+
+	for (i = 0; ms_now() - start < 120000; ) {
+		err = command(v, cdb, n, dir, buf, len, seconds);
+		if (!err || err == TOO_BIG || !v->sense)
+			break;
+		if (v->sense >> 16 == 6) {
+			v->suspect = 1;                 /* another disc, or the drive was reset */
+			if (++i > 5 || cdb[0] == 0x2A)
+				break;
+		} else if ((v->sense & 0xFFFF00) == 0x020400) {
+			ilb.wait();                     /* "becoming ready", or its buffer is full: a tenth of a second */
+		} else {
+			break;
+		}
+	}
+	return err;
+}
+
+static u32 be32(const u8 *p)
+{
+	return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+}
+
+/* READ(10) or WRITE(10), in as many parts as the adapter needs */
+static int transfer(struct vol *v, u8 op, u8 flags, u32 first, u32 count, u8 *buf)
+{
+	while (count) {
+		u32 n = count > v->pmax ? v->pmax : count;
+		u8 c[10];
+		int err;
+
+		c[0] = op, c[1] = flags, c[6] = c[9] = 0;
+		c[2] = (u8)(first >> 24), c[3] = (u8)(first >> 16), c[4] = (u8)(first >> 8), c[5] = (u8)first;
+		c[7] = 0, c[8] = (u8)n;
+		err = scsi(v, c, 10, op == 0x28 ? 1 : 2, buf, n * SECT, 120);
+		if (err == TOO_BIG && n > 1) {
+			v->pmax = n / 2;
+			trace("udf26: the adapter takes %u sectors at once, not %u\n", v->pmax, n);
+			continue;
+		}
+		if (err)
+			return -1;
+		first += n;
+		count -= n;
+		buf += n * SECT;
+	}
+	return 0;
+}
+
+static int record(struct vol *v)
+{
+	static const u8 c[10] = { 0x35 };
+
+	return scsi(v, c, 10, 0, NULL, 0, 180);
+}
+
+/* Is it still our disc? Asked when there is reason to doubt. */
+int pkt_same(struct vol *v)
+{
+	u32 n = v->vol.bs / SECT;
+
+	if (!v->suspect)
+		return 0;
+	if (transfer(v, 0x28, 0, v->pvd_loc * n, n, v->pbuf) || memcmp(v->pbuf, v->ident, 32) ||
+	    memcmp(v->pbuf + 72, v->ident + 32, 64)) {
+		trace("udf26: not the same disc\n");
+		return E_WRONG_DISK;
+	}
+	v->suspect = 0;
+	return 0;
+}
+
+/* ---- what is in the drive ---- */
+
+/* HKLM\System\CurrentControlSet\Services\udf26\Parameters, Speed (a DWORD): 0 if there is none */
+static u32 chosen_speed(void)
+{
+	u32 key, type = 0, x = 0, n = sizeof(x);
+
+	if (_RegOpenKey(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Services\\udf26\\Parameters", &key))
+		return 0;
+	if (_RegQueryValueEx(key, "Speed", NULL, &type, &x, &n) || n != 4)
+		x = 0;
+	_RegCloseKey(key);
+	return x <= 64 ? x : 64;
+}
+
+/*
+ * The write speed, as udf26fs chooses it: some drives take a disc for faster
+ * than it is and ruin it. The slowest the drive offers, on DVD and BD never
+ * above 4x (if it offers nothing within that the disc is not written); with
+ * Speed = N in the registry, the fastest offered up to Nx.
+ */
+static int slow_down(struct vol *v, u8 *b)
+{
+	static const u8 get[12] = { 0xAC, 0, 0, 0, 0, 0, 0, 0, 0, 16, 3, 0 };
+	static const u8 page[10] = { 0x5A, 8, 0x2A, 0, 0, 0, 0, 0, 72, 0 };
+	static const u8 set[12] = { 0xB6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 0 };
+	u32 base = v->profile >= 0x40 ? 4495 : v->profile >= 0x10 ? 1385 : 176, pick = 0, len, i, w, limit, any = 0, x = chosen_speed();
+
+	limit = base * (x ? x : base == 176 ? 64 : 4) + base / 10;
+	memset(b, 0, 8 + 16 * 16);
+	if (!scsi(v, get, 12, 1, b, 8 + 16 * 16, 30)) {
+		len = be32(b) + 4;
+		for (i = 8; i + 16 <= len && i + 16 <= 8 + 16 * 16; i += 16) {
+			w = be32(b + i + 12);
+			any |= w;
+			trace("udf26: write speed offered: %u kB/s (1x: %u)\n", w, base);
+			if (w && w <= limit && (!pick || (x ? w > pick : w < pick)))
+				pick = w;
+		}
+	}
+	if (any && !pick)
+		return -1;
+	if (!pick)
+		pick = limit - base / 10;
+	memset(b, 0, 28);
+	w = (u32)v->blocks * (v->vol.bs / SECT) - 1;
+	b[8] = (u8)(w >> 24), b[9] = (u8)(w >> 16), b[10] = (u8)(w >> 8), b[11] = (u8)w;
+	b[12] = b[13] = b[14] = b[15] = 0xFF;           /* reading: as fast as it can */
+	b[18] = b[26] = 3, b[19] = b[27] = 0xE8;        /* per 1000 ms */
+	b[20] = (u8)(pick >> 24), b[21] = (u8)(pick >> 16), b[22] = (u8)(pick >> 8), b[23] = (u8)pick;
+	if (scsi(v, set, 12, 2, b, 28, 30)) {
+		u8 cs[12];
+		memset(cs, 0, sizeof(cs));
+		cs[0] = 0xBB, cs[2] = cs[3] = 0xFF, cs[4] = (u8)(pick >> 8), cs[5] = (u8)pick;
+		if (scsi(v, cs, 12, 0, NULL, 0, 30))
+			return -1;
+	}
+	memset(b, 0, 72);
+	if (!scsi(v, page, 10, 1, b, 72, 30)) {
+		i = 8 + ((u32)b[6] << 8 | b[7]);
+		if (i + 30 <= 72 && (b[i] & 0x3F) == 0x2A && b[i + 1] >= 28) {
+			w = (u32)b[i + 28] << 8 | b[i + 29];
+			trace("udf26: write speed asked for: %u kB/s, selected: %u\n", pick, w);
+			if (w > limit)
+				return -1;
+		}
+	}
+	return 0;
+}
+
+/* A CD-RW: incremental recording in fixed packets */
+static int cd_packets(struct vol *v, u8 *b)
+{
+	static const u8 get[10] = { 0x5A, 8, 5, 0, 0, 0, 0, 0, 72, 0 };
+	u8 set[10], *p;
+	u32 bd, n;
+
+	memset(b, 0, 72);
+	if (scsi(v, get, 10, 1, b, 72, 30))
+		return -1;
+	bd = (u32)b[6] << 8 | b[7];
+	p = b + 8 + bd;
+	if (bd > 48 || (p[0] & 0x3F) != 5 || 10 + bd + p[1] > 72)
+		return -1;
+	n = 2 + p[1];
+	p[0] &= 0x7F;
+	p[2] = (p[2] & 0x80) | 0x40;                    /* buffer underrun protection, incremental */
+	p[3] = 0xC0 | 0x20 | 5;                         /* more sessions, fixed packets, data */
+	p[4] = 8;                                       /* mode 1, 2048 bytes */
+	p[5] = p[8] = 0;
+	p[10] = p[11] = p[12] = 0;
+	p[13] = (u8)v->plen;
+	memmove(b + 8, p, n);
+	memset(b, 0, 8);
+	memset(set, 0, sizeof(set));
+	set[0] = 0x55, set[1] = 0x10, set[8] = (u8)(8 + n);
+	return scsi(v, set, 10, 2, b, 8 + n, 30);
+}
+
+static int probe(struct vol *v, u8 *b)
+{
+	static const u8 config[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };
+	static const u8 track[10] = { 0x52, 1, 0, 0, 0, 1, 0, 0, 36, 0 };
+	u32 size = 0, start = 0, left = 0, fixed = 0;
+
+	if (scsi(v, config, 10, 1, b, 8, 30))
+		return -1;
+	v->profile = (u16)(b[6] << 8 | b[7]);
+	memset(b, 0, 36);
+	if (!scsi(v, track, 10, 1, b, 36, 30)) {
+		fixed = (b[6] & 0x30) == 0x30;
+		start = be32(b + 8);
+		left = be32(b + 16);
+		size = be32(b + 20);
+	}
+	trace("udf26: disc profile %x, %spackets of %u from %u, %u sectors not written yet\n", v->profile,
+	      fixed ? "fixed " : "", size, start, left);
+	switch (v->profile) {
+	case 0x13:                                      /* DVD-RW, restricted overwrite */
+		if (left)
+			return -1;                      /* quick format: written in order up to its end */
+		v->plen = fixed && size ? (u8)size : 16;
+		break;
+	case 0x0A:                                      /* CD-RW */
+		if (!fixed || size > 32)
+			return -1;
+		v->plen = (u8)size;
+		break;
+	case 0x12: case 0x1A: case 0x2A:                /* DVD-RAM, DVD+RW (also of two layers) */
+		v->plen = 16;
+		break;
+	case 0x43:                                      /* BD-RE */
+		v->plen = 32;
+		break;
+	default:
+		return -1;
+	}
+	if ((v->plen != 16 && v->plen != 32) || start & (v->plen - 1))
+		return -1;
+	if (v->profile == 0x0A && cd_packets(v, b))
+		return -1;
+	return slow_down(v, b);
+}
+
+/* At mount: can this disc be written? If so, everything for it. */
+int pkt_start(struct vol *v)
+{
+	v->pbuf = _PageAllocate(17, PG_SYS, 0, 0, 0, 0, NULL, PAGE_FIXED);      /* 64 KB, and a page for commands */
+	if (!v->pbuf)
+		return -1;
+	v->pcmd = v->pbuf + 65536;
+	v->pmax = 32;
+	if (v->sector != SECT || probe(v, v->pbuf)) {
+		pkt_end(v);
+		return -1;
+	}
+	trace("udf26: written in packets of %u sectors\n", v->plen);
+	return 0;
+}
+
+void pkt_end(struct vol *v)
+{
+	if (v->pbuf)
+		_PageFree(v->pbuf, 0);
+	v->pbuf = NULL;
+	v->plen = 0;
+}
+
+/* The tray (and the button of the drive) stays closed while there is something to write. */
+void pkt_hold(struct vol *v, int hold)
+{
+	u8 c[6];
+
+	if (!v->plen || v->held == hold)
+		return;
+	memset(c, 0, sizeof(c));
+	c[0] = 0x1E;
+	c[4] = (u8)hold;
+	scsi(v, c, 6, 0, NULL, 0, 30);
+	v->held = (u8)hold;
+}
+
+/* ---- the flush ---- */
+
+/* What a piece of the cache lacks, from the disc: beyond the end of the volume too. */
+static int complete(struct vol *v, struct line *l)
+{
+	u32 ratio = v->vol.bits - v->sbits, i, k, n = PER >> ratio, bs = v->vol.bs, bad;
+
+	for (i = 0; i < n && l->valid[0] >> i & 1; i++)
+		;
+	if (i == n)
+		return 0;
+	bad = transfer(v, 0x28, 0, l->no * PER, PER, v->pbuf);
+	for (i = 0; i < n; i++) {
+		if (l->valid[0] >> i & 1)
+			continue;
+		for (k = 0; bad && k < 1u << ratio; k++) {
+			u32 at = (i << ratio) + k;
+			if (!transfer(v, 0x28, 0, l->no * PER + at, 1, v->pbuf + at * SECT))
+				continue;
+			if (v->sense >> 16 != 3)
+				return E_READ_FAULT;            /* not unreadable: gone, or worse */
+			trace("udf26: sector %u cannot be read: zeros\n", l->no * PER + at);
+			memset(v->pbuf + at * SECT, 0, SECT);
+		}
+		memcpy(l->data + i * bs, v->pbuf + i * bs, bs);
+		l->valid[0] |= 1u << i;
+	}
+	return 0;
+}
+
+/* One packet to the disc, from piece no on; once more if it fails. */
+static int put(struct vol *v, u32 no)
+{
+	struct line *a = line_of(v, no), *b = v->plen == 32 ? line_of(v, no + 1) : NULL;
+	int i, err = E_WRITE_FAULT;
+	u8 *from;
+
+	if (!a || (v->plen == 32 && !b))
+		return E_WRITE_FAULT;
+	for (i = 0; i < 2; i++) {
+		err = pkt_same(v);
+		if (err)
+			break;
+		from = a->data;
+		if (b) {
+			from = v->pbuf;
+			memcpy(from, a->data, LINE);
+			memcpy(from + LINE, b->data, LINE);
+		}
+		if (!transfer(v, 0x2A, 0, no * PER, v->plen, from))
+			return 0;
+		err = E_WRITE_FAULT;
+	}
+	return err;
+}
+
+/* Are the two pieces from no on (a: the first; b: the second, or none) on the disc as they should? */
+static int check(struct vol *v, u32 no, struct line *a, struct line *b)
+{
+	if (v->blind)
+		return 1;
+	if (transfer(v, 0x28, 8, no * PER, b ? 2 * PER : PER, v->pbuf)) {
+		if (v->sense >> 16 != 5)
+			return 0;
+		trace("udf26: the drive does not read back from the disc: no verification\n");
+		v->blind = 1;
+		return 1;
+	}
+	return !memcmp(v->pbuf, a->data, LINE) && (!b || !memcmp(v->pbuf + LINE, b->data, LINE));
+}
+
+/* Every changed piece of the volume to the disc, and only then they are clean. */
+int pkt_flush(struct vol *v)
+{
+	u32 step = v->plen / PER, at, packets = 0, again = 0, t = ms_now(), t1, t2, t3;
+	struct line *l;
+	int err = 0;
+
+	if (v->flushing)
+		return E_WRITE_FAULT;
+	v->flushing = 1;
+	/* first every read, then every write: turning from one to the other takes a drive seconds */
+	for (at = 0; !err && (l = dirty_from(v, at)); at = (l->no & ~(step - 1)) + step) {
+		err = pkt_same(v);
+		if (!err)
+			err = complete(v, l);
+		if (!err && step == 2) {
+			struct line *o = line_need(v, l->no ^ 1);       /* stays: marked as changed */
+			err = o ? complete(v, o) : E_NOT_ENOUGH_MEMORY;
+		}
+	}
+	t1 = ms_now();
+	for (at = 0; !err && (l = dirty_from(v, at)); at = (l->no & ~(step - 1)) + step, packets++)
+		err = put(v, l->no & ~(step - 1));
+	t2 = ms_now();
+	if (!err && packets && record(v))
+		err = E_WRITE_FAULT;
+	t3 = ms_now();
+	for (at = 0; !err && (l = dirty_from(v, at)); ) {
+		u32 no = l->no & ~(step - 1);
+		struct line *a = line_of(v, no), *b = line_of(v, no + 1);
+		if (step == 1 && b && b->dirty[0] && check(v, no, a, b)) {
+			at = no + 2;                    /* two packets in one command: twice as fast */
+			continue;
+		}
+		if (step == 1)
+			b = NULL;
+		if (!check(v, no, a, b)) {
+			again++;
+			err = put(v, no);
+			if (!err && (record(v) || !check(v, no, a, b)))
+				err = E_WRITE_FAULT;
+		}
+		at = no + step;
+	}
+	trace("udf26: %u packets written, %u twice: %d; ms: %u completed, %u written", packets, again, err, t1 - t, t2 - t1);
+	trace(", %u recorded, %u verified\n", t3 - t2, ms_now() - t3);
+	if (!err) {
+		all_clean(v);
+		v->failed = 0;
+	} else if (err == E_WRONG_DISK) {
+		v->gone = 1;
+	} else if (++v->failed >= 3) {                  /* not for ever: what could not be written is lost */
+		v->writable = 0;
+		all_clean(v);
+	}
+	if (err)
+		v->err = err;
+	v->flushing = 0;
+	return err;
+}

@@ -87,10 +87,11 @@ int start_writing(struct vol *v)
 			v->fe_pref = (u16)i;
 			v->vol.pmaps[i].dup = mirror_is_copy(v, &v->vol.pmaps[i]);
 		}
-	if (v->sector != 512 || (v->vrp->event & VRP_EV_WRITE_PROTECTED))       /* (optical drives: not yet) */
+	if (v->sector == 512 ? v->vrp->event & VRP_EV_WRITE_PROTECTED : pkt_start(v))
 		return -U26_EROFS;
 	err = u26_rw_setup(&v->rw, &v->vol, &v->io);
 	if (err) {
+		pkt_end(v);
 		trace("udf26: read-only: %d%s\n", err, err == -U26_EUCLEAN ? " (it was not closed)" : "");
 		return err;
 	}
@@ -134,6 +135,7 @@ int vol_begin(struct vol *v)
 	if (v->open)
 		return 0;
 	now(&sec, &ns);
+	pkt_hold(v, 1);
 	err = dos_error(v, u26_rw_sync(&v->rw, &v->vol, &v->io, 0, sec, ns));
 	if (!err)
 		err = cache_flush(v);
@@ -169,6 +171,8 @@ int vol_sync(struct vol *v, int close)
 		err = one;
 	v->open = !(close && !err);
 	v->synced = ms_now();
+	if (!v->open)
+		pkt_hold(v, 0);
 	trace("udf26: synced%s: %d\n", v->open ? "" : ", closed", err);
 	return err;
 }
@@ -187,9 +191,9 @@ void flusher(void)
 		u32 t = ms_now();
 		if (v->gone || !v->open)
 			continue;
-		if (t - v->last > 3000)
+		if (t - v->last > (v->plen ? 6000u : 3000u))
 			vol_sync(v, 1);
-		else if (t - v->synced > 10000)
+		else if (t - v->synced > (v->plen ? 30000u : 10000u))
 			vol_sync(v, 0);
 		if (v->open)
 			more = 1;

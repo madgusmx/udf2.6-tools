@@ -52,7 +52,7 @@ static struct ior *new_ior(struct vol *v, u32 func, u8 **iop)
 	return r;
 }
 
-static void free_iop(u8 *iop)
+void free_iop(u8 *iop)
 {
 	struct isp_free f;
 
@@ -137,12 +137,12 @@ int cache_start(void)
 	u32 pages = _GetFreePageCount(0);
 
 	lru.next = lru.prev = &lru;
-	/* a tenth of what is free, between 256 KB and 8 MB */
+	/* a tenth of what is free, between 256 KB and 32 MB */
 	max_lines = pages / (10 * (LINE >> 12));
 	if (max_lines < 8)
 		max_lines = 8;
-	if (max_lines > 256)
-		max_lines = 256;
+	if (max_lines > 1024)
+		max_lines = 1024;
 	bounce = _PageAllocate(LINE >> 12, PG_SYS, 0, 0, 0, 0, NULL, PAGE_FIXED);
 	trace("udf26: %u free pages, up to %u KB of cache\n", pages, max_lines * (LINE >> 10));
 	return bounce != NULL;
@@ -197,6 +197,8 @@ int cache_flush(struct vol *v)
 	u32 at = 0;
 	int err = 0, one;
 
+	if (v->plen)
+		return v->ndirty ? pkt_flush(v) : 0;
 	while (v->ndirty) {
 		struct line *best = NULL;
 		struct link *k;
@@ -313,6 +315,10 @@ static int line_read(struct line *l, u32 i)
 
 	if (left < n)
 		n = (u32)left;
+	if (v->suspect && pkt_same(v)) {
+		v->gone = 1;
+		return E_WRONG_DISK;
+	}
 	err = dev_io(v, IOR_READ, (l->no * (LINE >> v->vol.bits)) << ratio, n << ratio, to);
 	if (err && err != E_NOT_READY && err != E_WRONG_DISK) {         /* a bad neighbour is not our problem */
 		err = dev_io(v, IOR_READ, (l->no * (LINE >> v->vol.bits) + i) << ratio, 1u << ratio, l->data + i * bs);
@@ -331,6 +337,54 @@ static int line_read(struct line *l, u32 i)
 	return err;
 }
 
+/* ---- for pkt.c ---- */
+
+struct line *line_of(struct vol *v, u32 no)
+{
+	struct link *k;
+
+	for (k = lru.next; k != &lru; k = k->next)
+		if (((struct line *)k)->v == v && ((struct line *)k)->no == no)
+			return (struct line *)k;
+	return NULL;
+}
+
+/* The first changed piece from no at on */
+struct line *dirty_from(struct vol *v, u32 at)
+{
+	struct line *best = NULL;
+	struct link *k;
+
+	for (k = lru.next; k != &lru; k = k->next) {
+		struct line *l = (struct line *)k;
+		if (l->v == v && l->dirty[0] && l->no >= at && (!best || l->no < best->no))
+			best = l;
+	}
+	return best;
+}
+
+/* Piece no, in memory until the next flush ends (what is in it: the caller's business) */
+struct line *line_need(struct vol *v, u32 no)
+{
+	struct line *l = line_get(v, no);
+
+	if (l && !l->dirty[0]) {
+		l->dirty[0] = 1;
+		v->ndirty++;
+	}
+	return l;
+}
+
+void all_clean(struct vol *v)
+{
+	struct link *k;
+
+	for (k = lru.next; k != &lru; k = k->next)
+		if (((struct line *)k)->v == v)
+			((struct line *)k)->dirty[0] = ((struct line *)k)->dirty[1] = 0;
+	v->ndirty = 0;
+}
+
 u8 *block_get(struct vol *v, u64 blk)
 {
 	u32 shift = LINE_BITS - v->vol.bits, i = (u32)blk & ((1u << shift) - 1);
@@ -346,6 +400,15 @@ u8 *block_get(struct vol *v, u64 blk)
 	return l->data + (i << v->vol.bits);
 }
 
+/* So many changed pieces are written. An optical drive takes seconds to turn from reading to writing and back, for
+ * one packet or for a thousand; a disk takes 4 MB at once as well as more. */
+static u32 dirty_limit(struct vol *v)
+{
+	u32 n = max_lines / (v->plen == 32 ? 4 : 2) + 1;
+
+	return v->plen || n < 129 ? n : 129;
+}
+
 u8 *block_put(struct vol *v, u64 blk, int fresh)
 {
 	u32 shift = LINE_BITS - v->vol.bits, i = (u32)blk & ((1u << shift) - 1);
@@ -355,7 +418,7 @@ u8 *block_put(struct vol *v, u64 blk, int fresh)
 		v->err = v->gone ? E_WRONG_DISK : 0;
 		return NULL;
 	}
-	if (v->ndirty >= max_lines / 2 + 1 && cache_flush(v))
+	if (v->ndirty >= dirty_limit(v) && cache_flush(v))
 		return NULL;
 	l = line_get(v, (u32)(blk >> shift));
 	if (!l || (!fresh && !BIT(l->valid, i) && line_read(l, i)))

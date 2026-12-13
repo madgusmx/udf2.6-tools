@@ -11,7 +11,7 @@ and released apart.
 | 7 / 10 / 11, 64-bit | `udf26fs` on WinFsp, bundled and installed silently |
 | 7 / 10, 32-bit | native NT file system driver, unsigned (the user accepts the warning) |
 | XP (32-bit) | the same native NT driver, ported back |
-| 95 / 98 / ME | a VxD on IFSMgr, over the same core (first version; optical discs read only) |
+| 95 / 98 / ME | a VxD on IFSMgr, over the same core |
 
 1. **64-bit Windows 7, 10, 11: `udf26fs` on WinFsp.** WinFsp is the FUSE of
    Windows; its kernel driver is signed by its author, so nothing of ours
@@ -90,6 +90,16 @@ aliases. Built on Linux by `scripts/build-9x.sh` with Open Watcom 2;
   volume tracking is bypassed, or it calls VFAT for a volume that is not its.
 - `vol.c`, `node.c`, `name.c`, `fs.c`, `write.c`: volumes, directories,
   names, the entry points of IFSMgr, writing.
+- `pkt.c`: rewritable optical discs (DVD+RW, DVD-RW, DVD-RAM, BD-RE, CD-RW in
+  fixed packets), written in whole packets, recorded, read back from the disc
+  and compared. Windows 9x's CD-ROM drivers do not write: the commands go to
+  the drive as SCSI requests through IOS, as Windows' own ASPI layer sends
+  them. The tray is locked while the volume is open; the volume tracker, that
+  takes a drive busy writing for one with another disc, is told it is the same
+  and the disc is looked at before the next command. The speed is the slowest
+  the drive offers, at most 4x on DVD and BD; `Speed` (a DWORD) in
+  `HKLM\\System\\CurrentControlSet\\Services\\udf26\\Parameters`: the
+  fastest offered up to that many x.
 - Written data goes to the disk within seconds and the volume is closed
   after three seconds without writes, when a program ends (98 and later) and
   when Windows shuts down. The second is for the many copies of Windows 98
@@ -101,14 +111,17 @@ Tested in VMs with Windows 98 SE and 95 OSR2, on disk and CD images:
 all of it on Linux; UDF 2.60, 2.50 and 2.01, blocks of 2048, 4096 and 512
 bytes), `tests/vm/t22_w9x_discs.sh` (discs changed while in use, CDFS among
 them) and `tests/vm/t23_w9x_shutdown.sh` (Windows shut down right after
-writing). Installed by `setup.exe` from a disc, with a restart. After any
+writing). Real discs, with `tests/vm/t24_w9x_optical.sh` (the host's drive
+plugged into the VM on an emulated SCSI controller): DVD+RW in an ASUS
+DRW-24F1ST, Windows 98. Installed by `setup.exe` from a disc, with a restart. After any
 program called "setup", Windows 98 looks for system files older than its own
 and may list some: none is of this installer, that only adds `udf26.vxd`.
-Not tried: Windows ME, real drives and disks.
+Not tried: Windows ME, real machines.
 
 Limits:
 
-- Optical discs are read only, for now.
+- Optical discs are not formatted from here: they come formatted from another
+  system. Write-once ones are read only.
 - Files up to 4 GB less one byte.
 - A disk in "MS-DOS compatibility mode" (no protected-mode driver for its
   controller) goes through MS-DOS, that refuses partitions without a FAT boot
