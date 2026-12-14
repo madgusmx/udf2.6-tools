@@ -1206,9 +1206,11 @@ static int wait_medium(udf_dev_t *dev, unsigned gen, int err)
         bool overtime = now >= deadline ||
                         (atomic_load(&dev->stop_waiting) && now - t0 > 300 * 1000000000ull);
         if (overtime && tries >= MEDIUM_MIN_TRIES) {
-            if (atomic_load(&dev->stop_waiting) && !atomic_exchange(&dev->abandoned, true))
+            if (atomic_load(&dev->stop_waiting) && !atomic_load(&dev->abandoned)) {
+                atomic_store(&dev->abandoned, true);
                 fprintf(stderr, "udf: the %s did not come back: giving up\n",
                         dev->kind == UDF_DEV_OPTICAL ? "disc" : "medium");
+            }
             return err;
         }
         /* Each look asks every drive something. After a minute, or with
