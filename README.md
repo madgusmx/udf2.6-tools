@@ -84,10 +84,11 @@ Anywhere else, build from source (see [Building](#building)).
 | Debian 4 etch | 2.6.18 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.5 |
 | Debian 3.1 sarge | 2.6.8 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its libfuse (2.2) is too old: the module |
 | openSUSE 10.3 | 2.6.22 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.7; built by `install.sh` |
-| openSUSE 10.2 | 2.6.18 | 🔜 | ✅ | ✅ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); with libfuse 2.6; built by `install.sh` |
+| openSUSE 10.2 | 2.6.18 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.6; built by `install.sh` |
 | SuSE 9.3 | 2.6.11 | 🔜 | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); its kernel has no FUSE: the module; built by `install.sh` |
 | SuSE 9.1 | 2.6.4 | 🔜 | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); its kernel has no FUSE: the module; built by `install.sh` |
-| SuSE 9.0 to 5 (Linux 2.4, 2.2) | | ➖ | 🔜 | | 🔜 | | considered: module backports |
+| SuSE 9.0 | 2.4.21 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW, drive on USB); a module of its own for Linux 2.4; no FUSE; built by `install.sh` |
+| SuSE 8.2 to 5 (Linux 2.4, 2.2) | | ➖ | 🔜 | | 🔜 | | in progress |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2 or later, or 2.5 to 2.9) |
@@ -258,7 +259,8 @@ so that it can be carried back to old kernels where FUSE is not an option.
 Tested on Debian 13 (Linux 6.12), Kali (Linux 7.2), Debian 12 (Linux
 6.1), Debian 11 (Linux 5.10), Debian 10 (Linux 4.19), Debian 9 (Linux 4.9), Debian 8
 (Linux 3.16), Debian 7 (Linux 3.2), Debian 6 (Linux 2.6.32), Debian 5 (Linux 2.6.26) and
-SuSE 9.1 (Linux 2.6.4), the oldest it builds on. It builds without warnings on the series from 4.9 to 7.4 and on what Debian, Ubuntu and Kali ship:
+SuSE 9.1 (Linux 2.6.4), the oldest it builds on; Linux 2.4 has a module of its own
+(`kernel/linux24/`), tested on SuSE 9.0. It builds without warnings on the series from 4.9 to 7.4 and on what Debian, Ubuntu and Kali ship:
 [docs/KERNELS.md](docs/KERNELS.md), made again every week by
 `scripts/check-kernels.sh`. What the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and

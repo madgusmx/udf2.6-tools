@@ -50,7 +50,7 @@ from_source() {
         echo "Neither libfuse nor the module: only the tools (mkudf26, fsck.udf26, udf-inspect)."; exit 1
     fi
     [ -z "$module" ] || echo "Ready:  mkudf26 /dev/sr0   mount -t udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0"
-    echo "To remove it:  make -C $work uninstall; rm /lib/modules/$(uname -r)/extra/udf26.ko"
+    echo "To remove it:  make -C $work uninstall; rm /lib/modules/$(uname -r)/extra/udf26.*"
     exit 0
 }
 

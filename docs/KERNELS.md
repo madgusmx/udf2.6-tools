@@ -113,8 +113,8 @@ Building is all this table says; what was loaded and tested is in the README.
 | 7.2 | 7.2.0-070200-generic | gcc-15 |
 | 7.2.15 | 7.2.15-070215-generic | gcc-15 |
 | 7.3 | 7.3.0-070300-generic | gcc-15 |
-| 7.3.8 | 7.3.8-070308-generic | gcc-15 |
-| 7.4-rc6 | 7.4.0-070400rc6-generic | gcc-15 |
+| 7.3.9 | 7.3.9-070309-generic | gcc-15 |
+| 7.4-rc7 | 7.4.0-070400rc7-generic | gcc-15 |
 | debian-bookworm | 6.1.176 | gcc-13 |
 | debian-bullseye | 5.10.223 | gcc-13 |
 | debian-buster | 4.19.249 | gcc-13 |

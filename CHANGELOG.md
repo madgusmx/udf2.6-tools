@@ -20,6 +20,18 @@
   2.6.22, 32-bit): the kernel module and the tools, and `udf26fs` where there is
   a libfuse it takes. On SuSE, `install.sh` of the ISO builds them without a
   network, from that system's own discs.
+- **Linux 2.4** (SuSE 9.0): the kernel module, rewritten for it
+  (`kernel/linux24/`, on the same core), and the tools. Disks, images and
+  encrypted media, and rewritable optical discs, written in whole packets by
+  commands: the drivers of those kernels write none but DVD-RAM.
+  `mount.udf26` tells the module that it may write, for an optical drive there
+  can only be opened to read. The tools send their commands another way where
+  the drive takes no SG_IO.
+- **Fixed, `mkudf26`: it refused to format the disc of one drive when another
+  drive's was mounted**, on systems that have no `by-id` names. It also has the
+  automounter of SuSE 9 (subfs) let go of the disc.
+- `mount.udf26` attaches image files on systems whose loop devices know only the
+  older calls, and detaches them after a mount that failed and after a remount.
 - **Fixed, kernel module: an encrypted medium mounted read-only was open for
   writing inside** on kernels before 3.7.
 - Optical drives are known by their number, not by the name of their node
