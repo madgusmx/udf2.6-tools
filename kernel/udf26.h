@@ -34,6 +34,9 @@ struct udf26_sb_info {
 };
 
 struct udf26_inode_info {
+#ifdef U26_NO_I_LINK
+	char   *link;               /* a symbolic link's target */
+#endif
 	struct u26_node node;       /* lbn, pref, type, extents (node.f), embedded data (node.idata) */
 	struct inode vfs_inode;
 };
@@ -43,6 +46,13 @@ static inline struct udf26_inode_info *UDF26_I(struct inode *in)
 {
 	return container_of(in, struct udf26_inode_info, vfs_inode);
 }
+
+/* the target of a symbolic link: the VFS has a place for it from 4.2 on */
+#ifdef U26_NO_I_LINK
+#define u26_link(in) (UDF26_I(in)->link)
+#else
+#define u26_link(in) ((in)->i_link)
+#endif
 
 /* super.c */
 int  udf26_map(struct super_block *sb, u16 pref, u32 lbn, sector_t *block);

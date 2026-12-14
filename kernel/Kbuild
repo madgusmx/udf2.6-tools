@@ -10,6 +10,9 @@ ccflags-y += $(if $(shell grep -s simple_inode_init_ts $(srctree)/include/linux/
 ccflags-y += $(if $(shell grep -s krealloc_array $(srctree)/include/linux/slab.h),-DU26_HAVE_KREALLOC_ARRAY)
 ccflags-y += $(if $(shell grep -s sysfs_emit_at $(srctree)/include/linux/sysfs.h),-DU26_HAVE_SYSFS_EMIT)
 ccflags-y += $(if $(shell grep -s d_instantiate_new $(srctree)/include/linux/dcache.h),-DU26_HAVE_D_INSTANTIATE_NEW)
-# kernels before 5.18 are C89 by default; the glue here is C11
-ccflags-y += -std=gnu11 -Wno-declaration-after-statement
+ccflags-y += $(if $(shell grep -s setattr_prepare $(srctree)/include/linux/fs.h),-DU26_HAVE_SETATTR_PREPARE)
+ccflags-y += $(if $(shell grep -s 'struct inode .d_inode.const' $(srctree)/include/linux/dcache.h),-DU26_HAVE_D_INODE)
+ccflags-y += $(if $(shell grep -s strscpy $(srctree)/include/linux/string.h),-DU26_HAVE_STRSCPY)
+# kernels before 5.18 are C89, and so is this, but for declarations among the code
+ccflags-y += -Wno-declaration-after-statement
 CFLAGS_udf26_core.o := -std=gnu89 -Wdeclaration-after-statement

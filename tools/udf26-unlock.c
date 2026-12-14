@@ -39,6 +39,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#ifndef MS_LAZYTIME                      /* glibc before 2.24 */
+#define MS_LAZYTIME (1 << 25)
+#endif
 #include "udf_crypt.h"
 #include "udf_dev.h"
 

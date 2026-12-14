@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * udf26_compat.h - one source for the kernels udf26 is built on: what moved
- * in the VFS and the block layer between Linux 4.9 (Debian 9) and the
+ * in the VFS and the block layer between Linux 3.16 (Debian 8) and the
  * current kernels is named once here.
  *
- * Supported: 4.9 or later, without gaps (tests/vm/build-matrix.sh builds it
- * against every version).
+ * Supported: 3.16, and 4.9 or later without gaps (scripts/check-kernels.sh
+ * builds it against every version).
  */
 #ifndef UDF26_COMPAT_H
 #define UDF26_COMPAT_H
@@ -17,11 +17,71 @@
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
-#error "udf26: Linux 4.9 or later is needed by this branch"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 16, 0)
+#error "udf26: Linux 3.16 or later is needed"
 #endif
 
 /* ---- the VFS ---- */
+
+/* 3.17: times good after 2038 on 32 bits too */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 17, 0)
+#define timespec64 timespec
+#define timespec64_to_timespec(t) (t)
+#define timespec_to_timespec64(t) (t)
+#define ktime_get_real_ts64(t) getnstimeofday(t)
+#endif
+
+/* 4.9: the time of now, as precise as the file system keeps it */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
+#define u26_current_time(in) current_fs_time((in)->i_sb)
+#else
+#define u26_current_time(in) current_time(in)
+#endif
+
+/* 4.9: one rename, with flags; rename2 before */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
+#define U26_RENAME rename2
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 18, 0)
+#define U26_RENAME_ALONE                        /* asked for even so, without flags */
+#endif
+#else
+#define U26_RENAME rename
+#endif
+
+/* 4.9, and the stable series (Kbuild looks) */
+#ifndef U26_HAVE_SETATTR_PREPARE
+#define setattr_prepare(de, attr) inode_change_ok(d_inode(de), attr)
+#endif
+
+/* 4.7: a directory read by several at once */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 7, 0)
+#define U26_ITERATE iterate
+#else
+#define U26_ITERATE iterate_shared
+#endif
+
+/* 4.5: get_link, where the target in i_link (4.2) is enough */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 5, 0)
+#define U26_FOLLOW_LINK
+#define SLAB_ACCOUNT 0
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 2, 0)
+#define U26_NO_I_LINK                           /* kept in our part of the inode */
+#endif
+
+/* 4.1: a file operation only with iov_iter; before, read and write that make one */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 1, 0)
+#define U26_SYNC_READ_WRITE
+#endif
+
+/* 4.0, and some stable ones */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 0, 0) && !defined(U26_HAVE_D_INODE)
+static inline struct inode *d_inode(const struct dentry *de) { return de->d_inode; }
+#endif
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE 1
+#endif
 
 /* 4.18: the times of an inode are timespec64 */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
@@ -73,6 +133,12 @@ static inline void *krealloc_array(void *p, size_t n, size_t size, gfp_t gfp)
 {
 	return size && n > SIZE_MAX / size ? NULL : krealloc(p, n * size, gfp);
 }
+#endif
+
+/* 4.3, and the stable series (Kbuild looks); what does not fit is cut */
+#ifndef U26_HAVE_STRSCPY
+#include <linux/string.h>
+#define strscpy(to, from, size) strlcpy(to, from, size)
 #endif
 
 /* 4.14: the flags of a super block are not those of mount(2) */
@@ -128,7 +194,10 @@ static inline void d_instantiate_new(struct dentry *de, struct inode *in)
 #endif
 
 /* 4.11: the key's contents by this name, with its semaphore held */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0)
+#define user_key_payload_locked(key) \
+	((const struct user_key_payload *)rcu_dereference_protected((key)->payload.rcudata, rwsem_is_locked(&(key)->sem)))
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
 #define user_key_payload_locked(key) \
 	((const struct user_key_payload *)rcu_dereference_protected((key)->payload.rcu_data0, rwsem_is_locked(&(key)->sem)))
 #endif
@@ -148,7 +217,7 @@ static inline struct timespec64 inode_set_ctime_to_ts(struct inode *in, struct t
 }
 static inline struct timespec64 inode_set_ctime_current(struct inode *in)
 {
-	return inode_set_ctime_to_ts(in, U26_TS64(current_time(in)));
+	return inode_set_ctime_to_ts(in, U26_TS64(u26_current_time(in)));
 }
 #endif
 
@@ -263,20 +332,63 @@ static inline loff_t u26_bdev_bytes(struct block_device *b) { return i_size_read
 #define clean_bdev_aliases(b, block, n) unmap_underlying_metadata(b, block)     /* n is 1 here */
 #endif
 
+/* 4.8: the operation of a bio apart from its flags; before, reading or
+ * writing is one of them, and given again when sent */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
+#define bi_opf bi_rw
+#define REQ_OP_READ  READ
+#define REQ_OP_WRITE WRITE
+#define REQ_OP_FLUSH (WRITE | REQ_FLUSH)        /* (an empty write with a flag) */
+#define REQ_PREFLUSH REQ_FLUSH
+#define bio_op(bio) ((bio)->bi_rw & REQ_WRITE ? REQ_OP_WRITE : REQ_OP_READ)
+#define bio_set_op_attrs(bio, op, flags) ((bio)->bi_rw |= (op) | (flags))
+#define submit_bio_wait(bio) submit_bio_wait((int)(bio)->bi_rw, bio)
+#endif
+
+/* 4.7: what its queue says of a write cache */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 7, 0)
+#define blk_queue_write_cache(q, wc, fua) \
+	blk_queue_flush(q, ((wc) ? REQ_FLUSH : 0) | ((fua) ? REQ_FUA : 0))
+#endif
+
+/* the name of a block device: %pg later */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
+#define u26_bdev_name(b, buf) bdevname(b, buf)
+#else
+#define u26_bdev_name(b, buf) ({ snprintf(buf, BDEVNAME_SIZE, "%pg", b); (buf); })
+#endif
+
 /* 4.14: a bio names disk and partition (until 5.12) */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
 #define bio_set_dev(bio, b) ((bio)->bi_bdev = (b))
 #endif
 
-/* 4.13: the result of a bio has a type of its own; before, an errno */
+/* 4.13: the result of a bio has a type of its own; before, an errno; up to
+ * 4.2 it is not in the bio: an argument of its end */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
 typedef int blk_status_t;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
 #define bi_status bi_error
+#endif
 #define BLK_STS_OK       0
 #define BLK_STS_IOERR    (-EIO)
 #define BLK_STS_RESOURCE (-ENOMEM)
 #define BLK_STS_NOTSUPP  (-EOPNOTSUPP)
 #define errno_to_blk_status(err) (err)
+#endif
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+#define U26_END_IO_ARG
+#define u26_end_io_status(bio) ((bio)->bi_status)
+static inline void u26_bio_end(struct bio *bio, blk_status_t st)
+{
+	bio->bi_status = st;
+	bio_endio(bio);
+}
+#else
+#define U26_END_IO_ARG , int bio_err
+#define u26_end_io_status(bio) (bio_err)
+static inline void u26_bio_end(struct bio *bio, blk_status_t st) { bio_endio(bio, st); }
 #endif
 
 /* 4.18: pages put in a bio that was made with room for them */
@@ -287,6 +399,9 @@ typedef int blk_status_t;
 /* 4.12: files of a class in groups, with short names for their kinds */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
 #define U26_CLASS_FILES                         /* made one by one */
+#ifndef __ATTR_WO
+#define __ATTR_WO(name) __ATTR(name, S_IWUSR, NULL, name##_store)
+#endif
 #ifndef CLASS_ATTR_WO
 #define CLASS_ATTR_WO(name) struct class_attribute class_attr_##name = __ATTR_WO(name)
 #endif
@@ -366,8 +481,11 @@ static inline struct bio *u26_bio_clone(struct block_device *bdev, struct bio *b
 #define u26_bio_disk(bio) ((bio)->bi_disk)
 #endif
 
-/* 6.0: splitting returns the bio to go on with */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+/* 6.0: splitting returns the bio to go on with; up to 4.2 nothing to split:
+ * who makes a bio asks the queue how large it can be */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0)
+#define bio_split_to_limits(bio) (bio)
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
 static inline struct bio *bio_split_to_limits(struct bio *bio)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
@@ -385,8 +503,8 @@ static inline struct bio *bio_split_to_limits(struct bio *bio)
 }
 #endif
 
-/* 5.16: submit_bio of a driver returns nothing */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+/* 5.16: submit_bio of a driver returns nothing (nor up to 4.3) */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0) || LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0)
 typedef void u26_submit_ret;
 #define U26_SUBMIT_DONE
 #else

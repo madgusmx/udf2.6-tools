@@ -18,7 +18,7 @@ static int udf26_iterate(struct file *file, struct dir_context *ctx)
 	struct u26_fid f;
 	char *name;
 	u8 *d;
-	u32 l;
+	u32 l, o;
 	int err;
 
 	if (!dir_emit_dots(file, ctx))
@@ -33,7 +33,7 @@ static int udf26_iterate(struct file *file, struct dir_context *ctx)
 		kvfree(d);
 		return -ENOMEM;
 	}
-	for (u32 o = ctx->pos - 2; (l = u26_fid(d, o, dir->i_size, &f)); o += l, ctx->pos = o + 2) {
+	for (o = ctx->pos - 2; (l = u26_fid(d, o, dir->i_size, &f)); o += l, ctx->pos = o + 2) {
 		int n;
 		if (f.chars & (U26_FIDC_DELETED | U26_FIDC_PARENT))
 			continue;
@@ -269,13 +269,13 @@ static int udf26_symlink(U26_IDMAP_ARG struct inode *dir, struct dentry *de, con
 		return PTR_ERR(in);
 	}
 	n = &UDF26_I(in)->node;
-	in->i_link = kstrdup(target, GFP_KERNEL);
+	u26_link(in) = kstrdup(target, GFP_KERNEL);
 	in->i_size = tl;
 	mutex_lock(&sbi->lock);
 	n->f.size = len;
 	if ((u32)len <= bs - (n->efe ? 216 : 176)) {
 		memcpy(n->idata, enc, len);     /* embedded in the entry */
-		err = in->i_link ? 0 : -ENOMEM;
+		err = u26_link(in) ? 0 : -ENOMEM;
 	} else {
 		/* in blocks of their own */
 		u32 nb = DIV_ROUND_UP(len, bs), fb, lbn, got;
@@ -430,10 +430,18 @@ out:
 	return 0;
 }
 
+#ifdef U26_RENAME_ALONE
+static int udf26_rename_alone(struct inode *old_dir, struct dentry *old_de, struct inode *new_dir,
+			      struct dentry *new_de)
+{
+	return udf26_rename(old_dir, old_de, new_dir, new_de, 0);
+}
+#endif
+
 const struct file_operations udf26_dir_ops = {
 	.llseek         = generic_file_llseek,
 	.read           = generic_read_dir,
-	.iterate_shared = udf26_iterate,
+	.U26_ITERATE    = udf26_iterate,
 	.fsync          = udf26_fsync,
 	.setlease       = generic_setlease,
 };
@@ -446,6 +454,9 @@ const struct inode_operations udf26_dir_iops = {
 	.link    = udf26_link,
 	.unlink  = udf26_unlink,
 	.rmdir   = udf26_rmdir,
-	.rename  = udf26_rename,
+	.U26_RENAME = udf26_rename,
+#ifdef U26_RENAME_ALONE
+	.rename  = udf26_rename_alone,
+#endif
 	.setattr = udf26_setattr,
 };

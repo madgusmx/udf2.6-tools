@@ -39,7 +39,7 @@
  * read-only on discs it cannot write.
  *
  * Written for the udf26 project; the MMC behaviour follows the MMC-6
- * specification. Linux 4.9 or later (udf26_compat.h).
+ * specification. Linux 3.16 or later (udf26_compat.h).
  */
 #include <linux/module.h>
 #include <linux/version.h>
@@ -64,9 +64,15 @@
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
 #include <scsi/scsi_request.h>
 #endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
 #include <crypto/skcipher.h>
+#else
+#include <linux/crypto.h>
+#endif
 #include <linux/scatterlist.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
 #include <linux/bvec.h>
+#endif
 #include <linux/delay.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
 #include <linux/unaligned.h>
@@ -77,7 +83,13 @@
 
 /* 4.20: ciphers that never finish later have a type of their own; before,
  * one is asked for with the mask */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 20, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0)
+/* up to 4.2 those are the blkciphers, without a request */
+#define crypto_sync_skcipher crypto_blkcipher
+#define crypto_alloc_sync_skcipher(name, type, mask) crypto_alloc_blkcipher(name, type, (mask) | CRYPTO_ALG_ASYNC)
+#define crypto_free_sync_skcipher(t) crypto_free_blkcipher(t)
+#define crypto_sync_skcipher_setkey(t, key, len) crypto_blkcipher_setkey(t, key, len)
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 20, 0)
 #define crypto_sync_skcipher crypto_skcipher
 #define crypto_alloc_sync_skcipher(name, type, mask) crypto_alloc_skcipher(name, type, (mask) | CRYPTO_ALG_ASYNC)
 #define crypto_free_sync_skcipher(t) crypto_free_skcipher(t)
@@ -223,6 +235,8 @@ static struct request *u26_scsi_request(struct request_queue *q, bool out, const
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
 	struct request *rq = blk_get_request(q, out ? WRITE : READ, GFP_KERNEL);
 
+	if (!rq)                                /* up to 3.18 */
+		return ERR_PTR(-ENODEV);
 	if (!IS_ERR(rq)) {
 		blk_rq_set_block_pc(rq);
 		memcpy(rq->cmd, cdb, len);
@@ -688,6 +702,7 @@ static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev,
 	static const u8 tur[6] = { 0, 0, 0, 0, 0, 0 };
 	static const u8 rcap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };   /* READ CAPACITY */
 	struct block_device *saved = pw->lower;
+	char name[BDEVNAME_SIZE];
 	u26_lower_t f;
 	u8 *r;
 	int again, i;
@@ -707,8 +722,8 @@ static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev,
 		r = kzalloc(8, GFP_KERNEL);
 		if (r && !pw_mmc_t(pw, rcap, sizeof(rcap), false, r, 8, 30 * HZ) && be32_at(r) &&
 		    (u64)(be32_at(r) + 1ULL) * (PW_BS >> SECTOR_SHIFT) > bdev_nr_sectors(pw->lower) && !again) {
-			pr_info("pktwrite: %pg: the cdrom layer has %llu blocks, the disc %u: reading its size again\n",
-				pw->lower, (unsigned long long)bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT), be32_at(r) + 1);
+			pr_info("pktwrite: %s: the cdrom layer has %llu blocks, the disc %u: reading its size again\n",
+				u26_bdev_name(pw->lower, name), (unsigned long long)bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT), be32_at(r) + 1);
 			u26_force_media_change(pw->lower->bd_disk);
 			kfree(r);
 			pw->lower = saved;
@@ -788,7 +803,7 @@ static int pw_reopen(struct pw_dev *pw)
 		pw->lower_mode = mode;
 		pw->lower = bdev;
 		pw->by_command = false;
-		snprintf(pw->lower_name, sizeof(pw->lower_name), "%pg", bdev);
+		u26_bdev_name(bdev, pw->lower_name);
 		if (!pw->plain && (pw_probe_medium(pw, pw->want_packet, pw->automatic, pw->tfm != NULL) ||
 				   pw->packet != packet || pw->offset != offset)) {
 			pr_warn("pktwrite%d: %s: the disc came back laid out differently: not used\n",
@@ -1062,23 +1077,37 @@ static bool pw_overlaps_dirty(struct pw_dev *pw, u64 blk, u64 nblk)
  * sector number in the area, plus iv_tweak */
 static int pw_crypt(struct pw_dev *pw, bool enc, u64 blk, u8 *buf, unsigned int nblocks)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
 	SYNC_SKCIPHER_REQUEST_ON_STACK(req, pw->tfm);
+#else
+	struct blkcipher_desc desc = { .tfm = pw->tfm };
+#endif
 	unsigned int off, len = nblocks * PW_BS;
 	struct scatterlist sg;
 	int err = 0;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
 	skcipher_request_set_sync_tfm(req, pw->tfm);
 	skcipher_request_set_callback(req, 0, NULL, NULL);
+#endif
 	for (off = 0; off < len && !err; off += pw->cunit) {
 		u8 iv[16] = { 0 };
 		__le64 sec = cpu_to_le64(blk * (PW_BS >> SECTOR_SHIFT) + (off >> SECTOR_SHIFT) + pw->ctweak);
 
 		memcpy(iv, &sec, sizeof(sec));
 		sg_init_one(&sg, buf + off, pw->cunit);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
 		skcipher_request_set_crypt(req, &sg, &sg, pw->cunit, iv);
 		err = enc ? crypto_skcipher_encrypt(req) : crypto_skcipher_decrypt(req);
+#else
+		desc.info = iv;
+		err = enc ? crypto_blkcipher_encrypt_iv(&desc, &sg, &sg, pw->cunit)
+			  : crypto_blkcipher_decrypt_iv(&desc, &sg, &sg, pw->cunit);
+#endif
 	}
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 6, 0)
 	skcipher_request_zero(req);
+#endif
 	return err;
 }
 
@@ -1159,21 +1188,20 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 
 /* ---------- requests ---------- */
 
-static void pw_read_done(struct bio *clone)
+static void pw_read_done(struct bio *clone U26_END_IO_ARG)
 {
 	struct bio *orig = clone->bi_private;
 	struct pw_dev *pw = u26_bio_disk(orig)->private_data;
 	unsigned long flags;
 
-	if (clone->bi_status && !READ_ONCE(pw->failed)) {
+	if (u26_end_io_status(clone) && !READ_ONCE(pw->failed)) {
 		/* the disc may have gone: tried again by the thread, which waits */
 		spin_lock_irqsave(&pw->qlock, flags);
 		bio_list_add(&pw->retry, orig);
 		spin_unlock_irqrestore(&pw->qlock, flags);
 		wake_up(&pw->wq);
 	} else {
-		orig->bi_status = clone->bi_status;
-		bio_endio(orig);
+		u26_bio_end(orig, u26_end_io_status(clone));
 	}
 	bio_put(clone);
 	if (atomic_dec_and_test(&pw->reads))
@@ -1239,8 +1267,7 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 	blk_status_t st = BLK_STS_OK;
 
 	if (pw->failed) {                       /* the disc did not come back */
-		bio->bi_status = BLK_STS_IOERR;
-		bio_endio(bio);
+		u26_bio_end(bio, BLK_STS_IOERR);
 		return;
 	}
 	if (bio->bi_opf & REQ_PREFLUSH && pw_flush_all(pw))
@@ -1289,8 +1316,7 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 	default:
 		st = BLK_STS_NOTSUPP;
 	}
-	bio->bi_status = st;
-	bio_endio(bio);
+	u26_bio_end(bio, st);
 }
 
 static int pw_thread(void *arg)
@@ -1317,9 +1343,8 @@ static int pw_thread(void *arg)
 		while ((bio = bio_list_pop(&retry))) {  /* reads that failed below */
 			u64 blk = bio->bi_iter.bi_sector / (PW_BS >> SECTOR_SHIFT);
 
-			bio->bi_status = pw->failed ? BLK_STS_IOERR :
-					 pw_read_wait(pw, bio, blk, bio_sectors(bio) / (PW_BS >> SECTOR_SHIFT));
-			bio_endio(bio);
+			u26_bio_end(bio, pw->failed ? BLK_STS_IOERR :
+					 pw_read_wait(pw, bio, blk, bio_sectors(bio) / (PW_BS >> SECTOR_SHIFT)));
 		}
 		while ((bio = bio_list_pop(&list)))
 			pw_handle(pw, bio);
@@ -1352,7 +1377,11 @@ static u26_submit_ret pw_submit_bio(struct bio *bio)
 }
 
 #ifdef U26_MAKE_REQUEST
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
 static blk_qc_t pw_make_request(struct request_queue *q, struct bio *bio) { return pw_submit_bio(bio); }
+#else
+static void pw_make_request(struct request_queue *q, struct bio *bio) { pw_submit_bio(bio); }
+#endif
 #endif
 
 /* last close (an unmount): everything to the disc */
@@ -1435,7 +1464,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 		goto fail;
 	}
 	pw->lower = u26_lower_bdev(pw->lower_file);
-	snprintf(pw->lower_name, sizeof(pw->lower_name), "%pg", pw->lower);
+	u26_bdev_name(pw->lower, pw->lower_name);
 	err = -ENOTTY;
 	if (MAJOR(pw->lower->bd_dev) != SCSI_CDROM_MAJOR) {
 		if (!crypt) {
@@ -1728,7 +1757,7 @@ static void pw_reap(struct work_struct *w)
 
 int udf26_pkt_attach(const char *path, dev_t *devt, const struct udf26_crypt *crypt, bool ro)
 {
-	dev_t d;
+	dev_t d = 0;
 	int err;
 
 	if (u26_lookup_bdev(path, &d) || (!crypt && MAJOR(d) != SCSI_CDROM_MAJOR))

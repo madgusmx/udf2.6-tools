@@ -209,8 +209,9 @@ static int load_vat(struct super_block *sb, struct u26_pmap *pm)
 	const struct u26_pmap *ph = &vol->pmaps[pm->phys];
 	u64 last = last_block(sb);
 	unsigned bs = sb->s_blocksize;
+	u64 b;
 
-	for (u64 b = last; b + 32 > last && b >= ph->start; b--) {
+	for (b = last; b + 32 > last && b >= ph->start; b--) {
 		struct buffer_head *bh = sb_bread(sb, b);
 		u32 lbn = (u32)(b - ph->start), first, n;
 		struct u26_fe fe;
@@ -233,11 +234,12 @@ static int load_vat(struct super_block *sb, struct u26_pmap *pm)
 		} else if (!err) {
 			struct u26_ext next;
 			u64 off = 0;
-			int r = u26_parse_ads((u8 *)bh->b_data, fe.ad_off, fe.ad_len, fe.adtype, pm->phys, bs,
+			u32 k;
+			int i, r = u26_parse_ads((u8 *)bh->b_data, fe.ad_off, fe.ad_len, fe.adtype, pm->phys, bs,
 					      ext_list_add, l, &next);
 			err = r < 0 ? r : r == 1 ? -EOPNOTSUPP : 0;     /* a VAT in one entry */
-			for (int i = 0; !err && i < l->n && off < fe.size; i++)
-				for (u32 k = 0; !err && k < l->e[i].len && off < fe.size; k++, off += bs) {
+			for (i = 0; !err && i < l->n && off < fe.size; i++)
+				for (k = 0; !err && k < l->e[i].len && off < fe.size; k++, off += bs) {
 					sector_t blk;
 					struct buffer_head *d;
 					err = udf26_map(sb, l->e[i].pref, l->e[i].lbn + k, &blk);
@@ -264,7 +266,9 @@ static int load_vat(struct super_block *sb, struct u26_pmap *pm)
 				err = -ENOMEM;
 		}
 		if (!err) {
-			for (u32 i = 0; i < n; i++)
+			u32 i;
+
+			for (i = 0; i < n; i++)
 				pm->vat[i] = U26_G32(v, first + 4 * i);
 			pm->nvat = n;
 		}
@@ -283,7 +287,8 @@ static int load_vat(struct super_block *sb, struct u26_pmap *pm)
 static int load_sparing(struct super_block *sb, struct u26_pmap *pm)
 {
 	unsigned bs = sb->s_blocksize;
-	u32 nb = (pm->table_size + bs - 1) / bs, max;
+	u32 nb = (pm->table_size + bs - 1) / bs, max, i;
+	int t;
 
 	if (!pm->table_size || pm->table_size > (1 << 20) || !pm->ntables)
 		return -EIO;
@@ -291,10 +296,10 @@ static int load_sparing(struct super_block *sb, struct u26_pmap *pm)
 	pm->spare = kvmalloc_array(2 * max, sizeof(u32), GFP_KERNEL);
 	if (!pm->spare)
 		return -ENOMEM;
-	for (int t = 0; t < pm->ntables; t++) {
+	for (t = 0; t < pm->ntables; t++) {
 		u8 *buf = kvmalloc((size_t)nb * bs, GFP_KERNEL);
 		int err = buf ? 0 : -ENOMEM;
-		for (u32 i = 0; !err && i < nb; i++) {
+		for (i = 0; !err && i < nb; i++) {
 			struct buffer_head *bh = sb_bread(sb, pm->table_loc[t] + i);
 			if (!bh) {
 				err = -EIO;
@@ -320,11 +325,11 @@ static int load_sparing(struct super_block *sb, struct u26_pmap *pm)
 
 static int read_vds(struct super_block *sb, u32 loc, u32 bytes, struct u26_vds *v)
 {
-	u32 n = bytes >> sb->s_blocksize_bits;
+	u32 n = bytes >> sb->s_blocksize_bits, i;
 	int r = 0;
 
 	memset(v, 0, sizeof(*v));
-	for (u32 i = 0; i < n && i < 512 && r == 0; i++) {
+	for (i = 0; i < n && i < 512 && r == 0; i++) {
 		struct buffer_head *bh = sb_bread(sb, loc + i);
 		if (!bh)
 			return -EIO;
@@ -338,9 +343,10 @@ static void read_lvid(struct super_block *sb)
 {
 	struct udf26_sb_info *sbi = UDF26_SB(sb);
 	struct u26_vol *vol = &sbi->vol;
+	u32 i;
 
 	/* the last valid descriptor of the sequence is the current one */
-	for (u32 i = 0; i < vol->lvid_len && i < 64; i++) {
+	for (i = 0; i < vol->lvid_len && i < 64; i++) {
 		struct buffer_head *bh = sb_bread(sb, vol->lvid_loc + i);
 		bool ok;
 		if (!bh)
@@ -357,8 +363,9 @@ static int find_anchor(struct super_block *sb, u32 *ml, u32 *mn, u32 *rl, u32 *r
 {
 	static const unsigned sizes[] = { 2048, 512, 1024, 4096 };
 	unsigned lbs = bdev_logical_block_size(sb->s_bdev);
+	int s, c;
 
-	for (int s = 0; s < ARRAY_SIZE(sizes); s++) {
+	for (s = 0; s < ARRAY_SIZE(sizes); s++) {
 		u64 n, ss, lb, cand[5];
 
 		if (sizes[s] < lbs || !sb_set_blocksize(sb, sizes[s]))
@@ -372,7 +379,7 @@ static int find_anchor(struct super_block *sb, u32 *ml, u32 *mn, u32 *rl, u32 *r
 		cand[2] = lb > 256 ? lb - 256 : 0;
 		cand[3] = n > 257 ? n - 1 - 256 : 0;
 		cand[4] = n ? n - 1 : 0;
-		for (int c = 0; c < ARRAY_SIZE(cand); c++) {
+		for (c = 0; c < ARRAY_SIZE(cand); c++) {
 			struct buffer_head *bh;
 			bool ok;
 			if (!cand[c] || cand[c] >= n)
@@ -401,9 +408,11 @@ static int udf26_statfs(struct dentry *d, struct kstatfs *st)
 	st->f_blocks = sbi->total_blocks;
 	st->f_bfree = st->f_bavail = sbi->free_blocks;
 	if (sbi->writable) {
+		int p;
+
 		mutex_lock(&sbi->lock);
 		st->f_bfree = 0;
-		for (int p = 0; p < sbi->vol.npmaps; p++)
+		for (p = 0; p < sbi->vol.npmaps; p++)
 			if (sbi->vol.pmaps[p].kind == U26_PM_PHYS && sbi->rw.bm[p].loaded)
 				st->f_bfree += sbi->rw.bm[p].bm.nfree;
 		st->f_bavail = st->f_bfree;
@@ -419,7 +428,7 @@ static struct inode *udf26_alloc_inode(struct super_block *sb)
 	if (!ui)
 		return NULL;
 	memset(&ui->node, 0, sizeof(ui->node));
-	ui->vfs_inode.i_link = NULL;
+	u26_link(&ui->vfs_inode) = NULL;
 	return &ui->vfs_inode;
 }
 
@@ -430,7 +439,7 @@ static void udf26_free_inode(struct inode *in)
 	kfree(ui->node.f.ext);
 	kvfree(ui->node.aed);
 	if (S_ISLNK(in->i_mode))
-		kfree(in->i_link);
+		kfree(u26_link(in));
 	kmem_cache_free(udf26_inode_cache, ui);
 }
 #ifndef U26_FREE_INODE
@@ -446,8 +455,10 @@ static void udf26_destroy_inode(struct inode *in)
 
 static void free_sbi(struct udf26_sb_info *sbi)
 {
+	int i;
+
 	kfree(sbi->source);
-	for (int i = 0; i < sbi->vol.npmaps; i++) {
+	for (i = 0; i < sbi->vol.npmaps; i++) {
 		kfree(sbi->vol.pmaps[i].meta);
 		kvfree(sbi->vol.pmaps[i].vat);
 		kvfree(sbi->vol.pmaps[i].spare);
@@ -500,8 +511,10 @@ static int mirror_is_copy(struct super_block *sb, struct u26_pmap *pm)
 	m = kcalloc(max, sizeof(*m), GFP_KERNEL);
 	if (bh && m && !u26_meta_extents((u8 *)bh->b_data, sb->s_blocksize, pm->mirror_file, m, max, &n) &&
 	    n == pm->nmeta) {
+		u32 i;
+
 		copy = 0;
-		for (u32 i = 0; i < n; i++)
+		for (i = 0; i < n; i++)
 			if (m[i].lbn != pm->meta[i].lbn || m[i].len != pm->meta[i].len)
 				copy = 1;
 	}
@@ -516,13 +529,13 @@ static int start_writing(struct super_block *sb)
 	const char *why = medium_refused(sb);
 	s64 sec;
 	long ns;
-	int err;
+	int p, err;
 
 	if (why) {
 		pr_notice("udf26: %s; mounting read-only\n", why);
 		return -EROFS;
 	}
-	for (int p = 0; p < sbi->vol.npmaps; p++)
+	for (p = 0; p < sbi->vol.npmaps; p++)
 		if (sbi->vol.pmaps[p].kind == U26_PM_META)
 			sbi->vol.pmaps[p].dup = mirror_is_copy(sb, &sbi->vol.pmaps[p]);
 	if (!sbi->scratch && !(sbi->scratch = kmalloc(sb->s_blocksize, GFP_KERNEL)))
@@ -647,7 +660,7 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 	struct buffer_head *bh;
 	sector_t blk;
 	u32 ml, mn, rl, rn;
-	int err;
+	int i, err;
 
 	sbi = kzalloc(sizeof(*sbi), GFP_KERNEL);
 	v = kzalloc(sizeof(*v), GFP_KERNEL);
@@ -685,7 +698,7 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 		pr_err("udf26: unusable logical volume descriptor (%d)\n", err);
 		goto fail;
 	}
-	for (int i = 0; i < vol->npmaps; i++) {
+	for (i = 0; i < vol->npmaps; i++) {
 		struct u26_pmap *pm = &vol->pmaps[i];
 		if (pm->kind == U26_PM_VIRT) {
 			if ((err = load_vat(sb, pm)))
@@ -710,10 +723,10 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 	read_lvid(sb);
 	u26_dstring(v->volid, 32, sbi->volume_id, sizeof(sbi->volume_id));
 	sbi->fe_pref = sbi->data_pref = 0;
-	for (int i = vol->npmaps - 1; i >= 0; i--)
+	for (i = vol->npmaps - 1; i >= 0; i--)
 		if (vol->pmaps[i].kind == U26_PM_PHYS)
 			sbi->data_pref = sbi->fe_pref = i;
-	for (int i = 0; i < vol->npmaps; i++)
+	for (i = 0; i < vol->npmaps; i++)
 		if (vol->pmaps[i].kind == U26_PM_META)
 			sbi->fe_pref = i;
 
@@ -826,7 +839,7 @@ static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)
 	s->s_mode = mode;               /* kill_block_super puts it with this */
 #endif
-	snprintf(s->s_id, sizeof(s->s_id), "%pg", bdev);
+	u26_bdev_name(bdev, s->s_id);
 	sb_set_blocksize(s, block_size(bdev));
 	return s;
 }

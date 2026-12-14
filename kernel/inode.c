@@ -9,6 +9,7 @@
  */
 #include <linux/buffer_head.h>
 #include <linux/mpage.h>
+#include <linux/namei.h>
 #include <linux/pagemap.h>
 #include <linux/slab.h>
 #include <linux/writeback.h>
@@ -90,7 +91,7 @@ static int load_symlink(struct inode *in)
 		kfree(p);
 		return n;
 	}
-	in->i_link = p;
+	u26_link(in) = p;
 	in->i_size = n;                 /* what readlink returns */
 	return 0;
 }
@@ -738,6 +739,10 @@ static int udf26_mmap(struct file *file, struct vm_area_struct *vma)
 
 const struct file_operations udf26_file_ops = {
 	.llseek       = generic_file_llseek,
+#ifdef U26_SYNC_READ_WRITE
+	.read         = new_sync_read,
+	.write        = new_sync_write,
+#endif
 	.read_iter    = generic_file_read_iter,
 	.write_iter   = generic_file_write_iter,
 	.mmap         = udf26_mmap,
@@ -751,8 +756,25 @@ const struct inode_operations udf26_file_iops = {
 	.setattr = udf26_setattr,
 };
 
+/* 4.5: get_link; from 4.2 on what is followed is returned, before put in the nameidata */
+#ifdef U26_FOLLOW_LINK
+#ifdef U26_NO_I_LINK
+static void *udf26_follow_link(struct dentry *de, struct nameidata *nd)
+{
+	nd_set_link(nd, u26_link(d_inode(de)));
+	return NULL;
+}
+#else
+#define udf26_follow_link simple_follow_link
+#endif
+#endif
+
 const struct inode_operations udf26_symlink_iops = {
+#ifdef U26_FOLLOW_LINK
+	.follow_link = udf26_follow_link,
+#else
 	.get_link = simple_get_link,
+#endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
 	.readlink = generic_readlink,   /* what readlink(2) does by itself later */
 #endif
@@ -766,7 +788,7 @@ int udf26_read_contents(struct inode *in, u8 **out)
 	struct u26_node *n = &UDF26_I(in)->node;
 	struct super_block *sb = in->i_sb;
 	unsigned bs = sb->s_blocksize;
-	loff_t size = in->i_size;
+	loff_t size = in->i_size, o;
 	u8 *d;
 
 	if (size > (64 << 20))
@@ -782,7 +804,7 @@ int udf26_read_contents(struct inode *in, u8 **out)
 		return 0;
 	}
 	mutex_unlock(&sbi->lock);
-	for (loff_t o = 0; o < size; o += bs) {
+	for (o = 0; o < size; o += bs) {
 		struct buffer_head map = { .b_size = bs };
 		struct buffer_head *bh;
 		size_t len = min_t(loff_t, bs, size - o);
