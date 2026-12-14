@@ -166,10 +166,20 @@ static void parse_opts(const char *opts, unsigned long *flags, char **keyfile, c
     free(copy);
 }
 
+/* does the open loop device hold nothing? (Linux 2.4 knows only the older question) */
+static int loop_is_free(int fd)
+{
+    struct loop_info64 li;
+    struct loop_info old;
+
+    if (ioctl(fd, LOOP_GET_STATUS64, &li) == 0)
+        return 0;
+    return errno == ENXIO || (ioctl(fd, LOOP_GET_STATUS, &old) < 0 && errno == ENXIO);
+}
+
 static int loop_free(void)
 {
     int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC), nr, fd;
-    struct loop_info64 li;
     char name[32];
     struct stat st;
     if (ctl >= 0) {
@@ -188,7 +198,7 @@ static int loop_free(void)
         fd = open(name, O_RDONLY | O_CLOEXEC);
         if (fd < 0)
             return errno == ENOENT && nr ? -EBUSY : -errno;
-        if (ioctl(fd, LOOP_GET_STATUS64, &li) < 0 && errno == ENXIO) {
+        if (loop_is_free(fd)) {
             close(fd);
             return nr;
         }
@@ -218,8 +228,13 @@ static int loop_attach(const char *file, int ro, char *out, size_t size, int *ke
     memset(&li, 0, sizeof(li));
     li.lo_flags = LO_FLAGS_AUTOCLEAR | (ro ? LO_FLAGS_READ_ONLY : 0);
     snprintf((char *)li.lo_file_name, sizeof(li.lo_file_name), "%s", file);
-    ioctl(lfd, LOOP_SET_STATUS64, &li);
-    if (ioctl(lfd, LOOP_GET_STATUS64, &li) == 0 && !(li.lo_flags & LO_FLAGS_AUTOCLEAR))
+    if (ioctl(lfd, LOOP_SET_STATUS64, &li) < 0) {       /* Linux 2.4: it moves nothing until it is told this */
+        struct loop_info old;
+        memset(&old, 0, sizeof(old));
+        snprintf(old.lo_name, sizeof(old.lo_name), "%s", file);
+        ioctl(lfd, LOOP_SET_STATUS, &old);
+    }
+    if (ioctl(lfd, LOOP_GET_STATUS64, &li) < 0 || !(li.lo_flags & LO_FLAGS_AUTOCLEAR))
         snprintf(loop_to_detach, sizeof(loop_to_detach), "%s", out);
     close(fd);
     *keep = lfd;
@@ -335,6 +350,8 @@ static int mount_it(const char *dev, const char *mnt, const char *opts, char *ke
     r = mount_one(dev, mnt, opts, keyfile, helper);
     if (r == 0 && (keep >= 0 || mounts_loop[0]))
         loop_autoclear(keep >= 0 ? loopdev : mounts_loop);
+    if (r && keep >= 0 && loop_to_detach[0])
+        ioctl(keep, LOOP_CLR_FD, 0);    /* (it would stay) */
     if (keep >= 0)
         close(keep);        /* mounted: the mount holds it; failed: it goes away */
     return r;
@@ -375,7 +392,7 @@ static int mount_24(const char *dev, const char *mnt, unsigned long flags, const
 {
     struct utsname u;
     struct mntent *m;
-    char all[1100];
+    char all[1100], *dir;
     int ro = 1;
     FILE *f;
 
@@ -384,12 +401,14 @@ static int mount_24(const char *dev, const char *mnt, unsigned long flags, const
     snprintf(all, sizeof(all), "%s%swrite", data ? data : "", data && *data ? "," : "");
     if (mount(dev, mnt, "udf26", flags | MS_RDONLY, all))
         return -1;
+    dir = realpath(mnt, NULL);
     f = setmntent("/proc/mounts", "r");
     while (f && (m = getmntent(f)))
-        if (!strcmp(m->mnt_dir, mnt))
+        if (!strcmp(m->mnt_dir, dir ? dir : mnt))
             ro = !hasmntopt(m, "rw");
     if (f)
         endmntent(f);
+    free(dir);
     if (ro)
         fprintf(stderr, "%s: %s cannot be written: mounted read-only\n", prog, dev);
     return 0;
@@ -526,9 +545,13 @@ static void note_in_mtab(const char *mnt)
         out = setmntent(tmp, "w");
         if (in && out) {
             ok = 1;
-            while ((e = getmntent_r(in, &m, buf, sizeof(buf))))
+            while ((e = getmntent_r(in, &m, buf, sizeof(buf)))) {
+                char *loop = strcmp(e->mnt_dir, dir) ? NULL : hasmntopt(e, "loop");
+                if (loop && !strncmp(loop, "loop=", 5) && !loop_to_detach[0])    /* (a remount does not know) */
+                    snprintf(loop_to_detach, sizeof(loop_to_detach), "%.*s", (int)strcspn(loop + 5, ","), loop + 5);
                 if (strcmp(e->mnt_dir, dir) && addmntent(out, e))
                     ok = 0;
+            }
             endmntent(in);
             in = setmntent("/proc/mounts", "r");
             while (in && (e = getmntent_r(in, &m, buf, sizeof(buf))))

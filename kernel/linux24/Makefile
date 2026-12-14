@@ -5,7 +5,7 @@ KVER ?= $(shell uname -r)
 KDIR ?= /lib/modules/$(KVER)/build
 CC = gcc
 HERE := $(CURDIR)
-OBJS := super.o inode.o dir.o pkt.o udf26_core.o
+OBJS := super.o inode.o dir.o pkt.o xts.o udf26_core.o
 
 # No processor options but the ones the kernel cannot do without: they do not change its structures
 ARCH := $(shell uname -m)

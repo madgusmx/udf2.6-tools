@@ -19,6 +19,10 @@
  * systems do not take it: it is closed at the unmount, and opened again only
  * for a write past its end.
  *
+ * An encrypted medium (LUKS2, opened by udf26-unlock) is seen through here
+ * too, on an optical drive or any other device: the cache holds it as it is
+ * inside the encryption.
+ *
  * Reads and flushes are done by whoever asks for them, one at a time
  * (p->lock); a thread writes what nobody asked to be written.
  */
@@ -62,6 +66,10 @@ struct pkt {
 	u32 ident_at;
 	u8 ident[512];                          /* what tells this disc from another */
 	u8 *pbuf;                               /* 64 KB */
+	u8 disk;                                /* no optical drive: through the buffer cache */
+	struct xts *xts;                        /* encrypted; from here on, the volume in the medium: */
+	u32 coff, cunit;                        /* its first sector; bytes encrypted at once */
+	u64 ctweak;
 	struct line *lines;
 	u32 nlines, ndirty, clock;
 	unsigned long first_dirty;              /* jiffies */
@@ -166,9 +174,51 @@ static void put32(u8 *p, u32 v)
 	p[0] = (u8)(v >> 24), p[1] = (u8)(v >> 16), p[2] = (u8)(v >> 8), p[3] = (u8)v;
 }
 
+/* A disk: one block after the other, and what is written waited for */
+static int disk_io(struct pkt *p, int write, u32 first, u32 count, u8 *buf)
+{
+	struct buffer_head *bh;
+
+	for (; count; count--, first++, buf += SECT) {
+		bh = write ? getblk(to_kdev_t(p->b->bd_dev), first, SECT) : bread(to_kdev_t(p->b->bd_dev), first, SECT);
+		if (!bh)
+			return -1;
+		if (write) {
+			lock_buffer(bh);
+			memcpy(bh->b_data, buf, SECT);
+			mark_buffer_uptodate(bh, 1);
+			unlock_buffer(bh);
+			mark_buffer_dirty(bh);          /* (record() waits for them) */
+		} else {
+			memcpy(buf, bh->b_data, SECT);
+		}
+		brelse(bh);
+	}
+	return 0;
+}
+
+/* Sectors between the medium and what the cache holds; what is written is encrypted where it is */
+static void crypt(struct pkt *p, int encrypt, u32 first, u32 count, u8 *buf)
+{
+	u64 iv = ((u64)first - p->coff) * (SECT / 512) + p->ctweak;
+	u32 at;
+
+	for (at = 0; p->xts && at < count * SECT; at += p->cunit)
+		xts_unit(p->xts, encrypt, iv + at / 512, buf + at, p->cunit);
+}
+
 /* READ(10) or WRITE(10), in as many parts as there is memory for (the driver wants each in one piece) */
 static int transfer(struct pkt *p, u8 op, u8 flags, u32 first, u32 count, u8 *buf)
 {
+	if (op == 0x2A)
+		crypt(p, 1, first, count, buf);
+	if (p->disk && disk_io(p, op == 0x2A, first, count, buf))
+		return -1;
+	if (p->disk) {
+		if (op == 0x28)
+			crypt(p, 0, first, count, buf);
+		return 0;
+	}
 	while (count) {
 		u32 n = count > p->pmax ? p->pmax : count;
 		u8 c[10];
@@ -184,6 +234,8 @@ static int transfer(struct pkt *p, u8 op, u8 flags, u32 first, u32 count, u8 *bu
 		}
 		if (err)
 			return -1;
+		if (op == 0x28)
+			crypt(p, 0, first, n, buf);
 		first += n;
 		count -= n;
 		buf += n * SECT;
@@ -196,6 +248,8 @@ static int record(struct pkt *p)
 {
 	u8 c[10] = { 0x35, 2 };
 
+	if (p->disk)
+		return fsync_no_super(to_kdev_t(p->b->bd_dev)) ? -1 : 0;
 	if (!scsi(p, c, 10, 0, NULL, 0, 60))
 		return wait_ready(p, 600);
 	if (p->sense >> 16 != 5)
@@ -393,13 +447,45 @@ static int probe(struct pkt *p, int write)
 		p->plen = 32;
 		break;
 	default:
-		return -1;
+		if (!p->xts || !p->blocks)
+			return -1;
+		write = 0;                              /* decrypted for reading */
+		p->plen = 16;
 	}
-	if (!p->blocks || (!write && (p->end == NONE || p->closed)))
+	if (!p->blocks || (!p->xts && !write && (p->end == NONE || p->closed)))
 		return -1;                              /* the kernel reads it by itself */
 	p->writable = write && (p->plen == 16 || p->plen == 32) && !(start & (p->plen - 1)) &&
 		      !(p->profile == 0x0A && cd_packets(p, b)) && !slow_down(p, b);
-	return p->writable || p->end != NONE ? 0 : -1;
+	return p->writable || p->end != NONE || p->xts ? 0 : -1;
+}
+
+/* A disk, or a file in a loop device */
+static int probe_disk(struct pkt *p, int write)
+{
+	kdev_t dev = to_kdev_t(p->b->bd_dev);
+	u64 n = device_size(p->b) >> 11;
+
+	p->disk = p->blind = 1;
+	p->plen = PER;
+	p->end = NONE;
+	if (!n || set_blocksize(dev, SECT))
+		return -1;
+	p->blocks = (u32)n;
+	p->writable = write && !is_read_only(dev);
+	return 0;
+}
+
+/* What udf26-unlock says of the encryption */
+static int set_key(struct pkt *p, const struct keyblob *k)
+{
+	if (k->data_offset % SECT || k->data_offset >> 43 || (k->sector_size != 512 && k->sector_size != 1024 && k->sector_size != SECT) ||
+	    (k->key_size != 32 && k->key_size != 64) || !(p->xts = kmalloc(sizeof(*p->xts), GFP_KERNEL)))
+		return -1;
+	xts_key(p->xts, k->key, k->key_size);
+	p->coff = (u32)(k->data_offset >> 11);
+	p->cunit = k->sector_size;
+	p->ctweak = k->iv_tweak;
+	return 0;
 }
 
 /* A DVD-RW closed after a quick format, for writing again: as growisofs does it */
@@ -548,10 +634,11 @@ static int put(struct pkt *p, u32 no)
 		if (same_disc(p))
 			return -1;
 		from = a->data;
-		if (b) {
+		if (b || p->xts) {
 			from = p->pbuf;
 			memcpy(from, a->data, LINE);
-			memcpy(from + LINE, b->data, LINE);
+			if (b)
+				memcpy(from + LINE, b->data, LINE);
 		}
 		if (!transfer(p, 0x2A, 0, no * PER, p->plen, from)) {
 			if (p->end != NONE && p->end < no * PER + p->plen)
@@ -705,7 +792,7 @@ static int one_sector(struct pkt *p, int write, u32 s, u8 *data)
 static int pkt_request(request_queue_t *q, int rw, struct buffer_head *bh)
 {
 	struct pkt *p = MINOR(bh->b_rdev) < MAX_DEV ? devs[MINOR(bh->b_rdev)] : NULL;
-	u32 s = bh->b_rsector / (SECT / 512), n = bh->b_size / SECT, i;
+	u32 s = bh->b_rsector / (SECT / 512) + (p ? p->coff : 0), n = bh->b_size / SECT, i;
 	int err = !p || bh->b_rsector % (SECT / 512) || bh->b_size % SECT;
 	unsigned long was;
 	u8 *data;
@@ -762,6 +849,14 @@ static int pkt_thread(void *data)
 	return 0;
 }
 
+static int run_thread(struct pkt *p)
+{
+	if (!p->running && kernel_thread(pkt_thread, p, CLONE_FS | CLONE_FILES | CLONE_SIGHAND) < 0)
+		return -1;
+	p->running = 1;
+	return 0;
+}
+
 /* Is it an optical drive? */
 int pkt_optical(struct block_device *b)
 {
@@ -787,12 +882,16 @@ static void drop(struct pkt *p)
 	for (i = 0; i < p->nlines; i++)
 		vfree(p->lines[i].data);
 	big_free(p->lines);
+	if (p->xts) {
+		memset(p->xts, 0, sizeof(*p->xts));
+		kfree(p->xts);
+	}
 	if (p->pbuf)
 		vfree(p->pbuf);
 	kfree(p);
 }
 
-struct pkt *pkt_attach(struct super_block *sb, int write, kdev_t *dev)
+struct pkt *pkt_attach(struct super_block *sb, int write, const struct keyblob *key, kdev_t *dev)
 {
 	struct pkt *p = NULL;
 	struct sysinfo si;
@@ -820,8 +919,11 @@ struct pkt *pkt_attach(struct super_block *sb, int write, kdev_t *dev)
 	init_waitqueue_head(&p->wait);
 	init_completion(&p->done);
 	p->pbuf = vmalloc(2 * LINE);
-	if (!p->pbuf || probe(p, write))
+	if (!p->pbuf || (key && set_key(p, key)) ||
+	    (pkt_optical(p->b) ? probe(p, write) : probe_disk(p, write)) || p->coff >= p->blocks)
 		goto fail;
+	if (key && key->data_size && key->data_size >> 11 < p->blocks - p->coff)
+		p->blocks = p->coff + (u32)(key->data_size >> 11);
 	p->suspect = 0;                                 /* (a drive always says once that the disc is new) */
 
 	/* a sixteenth of the memory, from 2 to 16 MB */
@@ -836,22 +938,20 @@ struct pkt *pkt_attach(struct super_block *sb, int write, kdev_t *dev)
 	}
 	if (p->nlines < 16)
 		goto fail;
-	if (p->writable) {
-		if (kernel_thread(pkt_thread, p, CLONE_FS | CLONE_FILES | CLONE_SIGHAND) < 0)
-			goto fail;
-		p->running = 1;
-	}
-	sizes[m] = p->blocks > 0x3FFFFFFF ? 0x7FFFFFFF : p->blocks * (SECT / 1024);
+	if (p->writable && run_thread(p))
+		goto fail;
+	n = pkt_blocks(p);
+	sizes[m] = n > 0x3FFFFFFF ? 0x7FFFFFFF : n * (SECT / 1024);
 	blksizes[m] = hardsects[m] = SECT;
 	devs[m] = p;
 	*dev = MKDEV(major, m);
-	printk(KERN_INFO "udf26: disc profile %x, %u blocks, packets of %u, %u KB of cache%s%s\n", p->profile, p->blocks,
-	       p->plen, p->nlines * (LINE >> 10), p->writable ? "" : ", read-only",
+	printk(KERN_INFO "udf26: disc profile %x, %u blocks%s, packets of %u, %u KB of cache%s%s\n", p->profile, n,
+	       p->xts ? ", encrypted" : "", p->plen, p->nlines * (LINE >> 10), p->writable ? "" : ", read-only",
 	       p->end == NONE ? "" : p->closed ? ", closed" : ", written in order");
 	goto out;
 fail:
 	drop(p);
-	p = NULL;
+	p = key ? ERR_PTR(-EINVAL) : NULL;
 out:
 	up(&devs_lock);
 	return p;
@@ -862,9 +962,28 @@ int pkt_writable(struct pkt *p)
 	return p->writable;
 }
 
+int pkt_write(struct pkt *p)
+{
+	u32 blocks = p->blocks;
+	unsigned long was;
+
+	if (p->writable)
+		return 0;
+	was = enter(p);
+	if (p->disk)
+		p->writable = !is_read_only(to_kdev_t(p->b->bd_dev));
+	else if (probe(p, 1))
+		p->writable = 0;
+	p->blocks = blocks;
+	if (p->writable && run_thread(p))
+		p->writable = 0;
+	leave(p, was);
+	return p->writable ? 0 : -EROFS;
+}
+
 u32 pkt_blocks(struct pkt *p)
 {
-	return p->blocks;
+	return p->blocks - p->coff;
 }
 
 /* Block at (of 2048 bytes) tells this disc from another */
@@ -872,6 +991,7 @@ void pkt_know(struct pkt *p, u32 at)
 {
 	unsigned long was = enter(p);
 
+	at += p->coff;
 	if (!get_sectors(p, at, 1, p->pbuf)) {
 		memcpy(p->ident, p->pbuf, sizeof(p->ident));
 		p->ident_at = at;

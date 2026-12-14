@@ -83,18 +83,24 @@ int vol_map(struct super_block *sb, u16 pref, u32 lbn, u64 *block)
 
 #define GETSIZE64 _IOR(0x12, 114, size_t)       /* (from 2.4.18 on) */
 
-static u64 device_blocks(struct super_block *sb)
+/* Bytes the device has */
+u64 device_size(struct block_device *b)
 {
+	kdev_t dev = to_kdev_t(b->bd_dev);
 	unsigned long sectors = 0;
 	u64 bytes = 0;
 
-	if (SBI(sb)->pkt)
-		return pkt_blocks(SBI(sb)->pkt);
-	if (!ioctl_by_bdev(sb->s_bdev, GETSIZE64, (unsigned long)&bytes) && bytes)
-		return bytes >> sb->s_blocksize_bits;
-	if (!ioctl_by_bdev(sb->s_bdev, BLKGETSIZE, (unsigned long)&sectors))
-		return (u64)sectors >> (sb->s_blocksize_bits - 9);
-	return 0;
+	if (!ioctl_by_bdev(b, GETSIZE64, (unsigned long)&bytes) && bytes)
+		return bytes;
+	if (!ioctl_by_bdev(b, BLKGETSIZE, (unsigned long)&sectors) && sectors)
+		return (u64)sectors << 9;
+	/* a loop device that was open before it was given its file answers 0 */
+	return blk_size[MAJOR(dev)] ? (u64)blk_size[MAJOR(dev)][MINOR(dev)] << 10 : 0;
+}
+
+static u64 device_blocks(struct super_block *sb)
+{
+	return SBI(sb)->pkt ? pkt_blocks(SBI(sb)->pkt) : device_size(sb->s_bdev) >> sb->s_blocksize_bits;
 }
 
 /* The last recorded block: the drive's last written address, or the device's end */
@@ -488,6 +494,8 @@ static int udf26_remount(struct super_block *sb, int *flags, char *data)
 {
 	if (*flags & MS_RDONLY)
 		stop_writing(sb);
+	else if (SBI(sb)->pkt && pkt_write(SBI(sb)->pkt))
+		return -EROFS;
 	else if (start_writing(sb))
 		return -EROFS;
 	return 0;
@@ -527,11 +535,28 @@ static struct super_operations udf26_sops = {
 	remount_fs:     udf26_remount,
 };
 
-/* Options: "write", from the mount helper: an optical drive can only be opened
- * to read in Linux 2.4, and the mount is made read-write from here. */
-static int options(char *data, int *write)
+/* The volume key, as udf26-unlock gives it: the bytes of a struct keyblob in hexadecimal */
+static int read_key(char *hex, struct keyblob *k)
 {
-	char *o;
+	u32 i, n = strlen(hex), v;
+	int bad = n != 2 * sizeof(*k);
+
+	for (i = 0; i < n; i++) {
+		v = hex[i] >= '0' && hex[i] <= '9' ? hex[i] - '0' : (hex[i] | 32) >= 'a' && (hex[i] | 32) <= 'f' ? (hex[i] | 32) - 'a' + 10 : 16;
+		bad |= v > 15;
+		if (!bad)
+			((u8 *)k)[i / 2] = (u8)(((u8 *)k)[i / 2] << 4 | v);
+		hex[i] = 0;
+	}
+	return bad || memcmp(k->magic, "UDF26KEY", 8) || k->version != 1 ? -EINVAL : 0;
+}
+
+/* Options: "write", from the mount helper: an optical drive can only be opened
+ * to read in Linux 2.4, and the mount is made read-write from here.
+ * key=hex:DIGITS, from udf26-unlock: an encrypted medium. */
+static int options(char *data, int *write, struct keyblob *key)
+{
+	char *o, *v;
 
 	while (data && *data) {
 		o = data;
@@ -539,9 +564,17 @@ static int options(char *data, int *write)
 			data++;
 		if (*data)
 			*data++ = 0;
-		if (!strcmp(o, "write"))
+		v = strchr(o, '=');             /* (never in a message: it may be a secret) */
+		if (v)
+			*v++ = 0;
+		if (!strcmp(o, "write")) {
 			*write = 1;
-		else if (*o) {
+		} else if (!strcmp(o, "key") && v && !strncmp(v, "hex:", 4)) {
+			if (read_key(v + 4, key)) {
+				printk(KERN_ERR "udf26: not a udf26 volume key (udf26-unlock gives it)\n");
+				return -EINVAL;
+			}
+		} else if (*o) {
 			printk(KERN_ERR "udf26: unknown option '%s'\n", o);
 			return -EINVAL;
 		}
@@ -558,9 +591,11 @@ static struct super_block *udf26_read_super(struct super_block *sb, void *data, 
 	struct buffer_head *bh;
 	struct u26_vol *vol;
 	struct inode *root;
+	struct keyblob key;
 	u64 blk;
 
-	if (!s || !v || options(data, &write)) {
+	memset(&key, 0, sizeof(key));
+	if (!s || !v || options(data, &write, &key)) {
 		big_free(v);
 		big_free(s);
 		return NULL;
@@ -578,16 +613,20 @@ static struct super_block *udf26_read_super(struct super_block *sb, void *data, 
 	s->gid = current->fsgid;
 	sb->s_magic = UDF26_MAGIC;
 	sb->s_op = &udf26_sops;
-	if (optical) {
-		s->pkt = pkt_attach(sb, write, &s->dev);
+	if (optical || key.version) {
+		s->pkt = pkt_attach(sb, write, key.version ? &key : NULL, &s->dev);
+		memset(&key, 0, sizeof(key));
 		if (IS_ERR(s->pkt)) {
-			printk(KERN_ERR "udf26: the drive is in use (already mounted?)\n");
+			err = PTR_ERR(s->pkt);
+			printk(KERN_ERR "udf26: %s\n", err == -EBUSY ? "the drive is in use (already mounted?)"
+							: "this device cannot be decrypted");
 			s->pkt = NULL;
 			goto fail;
 		}
 		sb->s_dev = s->dev;             /* what the kernel syncs, and its page buffers go to */
-		sb->s_flags |= MS_NOATIME | MS_NODIRATIME;      /* reading should not write a disc */
 	}
+	if (optical)
+		sb->s_flags |= MS_NOATIME | MS_NODIRATIME;      /* reading should not write a disc */
 
 	if ((err = find_anchor(sb, &ml, &mn, &rl, &rn))) {
 		if (!silent)
