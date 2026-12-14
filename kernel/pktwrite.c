@@ -100,8 +100,13 @@
 #define u26_aes crypto_tfm
 #define u26_aes_alloc() (crypto_alloc_tfm("aes", 0) ?: (struct crypto_tfm *)ERR_PTR(-ENOENT))
 #define u26_aes_free(t) crypto_free_tfm(t)
-#define u26_aes_enc(t, d, s) (t)->__crt_alg->cra_cipher.cia_encrypt(t, d, s)
-#define u26_aes_dec(t, d, s) (t)->__crt_alg->cra_cipher.cia_decrypt(t, d, s)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 18)
+#define u26_aes_ctx(t) ((void *)&(t)[1])        /* (what the algorithm keeps, after the tfm) */
+#else
+#define u26_aes_ctx(t) (t)
+#endif
+#define u26_aes_enc(t, d, s) (t)->__crt_alg->cra_cipher.cia_encrypt(u26_aes_ctx(t), d, s)
+#define u26_aes_dec(t, d, s) (t)->__crt_alg->cra_cipher.cia_decrypt(u26_aes_ctx(t), d, s)
 #else
 #define u26_aes crypto_cipher
 #define u26_aes_alloc() crypto_alloc_cipher("aes", 0, CRYPTO_ALG_ASYNC)

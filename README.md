@@ -78,7 +78,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Debian 7 wheezy | 3.2 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.9 |
 | Debian 6 squeeze | 2.6.32 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.8 |
 | Debian 5 lenny | 2.6.26 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.7 |
-| Debian 4 etch | 2.6.18 | ✅ | ✅ | ✅ | ✅ | 🔜 | from version 0.5.23; tested (VMs); with libfuse 2.5 |
+| Debian 4 etch | 2.6.18 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.5 |
 | Debian 3.1 sarge | 2.6.8 | ➖ | 🔜 | 🔜 | 🔜 | 🔜 | considered |
 | openSUSE 10 and SuSE 9 to 5 (Linux 2.6, 2.4, 2.2) | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
