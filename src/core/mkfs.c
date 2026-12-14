@@ -40,6 +40,13 @@
 
 static const uint8_t os_suffix[2] = { 4, 5 };   /* OS class UNIX, identifier Linux (UDF 6.3) */
 
+struct written {
+    struct written *next;
+    uint64_t lba;
+    uint32_t count;
+    uint8_t data[];
+};
+
 typedef struct mk {
     const udf_mkfs_opts_t *o;
     udf_mkfs_layout_t      L;
@@ -49,6 +56,7 @@ typedef struct mk {
     uint64_t               volset_uniq;
     uint16_t               min_read;
     uint32_t wo_skip;           /* write-once: blocks the drive already passed (linking) */
+    struct written *written;            /* on a rewritable disc: not read back yet */
 } mk_t;
 
 /* ------------------------------------------------------------------------- */
@@ -298,7 +306,21 @@ static bool phys_used(const udf_mkfs_layout_t *L, bool meta, bool dup, uint64_t 
 /* writing                                                                   */
 /* ------------------------------------------------------------------------- */
 
-static int sync_dev(mk_t *m)
+static int put(mk_t *m, uint64_t lba, uint32_t count, const void *buf)
+{
+    int err = udf_dev_write(&m->dev, lba, count, buf);
+    if (err) {
+        fprintf(stderr, "mkudf26: write of %u blocks at %llu failed: %s", count,
+                (unsigned long long)lba, strerror(-err));
+        if (m->dev.have_mmc)
+            fprintf(stderr, " (drive sense %02X/%02X/%02X)", m->dev.last_sense[0],
+                    m->dev.last_sense[1], m->dev.last_sense[2]);
+        fprintf(stderr, "\n");
+    }
+    return err;
+}
+
+static int confirm(mk_t *m)
 {
     int err = udf_dev_sync(&m->dev);
     if (err)
@@ -306,17 +328,75 @@ static int sync_dev(mk_t *m)
     return err;
 }
 
+#define VERIFY_BLOCKS 32                /* (a multiple of every packet) */
+#define REWRITES 4                      /* a worn spot often takes the data at the second or third */
+
+/* What was written since the last time, read back from the disc: a worn one
+ * takes the writes, and nothing can be read there. */
+static int read_back(mk_t *m)
+{
+    uint8_t *scratch = m->written ? malloc((size_t)VERIFY_BLOCKS * m->bs) : NULL;
+    bool ask = scratch != NULL;
+    int err = 0;
+    while (m->written) {
+        struct written *w = m->written;
+        for (uint32_t at = 0; ask && !err && at < w->count;) {
+            uint32_t n = VERIFY_BLOCKS - (uint32_t)((w->lba + at) % VERIFY_BLOCKS);
+            const uint8_t *data = w->data + (size_t)at * m->bs;
+            uint64_t bad;
+            if (n > w->count - at)
+                n = w->count - at;
+            for (int tries = 0; (err = udf_dev_verify_ex(&m->dev, w->lba + at, n, data, scratch, &bad, true)); tries++) {
+                if (m->dev.last_sense[0] == 5) {        /* this drive does not read so: not verified */
+                    ask = false;
+                    err = 0;
+                    break;
+                }
+                if (tries == REWRITES) {
+                    fprintf(stderr, "mkudf26: blocks %llu to %llu cannot be read after %d writes: the disc is worn or"
+                            " damaged there, where the file system needs it. Use another disc.\n",
+                            (unsigned long long)(w->lba + at), (unsigned long long)(w->lba + at + n - 1), tries + 1);
+                    break;
+                }
+                if ((err = put(m, w->lba + at, n, data)) || (err = confirm(m)))
+                    break;
+            }
+            at += n;
+        }
+        m->written = w->next;
+        free(w);
+    }
+    free(scratch);
+    return err;
+}
+
+static int sync_dev(mk_t *m)
+{
+    int err = confirm(m);
+    int bad = read_back(m);
+    return err ? err : bad;
+}
+
 static int wr(mk_t *m, uint64_t lba, uint32_t count, const void *buf)
 {
-    int err = udf_dev_write(&m->dev, lba, count, buf);
-    if (err)
-    {
-        fprintf(stderr, "mkudf26: write of %u blocks at %llu failed: %s", count,
-                (unsigned long long)lba, strerror(-err));
-        if (m->dev.have_mmc)
-            fprintf(stderr, " (drive sense %02X/%02X/%02X)", m->dev.last_sense[0],
-                    m->dev.last_sense[1], m->dev.last_sense[2]);
-        fprintf(stderr, "\n");
+    int err = put(m, lba, count, buf);
+    if (!err && m->dev.kind == UDF_DEV_OPTICAL && m->dev.have_mmc && !m->L.write_once) {
+        struct written *w;
+        for (w = m->written; w; w = w->next) {          /* what this replaces of an earlier write */
+            uint64_t from = lba > w->lba ? lba : w->lba;
+            uint64_t to = lba + count < w->lba + w->count ? lba + count : w->lba + w->count;
+            if (from < to)
+                memcpy(w->data + (size_t)(from - w->lba) * m->bs, (const uint8_t *)buf + (size_t)(from - lba) * m->bs,
+                       (size_t)(to - from) * m->bs);
+        }
+        w = malloc(sizeof(*w) + (size_t)count * m->bs);
+        if (w) {
+            w->next = m->written;
+            w->lba = lba;
+            w->count = count;
+            memcpy(w->data, buf, (size_t)count * m->bs);
+            m->written = w;
+        }
     }
     return err;
 }
@@ -980,6 +1060,11 @@ int udf_mkfs(const char *path, const udf_mkfs_opts_t *opt, udf_mkfs_layout_t *la
     err = plan(&m);
     if (!err && !opt->dry_run)
         err = m.L.write_once ? write_once_volume(&m) : write_volume(&m);
+    while (m.written) {
+        struct written *w = m.written;
+        m.written = w->next;
+        free(w);
+    }
     if (lay)
         *lay = m.L;
     if (m.dev.fd > 0)

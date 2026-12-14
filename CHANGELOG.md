@@ -30,6 +30,8 @@
 - **Fixed, `mkudf26`: it refused to format the disc of one drive when another
   drive's was mounted**, on systems that have no `by-id` names. It also has the
   automounter of SuSE 9 (subfs) let go of the disc.
+- `mkudf26` reads back what it writes on a rewritable disc, and says so when a
+  worn one does not hold it, instead of leaving a volume that does not mount.
 - Kernel module: a packet that fails its verification is written again up to four
   times (once, until now), for worn spots of rewritable discs.
 - `mount.udf26` attaches image files on systems whose loop devices know only the
