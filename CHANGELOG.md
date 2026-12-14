@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The module for Linux 2.4 also builds and writes on 2.4.10** (SuSE 7.3).
+- **`udf-drive --format` and `--blank` show how far the drive is** and about how
+  long is left (a CD-RW is written whole: some ten minutes without a word).
+- `udf26fs` writes to its log why it ended: unmounted, a signal, or an error of
+  FUSE.
 - **`udf26top` shows the drive's make, model and firmware** also when the drive
   came back under another name (a USB drive that was `/dev/sr0` and is
   `/dev/sr1`), and the name that it has now.

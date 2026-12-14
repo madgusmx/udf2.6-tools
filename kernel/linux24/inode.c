@@ -317,6 +317,37 @@ void node_from_vfs(struct inode *in)
 		n->ctime = in->i_ctime, n->ctime_ns = 0;
 }
 
+#ifndef U26_PAGE_DIRTY
+static int udf26_writepage(struct page *page);
+
+/* The pages that writepage() left for later: dirty, but not in the list of
+ * dirty ones, that a sync goes through */
+static void write_postponed(struct inode *in)
+{
+	struct address_space *m = in->i_mapping;
+	unsigned long i, n = (unsigned long)((in->i_size + PAGE_CACHE_SIZE - 1) >> PAGE_CACHE_SHIFT);
+
+	NI(in)->postponed = 0;
+	for (i = 0; i < n; i++) {
+		struct page *page = find_get_page(m, i);
+
+		if (!page)
+			continue;
+		if (PageDirty(page)) {
+			lock_page(page);
+			if (page->mapping == m && PageDirty(page)) {
+				ClearPageDirty(page);
+				udf26_writepage(page);
+			} else {
+				UnlockPage(page);
+			}
+			wait_on_page(page);
+		}
+		page_cache_release(page);
+	}
+}
+#endif
+
 void node_write(struct inode *in, int wait)
 {
 	struct sbinfo *s = SBI(in->i_sb);
@@ -325,6 +356,10 @@ void node_write(struct inode *in, int wait)
 
 	if (!s->writable || !ni || is_bad_inode(in) || ni->node.readonly)
 		return;
+#ifndef U26_PAGE_DIRTY
+	if (ni->postponed && s->owner != current)
+		write_postponed(in);
+#endif
 	vol_lock(s);
 	node_from_vfs(in);
 	err = u26_node_store(&s->vol, &s->io, &ni->node, s->scratch, 0);
@@ -504,7 +539,14 @@ static int udf26_readpage(struct file *f, struct page *page)
 static int udf26_writepage(struct page *page)
 {
 	if (SBI(page->mapping->host->i_sb)->owner == current) {
-		set_page_dirty(page);           /* memory is short while we change the volume: not now */
+		/* memory is short while we change the volume: not now */
+#ifdef U26_PAGE_DIRTY
+		set_page_dirty(page);
+#else
+		SetPageDirty(page);
+		NI(page->mapping->host)->postponed = 1;
+		mark_inode_dirty(page->mapping->host);
+#endif
 		UnlockPage(page);
 		return 0;
 	}

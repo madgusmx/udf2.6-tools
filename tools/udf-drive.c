@@ -173,6 +173,43 @@ static int close_or_reopen(const char *path, bool do_close)
     return 0;
 }
 
+/* One line rewritten in place while the drive works (only at a terminal) */
+static double wait_t0;
+static bool wait_shown;
+
+static void show_wait(int done)
+{
+    int s = (int)(mono() - wait_t0);
+    if (s < 2)
+        return;
+    if (done > 0) {
+        int left = (int)(s * (65536.0 - done) / done);
+        printf("\r  %3d%%  %d:%02d", done * 100 / 65536, s / 60, s % 60);
+        if (s >= 10 && done >= 655)
+            printf(", about %d:%02d left", left / 60, left % 60);
+    } else {
+        printf("\r  working  %d:%02d", s / 60, s % 60);
+    }
+    printf("        ");
+    fflush(stdout);
+    wait_shown = true;
+}
+
+static void wait_begin(void)
+{
+    wait_t0 = mono();
+    wait_shown = false;
+    udf_mmc_on_wait = isatty(1) ? show_wait : NULL;
+}
+
+static void wait_end(void)
+{
+    udf_mmc_on_wait = NULL;
+    if (wait_shown)
+        printf("\r%50s\r", "");
+    fflush(stdout);
+}
+
 /* BD-RE: format 31h, without spare areas (ERASES the disc) */
 static int format_bd(int fd, const char *path, bool had_spare)
 {
@@ -185,7 +222,9 @@ static int format_bd(int fd, const char *path, bool had_spare)
                "  sets damaged zones aside. They are removed.\n", path);
     printf("%s: formatting the BD-RE without spare areas (format 31h, no certification)...\n", path);
     fflush(stdout);
+    wait_begin();
     int err = udf_mmc_format_bd_nospare(fd, &n, sk);
+    wait_end();
     close(fd);
     if (err) {
         fprintf(stderr, "udf-drive: %s: failed: %s (drive sense %02X/%02X/%02X)\n", path,
@@ -222,7 +261,9 @@ static int blank_or_format(const char *path, bool format, bool full)
         double tq = mono();
         printf("%s: DVD-RW in sequential mode: quick format to restricted overwrite (15h)...\n", path);
         fflush(stdout);
+        wait_begin();
         int e = udf_mmc_format_dvdrw_quick(fd, sq);
+        wait_end();
         close(fd);
         if (e) {
             fprintf(stderr, "udf-drive: %s: failed: %s (drive sense %02X/%02X/%02X)\n", path, strerror(-e), sq[0],
@@ -251,7 +292,9 @@ static int blank_or_format(const char *path, bool format, bool full)
            ? "full format to restricted overwrite (the whole disc is written once; 15-30 min)"
            : "formatting in fixed packets of 32 blocks (a full format)");
     fflush(stdout);
+    wait_begin();
     err = format ? udf_mmc_format_packets(fd, dvdrw ? 16 : 32, sk) : udf_mmc_blank(fd, sk);
+    wait_end();
     if (err && format && dvdrw && full) {
         /* an old disc can fail at the very end (closing the format) and
          * still come out fully formatted: then it is usable */

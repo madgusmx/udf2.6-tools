@@ -317,7 +317,7 @@ static int find_anchor(struct super_block *sb, u32 *ml, u32 *mn, u32 *rl, u32 *r
 	for (i = 0; i < 4; i++) {
 		u64 n, ss, lb, cand[5];
 
-		if (sizes[i] < sector_size(s->dev) || set_blocksize(s->dev, sizes[i]))
+		if (sizes[i] < sector_size(s->dev) || u26_set_blocksize(s->dev, sizes[i]))
 			continue;
 		sb->s_blocksize = sizes[i];
 		sb->s_blocksize_bits = bits[i];

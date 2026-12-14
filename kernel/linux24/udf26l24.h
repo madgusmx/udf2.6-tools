@@ -27,6 +27,24 @@
 #include <asm/uaccess.h>
 #include "../core/udf26_core.h"
 
+/* Linux 2.4.10 and before: set_blocksize() has nothing to say, buffers are
+ * dropped with one argument more, and block devices have no owner. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 4, 11)
+static inline int u26_set_blocksize(kdev_t dev, int size)
+{
+	if (size > PAGE_SIZE)
+		return -EINVAL;
+	set_blocksize(dev, size);
+	return 0;
+}
+#define U26_DROP_BUFFERS(dev)   __invalidate_buffers(dev, 1, 0)
+#else
+#define u26_set_blocksize       set_blocksize
+#define U26_DROP_BUFFERS(dev)   __invalidate_buffers(dev, 1)
+#define U26_BDEV_OWNER
+#define U26_PAGE_DIRTY          /* set_page_dirty() is there for modules */
+#endif
+
 #ifndef GFP_NOFS
 #define GFP_NOFS GFP_BUFFER
 #endif
@@ -61,6 +79,7 @@ struct sbinfo {
 struct ninfo {
 	struct u26_node node;
 	char   *link;                   /* a symbolic link's target */
+	int     postponed;              /* pages not written when asked, that Linux 2.4.10 would forget */
 };
 
 #define SBI(sb) ((struct sbinfo *)(sb)->u.generic_sbp)

@@ -783,21 +783,29 @@ int main(int argc, char **argv)
         fprintf(stderr, "udf26fs: udf26top will not see this mount\n");
 
     if (o.single) {
-        rc = fuse_session_loop(se) ? 1 : 0;
+        rc = fuse_session_loop(se);
     } else {
 #if FUSE_USE_VERSION >= 312
         struct fuse_loop_config *lc = fuse_loop_cfg_create();
         fuse_loop_cfg_set_clone_fd(lc, 0);
         fuse_loop_cfg_set_max_threads(lc, 16);
-        rc = fuse_session_loop_mt(se, lc) ? 1 : 0;
+        rc = fuse_session_loop_mt(se, lc);
         fuse_loop_cfg_destroy(lc);
 #elif FUSE_USE_VERSION < 30
-        rc = fuse_session_loop_mt(se) ? 1 : 0;
+        rc = fuse_session_loop_mt(se);
 #else
         struct fuse_loop_config lc = { .clone_fd = 0, .max_idle_threads = 10 };
-        rc = fuse_session_loop_mt(se, &lc) ? 1 : 0;
+        rc = fuse_session_loop_mt(se, &lc);
 #endif
     }
+    /* why it ends: for who finds the mount gone */
+    if (rc > 0)
+        fprintf(stderr, "udf26fs: told to stop by signal %d: writing what is left\n", rc);
+    else if (rc < 0)
+        fprintf(stderr, "udf26fs: FUSE failed (%s): writing what is left\n", strerror(-rc));
+    else
+        fprintf(stderr, "udf26fs: unmounted: writing what is left\n");
+    rc = rc ? 1 : 0;
     fuse_session_unmount(se);
 signals:
     fuse_remove_signal_handlers(se);

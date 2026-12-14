@@ -468,7 +468,7 @@ static int probe_disk(struct pkt *p, int write)
 	p->disk = p->blind = 1;
 	p->plen = PER;
 	p->end = NONE;
-	if (!n || set_blocksize(dev, SECT))
+	if (!n || u26_set_blocksize(dev, SECT))
 		return -1;
 	p->blocks = (u32)n;
 	p->writable = write && !is_read_only(dev);
@@ -1013,14 +1013,16 @@ int pkt_detach(struct pkt *p)
 	leave(p, was);
 	down(&devs_lock);
 	devs[p->minor] = NULL;
-	__invalidate_buffers(MKDEV(major, p->minor), 1);
+	U26_DROP_BUFFERS(MKDEV(major, p->minor));
 	up(&devs_lock);
 	drop(p);
 	return err;
 }
 
 static struct block_device_operations pkt_ops = {
+#ifdef U26_BDEV_OWNER
 	owner:          THIS_MODULE,                    /* (nobody opens it: super.c reads and writes it) */
+#endif
 };
 
 int pkt_init(void)

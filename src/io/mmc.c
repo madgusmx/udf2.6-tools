@@ -357,6 +357,21 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
     return 0;
 }
 
+void (*udf_mmc_on_wait)(int done);
+
+/* REQUEST SENSE: the progress of a format or a blanking, in 1/65536 */
+static int progress(int fd)
+{
+    uint8_t cdb[6] = { 0x03, 0, 0, 0, 18, 0 }, r[18];
+    memset(r, 0, sizeof(r));
+    if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, sizeof(r), MMC_TIMEOUT, NULL))
+        return -1;
+    /* fixed format, not ready or no sense, with the progress field valid */
+    if ((r[0] & 0x7E) != 0x70 || ((r[2] & 0x0F) != 2 && (r[2] & 0x0F) != 0) || !(r[15] & 0x80))
+        return -1;
+    return r[16] << 8 | r[17];
+}
+
 int udf_mmc_wait_ready(int fd, unsigned max_s, uint8_t sense[3])
 {
     uint8_t sk[3] = { 0 };
@@ -366,6 +381,8 @@ int udf_mmc_wait_ready(int fd, unsigned max_s, uint8_t sense[3])
         int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 0, NULL, 0, MMC_TIMEOUT, sk);
         if (!err)
             return 0;
+        if (udf_mmc_on_wait && err == -EIO)
+            udf_mmc_on_wait(progress(fd));
         /* Some drives (a USB Slimtype ES1 formatting a DVD-RW) say "medium not
          * present" while they work, and the disc comes back when done; others
          * report a unit attention (medium changed, reset) as it reloads.

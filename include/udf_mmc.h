@@ -107,6 +107,10 @@ const char *udf_mmc_profile_name(uint16_t profile);
  * up to max_s seconds. 0, or -EIO with the sense in sense[] (may be NULL). */
 int udf_mmc_wait_ready(int fd, unsigned max_s, uint8_t sense[3]);
 
+/* Called every half a second by udf_mmc_wait_ready() while the drive works:
+ * how much it says it has done, in 1/65536 (-1: it does not say). */
+extern void (*udf_mmc_on_wait)(int done);
+
 /* DVD-RW in restricted overwrite, quick formatted (intermediate state):
  * CLOSE SESSION makes the drive complete the disc so that any system reads
  * what is written (it pads a short disc to its minimum size). */
