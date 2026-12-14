@@ -39,6 +39,7 @@
 #include <sys/un.h>
 #include <termios.h>
 #endif
+#include "udf_dev.h"
 
 #ifndef UDF_VERSION
 #define UDF_VERSION "0.5"
@@ -604,7 +605,7 @@ static void drive_name(const src_t *s, char *out, size_t n)
         return;
     for (int i = 0; i < 3; i++) {
         v[i][0] = 0;
-        snprintf(path, sizeof(path), "/sys/block/%s/device/%s", dev + 5, f[i]);
+        snprintf(path, sizeof(path), "/sys/block/%s/device/%s", udf_dev_sr_name(dev), f[i]);
         FILE *fp = fopen(path, "r");
         if (!fp)
             return;

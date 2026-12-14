@@ -185,7 +185,12 @@ static unsigned hw_sectors_kb(dev_t rdev)
     char p[512];
     if (major(rdev) != SCSI_MAJOR_SG) {
         snprintf(p, sizeof(p), "/sys/dev/block/%u:%u/queue/max_hw_sectors_kb", major(rdev), minor(rdev));
-        return read_uint(p);
+        unsigned v = read_uint(p);
+        if (!v && major(rdev) == SCSI_MAJOR_CDROM) {        /* Linux before 2.6.27 has no /sys/dev */
+            snprintf(p, sizeof(p), "/sys/block/sr%u/queue/max_hw_sectors_kb", minor(rdev));
+            v = read_uint(p);
+        }
+        return v;
     }
     char dir[128];
     snprintf(dir, sizeof(dir), "/sys/dev/char/%u:%u/device/block", major(rdev), minor(rdev));
@@ -1019,12 +1024,12 @@ static int try_reopen(udf_dev_t *dev)
     if (dev->sim_gone_s && mono_ns() < dev->sim_gone_until)
         return -ENODEV;
     char cand[24];
-    for (int i = -1; i < 32; i++) {
+    for (int i = -1; i < 64; i++) {
         const char *p = dev->path;
         if (i >= 0) {
             if (dev->kind != UDF_DEV_OPTICAL)
                 break;
-            snprintf(cand, sizeof(cand), "/dev/sr%d", i);
+            snprintf(cand, sizeof(cand), i < 32 ? "/dev/sr%d" : "/dev/scd%d", i % 32);  /* (scdN: before 2010) */
             p = cand;
         }
         int fd = open(p, (dev->read_only || dev->kind == UDF_DEV_OPTICAL ? O_RDONLY : O_RDWR) |
@@ -1790,9 +1795,26 @@ int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_param
 
 /* ---- the kernel's view of an optical disc after it changed ---- */
 
+#ifndef _WIN32
+/* "srN", the kernel's name of an optical drive, whatever its node is called
+ * (/dev/scdN in systems of before 2010). False: PATH is none. */
+static bool sr_of(const char *path, char *name)
+{
+    struct stat st;
+    if (stat(path, &st) < 0 || !S_ISBLK(st.st_mode) || major(st.st_rdev) != SCSI_MAJOR_CDROM)
+        return false;
+    snprintf(name, 16, "sr%u", minor(st.st_rdev));
+    return true;
+}
+#endif
+
 const char *udf_dev_sr_name(const char *path)
 {
     static __thread char real[PATH_MAX];
+#ifndef _WIN32
+    if (sr_of(path, real))
+        return real;
+#endif
     if (!realpath(path, real))
         snprintf(real, sizeof(real), "%s", path);
     return strrchr(real, '/') ? strrchr(real, '/') + 1 : real;
@@ -1854,16 +1876,15 @@ int udf_dev_eject(const char *path)
 #else
 static bool optical_path(const char *path)
 {
-    char real[PATH_MAX];
-    return realpath(path, real) && !strncmp(real, "/dev/sr", 7);
+    char name[16];
+    return sr_of(path, name);
 }
 
 int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
 {
-    char real[PATH_MAX], link[PATH_MAX], file[PATH_MAX + 64];
-    if (!realpath(path, real) || strncmp(real, "/dev/sr", 7))
+    char name[16], link[PATH_MAX], file[PATH_MAX + 64];
+    if (!sr_of(path, name))
         return -ENOTSUP;
-    const char *name = real + 5;
     snprintf(file, sizeof(file), "/sys/block/%s/device", name);
     char *h = realpath(file, link) ? strstr(link, "/host") : NULL;
     unsigned hn;
