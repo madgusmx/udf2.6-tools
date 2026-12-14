@@ -56,7 +56,9 @@ add_repository() {
         kali-rolling) codename=trixie ;;
         *) echo "udf26: no package repository for '${codename:-this system}' yet"; return 0 ;;
     esac
-    if [ ! -e "$list" ] && [ $old = 1 ]; then
+    if [ ! -d /etc/apt/sources.list.d ]; then          # Debian 3.1: one file only, the administrator's
+        echo "udf26: for updates, add to /etc/apt/sources.list:  deb http://debian.cdrecord.net/ $codename main"
+    elif [ ! -e "$list" ] && [ $old = 1 ]; then
         # its apt knows neither .sources files nor a key for one repository only
         if [ -d /etc/apt/trusted.gpg.d ]; then
             cp /usr/share/keyrings/cdrecord-net-archive-keyring.gpg /etc/apt/trusted.gpg.d/cdrecord-net.gpg

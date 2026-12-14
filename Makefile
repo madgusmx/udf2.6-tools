@@ -42,7 +42,7 @@ FUSE_PKG := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 # ============================================================================
 
 # Include paths
-INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
+INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG) 2>/dev/null)
 
 # Base compiler flags (gcc before 4.7, Debian 6 and older: no C11; what is used of it is in gnu99 there)
 STD := $(shell echo 'int x;' | $(CC) -std=c11 -fsyntax-only -x c - >/dev/null 2>&1 && echo c11 || echo gnu99)
@@ -54,7 +54,7 @@ endif
 CFLAGS += $(INCLUDES)
 CFLAGS += -DUDF_VERSION='"$(VERSION)"'
 # libfuse's interface: that of 3.12, the one before (3.2 to 3.11), that of 2, or of its 2.5
-CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) && echo 312 || { $(PKG_CONFIG) --atleast-version=3 $(FUSE_PKG) && echo 32 || { $(PKG_CONFIG) --atleast-version=2.6 $(FUSE_PKG) && echo 26 || echo 25; }; })
+CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) 2>/dev/null && echo 312 || { $(PKG_CONFIG) --atleast-version=3 $(FUSE_PKG) 2>/dev/null && echo 32 || { $(PKG_CONFIG) --atleast-version=2.6 $(FUSE_PKG) 2>/dev/null && echo 26 || echo 25; }; })
 
 HASH := \#
 # a <stdatomic.h> of our own for compilers without it (gcc before 4.9: Debian 7 and older)
@@ -74,7 +74,7 @@ NPTL := -L/usr/lib/nptl -Wl,--allow-shlib-undefined
 endif
 
 # Linker flags
-LDFLAGS := $(NPTL) $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread -lrt      # (clock_gettime is in librt before glibc 2.17)
+LDFLAGS := $(NPTL) $(shell $(PKG_CONFIG) --libs $(FUSE_PKG) 2>/dev/null) -lpthread -lrt      # (clock_gettime is in librt before glibc 2.17)
 
 # Extra flags from a packager (Debian: dpkg-buildflags, hardening)
 CFLAGS += $(EXTRA_CFLAGS)
