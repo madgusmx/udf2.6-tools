@@ -28,6 +28,10 @@ override_dh_auto_install:
 		debian/udf26/usr/share/keyrings/cdrecord-net-archive-keyring.gpg
 	sed 's/#MODULE_VERSION#/$(DEB_VERSION_UPSTREAM)/' debian/udf26.dkms.conf > $(SRC)/dkms.conf
 
+# gzip, not xz: the dpkg of Debian 7 and older opens no other control part
+override_dh_builddeb:
+	dh_builddeb -- -Zgzip
+
 # the maintainer scripts know their version
 override_dh_installdeb:
 	dh_installdeb

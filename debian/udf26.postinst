@@ -5,14 +5,16 @@ set -e
 
 ver=@UPVER@
 
+flags() { dpkg-buildflags --get "$1" 2>/dev/null || true; }       # (not in Debian 6 and older)
+
 build_programs() {
     work=/var/lib/udf26/build
     echo "udf26: building the programs (udf26-$ver)..."
     rm -rf "$work"; mkdir -p "$work"
     export DEB_BUILD_MAINT_OPTIONS=hardening=+all
-    if ! make -s -C "/usr/src/udf26-$ver" PACKAGE=1 BUILD_DIR="$work" -j"$(nproc)" \
-            EXTRA_CFLAGS="$(dpkg-buildflags --get CPPFLAGS) $(dpkg-buildflags --get CFLAGS)" \
-            EXTRA_LDFLAGS="$(dpkg-buildflags --get LDFLAGS)" all >"$work/build.log" 2>&1; then
+    if ! make -s -C "/usr/src/udf26-$ver" PACKAGE=1 BUILD_DIR="$work" -j"$(nproc 2>/dev/null || echo 1)" \
+            EXTRA_CFLAGS="$(flags CPPFLAGS) $(flags CFLAGS)" \
+            EXTRA_LDFLAGS="$(flags LDFLAGS)" all >"$work/build.log" 2>&1; then
         tail -20 "$work/build.log"
         echo "udf26: the programs did not build (log: $work/build.log)"
         exit 1
@@ -35,17 +37,19 @@ add_repository() {
     [ -e "$mark" ] && return 0
     # (VERSION_CODENAME came with Debian 9; before, VERSION="8 (jessie)")
     codename=$(. /etc/os-release 2>/dev/null; c=${VERSION#*\(}; echo "${VERSION_CODENAME:-${c%\)*}}")
+    [ -n "$codename" ] || case $(cat /etc/debian_version 2>/dev/null) in 6.*) codename=squeeze ;; esac     # (no os-release)
+    old=0
     case "$codename" in
-        jessie) list=/etc/apt/sources.list.d/cdrecord-net.list ;;
+        jessie|wheezy|squeeze) old=1; list=/etc/apt/sources.list.d/cdrecord-net.list ;;
         stretch|buster|bullseye|bookworm|trixie) ;;
         kali-rolling) codename=trixie ;;
         *) echo "udf26: no package repository for '${codename:-this system}' yet"; return 0 ;;
     esac
-    if [ ! -e "$list" ] && [ "$codename" = jessie ]; then
+    if [ ! -e "$list" ] && [ $old = 1 ]; then
         # its apt knows neither .sources files nor a key for one repository only
         cp /usr/share/keyrings/cdrecord-net-archive-keyring.gpg /etc/apt/trusted.gpg.d/cdrecord-net.gpg
         echo "# udf2.6-tools (cdrecord.net): updates of the udf26 package
-deb http://debian.cdrecord.net/ jessie main" > "$list"
+deb http://debian.cdrecord.net/ $codename main" > "$list"
         echo "udf26: repository added ($list); updates come with apt-get upgrade"
     elif [ ! -e "$list" ]; then
         cat > "$list" <<SRC
