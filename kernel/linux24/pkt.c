@@ -411,6 +411,7 @@ static int probe(struct pkt *p, int write)
 	static const u8 track[10] = { 0x52, 1, 0, 0, 0, 1, 0, 0, 36, 0 };
 	static const u8 capacity[10] = { 0x25 };
 	u32 size = 0, start = 0, fixed = 0;
+	int stale;
 	u8 *b = p->pbuf;
 
 	memset(b, 0, 8);
@@ -426,6 +427,12 @@ static int probe(struct pkt *p, int write)
 	memset(b, 0, 8);
 	if (!scsi(p, capacity, 10, 1, b, 8, 30) && be32(b))
 		p->blocks = be32(b) + 1;
+	/*
+	 * The kernel takes the size of a disc when it finds the drive or sees
+	 * the disc change. One that was open then (a DVD-RW just formatted) had
+	 * none, and after it is closed the kernel still reads nothing of it.
+	 */
+	stale = (device_size(p->b) >> 11) + 16 < p->blocks;
 	p->end = NONE;
 	switch (p->profile) {
 	case 0x13:                                      /* DVD-RW, restricted overwrite */
@@ -452,11 +459,11 @@ static int probe(struct pkt *p, int write)
 		write = 0;                              /* decrypted for reading */
 		p->plen = 16;
 	}
-	if (!p->blocks || (!p->xts && !write && (p->end == NONE || p->closed)))
+	if (!p->blocks || (!p->xts && !write && !stale && (p->end == NONE || p->closed)))
 		return -1;                              /* the kernel reads it by itself */
 	p->writable = write && (p->plen == 16 || p->plen == 32) && !(start & (p->plen - 1)) &&
 		      !(p->profile == 0x0A && cd_packets(p, b)) && !slow_down(p, b);
-	return p->writable || p->end != NONE || p->xts ? 0 : -1;
+	return p->writable || p->end != NONE || p->xts || stale ? 0 : -1;
 }
 
 /* A disk, or a file in a loop device */

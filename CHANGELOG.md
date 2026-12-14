@@ -3,6 +3,10 @@
 ## Unreleased
 
 - **The module for Linux 2.4 also builds and writes on 2.4.10** (SuSE 7.3).
+- **Linux 2.4 reads a DVD-RW that was open when the drive was found**: that
+  kernel takes the size of a disc once, and went on saying that it had 2 KB
+  after it was closed, so it did not mount again read-only. The module reads
+  such a disc by itself, and `udf-drive --reread` works there (SuSE 9.0 to 7.3).
 - **`udf-drive --format` and `--blank` show how far the drive is** and about how
   long is left (a CD-RW is written whole: some ten minutes without a word).
 - `udf-drive` and `mkudf26` wait for the module's packet device to leave the

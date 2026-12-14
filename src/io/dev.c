@@ -1963,6 +1963,41 @@ static bool optical_path(const char *path)
     return sr_of(path, name);
 }
 
+/* The same on Linux 2.4, which has no /sys */
+static int reread_24(const char *path, uint64_t *bytes, unsigned *host)
+{
+    struct { int id, unique; } at;
+    int bus = 0;
+    unsigned long sectors = 0;
+    char what[80];
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    bool ok = !ioctl(fd, 0x5382 /* SCSI_IOCTL_GET_IDLUN */, &at) &&
+              !ioctl(fd, 0x5386 /* SCSI_IOCTL_GET_BUS_NUMBER */, &bus);
+    close(fd);
+    if (!ok)
+        return -ENOTSUP;                        /* (an IDE drive) */
+    if (host)
+        *host = (unsigned)bus;
+    for (int add = 0; add < 2; add++) {
+        snprintf(what, sizeof(what), "scsi %s-single-device %d %d %d %d\n", add ? "add" : "remove",
+                 bus, at.id >> 16 & 0xFF, at.id & 0xFF, at.id >> 8 & 0xFF);
+        if (!put_sys("/proc/scsi/scsi", what) && !add)
+            return errno == EBUSY ? -EBUSY : -EACCES;
+        sleep(2);
+    }
+    fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    if (ioctl(fd, BLKGETSIZE, &sectors) < 0)
+        sectors = 0;
+    close(fd);
+    if (bytes)
+        *bytes = (uint64_t)sectors << 9;
+    return 0;
+}
+
 /* The packet device (pktwrite, of the udf26 module) that is on this drive: its number, or -1 */
 int udf_dev_packet_device(const char *path)
 {
@@ -1983,6 +2018,8 @@ int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
     char name[16], link[PATH_MAX], file[PATH_MAX + 64];
     if (!sr_of(path, name))
         return -ENOTSUP;
+    if (access("/sys/block", F_OK) && !access("/proc/scsi/scsi", F_OK))
+        return reread_24(path, bytes, host);
     /* taking the drive out of the kernel under its packet device can hang an old kernel for good */
     if (udf_dev_packet_device(path) >= 0)
         return -EBUSY;
