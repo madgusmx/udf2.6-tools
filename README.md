@@ -85,7 +85,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Debian 3.1 sarge | 2.6.8 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its libfuse (2.2) is too old: the module |
 | openSUSE 10.3 | 2.6.22 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.7; built by `install.sh` |
 | openSUSE 10.2 | 2.6.18 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.6; built by `install.sh` |
-| SuSE 9.3 | 2.6.11 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; BD-RE, drive on USB); its kernel has no FUSE: the module; built by `install.sh` |
+| SuSE 9.3 | 2.6.11 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; BD-RE, DVD-RW and CD-RW, drives on USB); its kernel has no FUSE: the module; built by `install.sh` |
 | SuSE 9.1 | 2.6.4 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its kernel has no FUSE: the module; built by `install.sh` |
 | SuSE 9.0 | 2.4.21 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, DVD+RW and BD-RE, drives on USB); a module of its own for Linux 2.4; no FUSE; built by `install.sh` |
 | SuSE 8.2 | 2.4.20 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW and BD-RE, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh` |
@@ -237,7 +237,7 @@ Slimtype (USB), most of them handed to a virtual machine:
 | Debian 3.1 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Kali rolling | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 9.3 | ✅ | 🔜 | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 9.3 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 9.1 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 8.2 (Linux 2.4) | ✅ | 🔜 | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
