@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.23 (December 2026)
 
 - **Windows 95 and 98 write rewritable optical discs**, in whole packets that
   are read back and compared, as the other drivers do.

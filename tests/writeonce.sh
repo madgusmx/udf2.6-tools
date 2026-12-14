@@ -8,7 +8,7 @@
 # and removes; each is read back by udf26fs, by the udf of the kernel and by
 # fsck.udf26. Then the disc is closed and read once more.
 set -uo pipefail
-DEV=$1 SPEED=${2:-}; ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=$ROOT/build/bin
+DEV=$1 SPEED=${2:-}; ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=${UDF_BIN:-$ROOT/build/bin}
 W=$ROOT/build/writeonce-test; mkdir -p "$W/m" "$W/src"; cd "$W" || exit 2
 P=0 F=0
 ok() { P=$((P + 1)); echo "  PASS  $*"; }
@@ -23,6 +23,8 @@ compare() {     # WHO
 read_all() {    # WHEN
     "$BIN/udf26fs" -o ro "$DEV" m && compare "$1: udf26fs" || bad "$1: udf26fs does not mount"
     fusermount3 -u m; gone
+    # the kernel measured the disc when it went in, blank: have it measured again
+    "$BIN/tools/udf-drive" --reread "$DEV" >/dev/null 2>&1; udevadm settle; sleep 2
     if mount -t udf -o ro "$DEV" m 2>err; then compare "$1: the kernel's udf"; umount m; else bad "$1: the kernel's udf: $(cat err)"; fi
     out=$("$BIN/tools/fsck.udf26" -n "$DEV" 2>&1); grep -q 'no problems' <<<"$out" && ok "$1: fsck.udf26: $(tail -1 <<<"$out")" || bad "$1: fsck.udf26: $(tail -2 <<<"$out")"
 }
@@ -38,7 +40,7 @@ echo "session two" > src/two.txt; echo "more" >> src/one.txt; rm src/empty; mv s
 "$BIN/udf26fs" -o "$(opt rw,close)" "$DEV" m && cp src/two.txt m/ && echo more >> m/one.txt && rm m/empty && mv m/big.bin m/d/moved.bin && ok "second session: changed" || bad "second session"
 fusermount3 -u m; gone
 read_all "second session"
-"$BIN/tools/udf-drive" --close "$DEV" >err 2>&1; "$BIN/tools/udf-drive" "$DEV" | grep -E '^disc'
+"$BIN/tools/udf-drive" --noeject --close "$DEV" >err 2>&1; "$BIN/tools/udf-drive" "$DEV" | grep -E '^disc'
 read_all "closed"
 echo "== write once: $P passed, $F failed =="
 [ $F = 0 ]

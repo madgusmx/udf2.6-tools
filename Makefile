@@ -7,7 +7,7 @@
 
 # Project information
 PROJECT_NAME := udf2.6-tools
-VERSION := 0.5.22
+VERSION := 0.5.23
 
 # Compiler and tools
 CC := gcc

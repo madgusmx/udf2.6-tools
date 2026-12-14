@@ -1,3 +1,16 @@
+udf26 (0.5.23-1) trixie; urgency=medium
+
+  * Debian 8, 7, 6, 5, 4 and 3.1 (Linux 3.16 down to 2.6.8).
+  * Kernel module: writes to an old drive that says it is SCSI-1 could be
+    dropped; an encrypted medium mounted read-only was open for writing
+    inside on kernels before 3.7. Fixed.
+  * Kernel module: a DVD-RW is written as mkudf26 leaves it; what cannot be
+    written mounts read-only by itself.
+  * mkudf26 reads back what it writes on a rewritable disc, and says so when
+    the disc is worn.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Mon, 14 Dec 2026 09:40:00 -0600
+
 udf26 (0.5.22-1) trixie; urgency=medium
 
   * Kernel module: on a volume that filled up, the last writes to a file in

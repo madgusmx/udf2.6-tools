@@ -85,12 +85,12 @@ Anywhere else, build from source (see [Building](#building)).
 | Debian 3.1 sarge | 2.6.8 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its libfuse (2.2) is too old: the module |
 | openSUSE 10.3 | 2.6.22 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.7; built by `install.sh` |
 | openSUSE 10.2 | 2.6.18 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.6; built by `install.sh` |
-| SuSE 9.3 | 2.6.11 | 🔜 | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); its kernel has no FUSE: the module; built by `install.sh` |
-| SuSE 9.1 | 2.6.4 | 🔜 | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); its kernel has no FUSE: the module; built by `install.sh` |
+| SuSE 9.3 | 2.6.11 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; BD-RE, drive on USB); its kernel has no FUSE: the module; built by `install.sh` |
+| SuSE 9.1 | 2.6.4 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its kernel has no FUSE: the module; built by `install.sh` |
 | SuSE 9.0 | 2.4.21 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW and BD-RE, drives on USB); a module of its own for Linux 2.4; no FUSE; built by `install.sh` |
-| SuSE 8.2 | 2.4.20 | ➖ | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); the module for Linux 2.4; no FUSE; built by `install.sh` |
+| SuSE 8.2 | 2.4.20 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW and BD-RE, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh` |
 | SuSE 8.1 | 2.4.19 | ➖ | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); the module for Linux 2.4; no FUSE; built by `install.sh` |
-| SuSE 8.0 | 2.4.18 | ➖ | 🔨 | ➖ | 🔨 | 🔜 | from version 0.5.23; builds and loads, the tests are in progress; takes its package `gcc30` too |
+| SuSE 8.0 | 2.4.18 | ➖ | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
 | SuSE 7.3 to 5 (Linux 2.4, 2.2) | | ➖ | 🔜 | ➖ | 🔜 | 🔜 | next |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
@@ -219,6 +219,30 @@ Panasonic UJ260 (USB).
 
 "Drive's": tested before the speed limit existed.
 
+The same by system. The table above was made on Debian 13; on the others, the
+rewritable discs that their drivers write, with the same two drives and a
+Slimtype (USB), most of them handed to a virtual machine:
+
+| System | BD-RE | DVD-RW | DVD+RW | DVD-RAM | CD-RW | BD-R, DVD±R, CD-R |
+|--------|:-----:|:------:|:------:|:-------:|:-----:|:-----------------:|
+| Debian 13 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Debian 12 to 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| Debian 3.1 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| Kali rolling | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 9.3 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 9.1 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 9.0 (Linux 2.4) | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
+| SuSE 8.2 (Linux 2.4) | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
+| SuSE 8.1 and 8.0 (Linux 2.4) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows 10 and 7 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows XP | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
+| Windows 98 | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
+| Windows 95 | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
+
+✅ passed with a real disc · 🔜 not tried yet, or not finished: nothing is claimed about it.
+
 Damaged areas: `mkudf26` tests the surface of a rewritable disc and sets
 damaged stretches aside; a write that fails is verified, moved elsewhere and
 its area recorded in the volume (the Non-Allocatable Space Stream, which
@@ -263,7 +287,7 @@ Tested on Debian 13 (Linux 6.12), Kali (Linux 7.2), Debian 12 (Linux
 6.1), Debian 11 (Linux 5.10), Debian 10 (Linux 4.19), Debian 9 (Linux 4.9), Debian 8
 (Linux 3.16), Debian 7 (Linux 3.2), Debian 6 (Linux 2.6.32), Debian 5 (Linux 2.6.26) and
 SuSE 9.1 (Linux 2.6.4), the oldest it builds on; Linux 2.4 has a module of its own
-(`kernel/linux24/`), tested on SuSE 9.0, 8.2 and 8.1 (Linux 2.4.21 to 2.4.19). It builds without warnings on the series from 4.9 to 7.4 and on what Debian, Ubuntu and Kali ship:
+(`kernel/linux24/`), tested on SuSE 9.0, 8.2, 8.1 and 8.0 (Linux 2.4.21 to 2.4.18). It builds without warnings on the series from 4.9 to 7.4 and on what Debian, Ubuntu and Kali ship:
 [docs/KERNELS.md](docs/KERNELS.md), made again every week by
 `scripts/check-kernels.sh`. What the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and
