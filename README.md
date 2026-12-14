@@ -89,8 +89,8 @@ Anywhere else, build from source (see [Building](#building)).
 | SuSE 9.1 | 2.6.4 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its kernel has no FUSE: the module; built by `install.sh` |
 | SuSE 9.0 | 2.4.21 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, DVD+RW and BD-RE, drives on USB); a module of its own for Linux 2.4; no FUSE; built by `install.sh` |
 | SuSE 8.2 | 2.4.20 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW and BD-RE, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh` |
-| SuSE 8.1 | 2.4.19 | ➖ | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); the module for Linux 2.4; no FUSE; built by `install.sh` |
-| SuSE 8.0 | 2.4.18 | ➖ | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
+| SuSE 8.1 | 2.4.19 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, drive on USB); the module for Linux 2.4; no FUSE; built by `install.sh` |
+| SuSE 8.0 | 2.4.18 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, drive on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
 | SuSE 7.3 to 5 (Linux 2.4, 2.2) | | ➖ | 🔜 | ➖ | 🔜 | 🔜 | next |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
@@ -239,7 +239,7 @@ Slimtype (USB), most of them handed to a virtual machine:
 | SuSE 9.1 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 |
 | SuSE 8.2 (Linux 2.4) | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
-| SuSE 8.1 and 8.0 (Linux 2.4) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 8.1 and 8.0 (Linux 2.4) | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 10 and 7 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows XP | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
