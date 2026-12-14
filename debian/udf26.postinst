@@ -37,10 +37,10 @@ add_repository() {
     [ -e "$mark" ] && return 0
     # (VERSION_CODENAME came with Debian 9; before, VERSION="8 (jessie)")
     codename=$([ -r /etc/os-release ] && . /etc/os-release; c=${VERSION#*\(}; echo "${VERSION_CODENAME:-${c%\)*}}")
-    [ -n "$codename" ] || case $(cat /etc/debian_version 2>/dev/null) in 6.*) codename=squeeze ;; 5.*) codename=lenny ;; esac     # (no os-release)
+    [ -n "$codename" ] || case $(cat /etc/debian_version 2>/dev/null) in 6.*) codename=squeeze ;; 5.*) codename=lenny ;; 4.*) codename=etch ;; esac     # (no os-release)
     old=0
     case "$codename" in
-        jessie|wheezy|squeeze|lenny) old=1; list=/etc/apt/sources.list.d/cdrecord-net.list ;;
+        jessie|wheezy|squeeze|lenny|etch) old=1; list=/etc/apt/sources.list.d/cdrecord-net.list ;;
         stretch|buster|bullseye|bookworm|trixie) ;;
         kali-rolling) codename=trixie ;;
         *) echo "udf26: no package repository for '${codename:-this system}' yet"; return 0 ;;
