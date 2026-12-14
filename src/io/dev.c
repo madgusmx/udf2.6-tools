@@ -1941,6 +1941,12 @@ int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
     return err == -EACCES ? -EACCES : 0;
 }
 
+int udf_dev_packet_device(const char *path)
+{
+    (void)path;
+    return -1;
+}
+
 int udf_dev_eject(const char *path)
 {
     int fd = open(path, O_RDONLY);
@@ -1957,11 +1963,29 @@ static bool optical_path(const char *path)
     return sr_of(path, name);
 }
 
+/* The packet device (pktwrite, of the udf26 module) that is on this drive: its number, or -1 */
+int udf_dev_packet_device(const char *path)
+{
+    char name[16], on[32], line[512];
+    int n, found = -1;
+    FILE *f;
+    if (!sr_of(path, name) || !(f = fopen("/sys/class/pktwrite/devices", "r")))
+        return -1;
+    while (found < 0 && fgets(line, sizeof(line), f))
+        if (sscanf(line, "pktwrite%d %31s", &n, on) == 2 && !strcmp(on, name))
+            found = n;
+    fclose(f);
+    return found;
+}
+
 int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
 {
     char name[16], link[PATH_MAX], file[PATH_MAX + 64];
     if (!sr_of(path, name))
         return -ENOTSUP;
+    /* taking the drive out of the kernel under its packet device can hang an old kernel for good */
+    if (udf_dev_packet_device(path) >= 0)
+        return -EBUSY;
     snprintf(file, sizeof(file), "/sys/block/%s/device", name);
     char *h = realpath(file, link) ? strstr(link, "/host") : NULL;
     unsigned hn;
@@ -2158,6 +2182,17 @@ int udf_dev_mounted_on(const char *path, int release, char *where, size_t size)
         }
         endmntent(f);
     } while (again);
+    if (!res && release) {
+        /* not mounted, but the module's packet device is still on it: it goes
+         * away just after the unmount, unless someone else looks into it */
+        int n = -1;
+        for (int i = 0; i < 20 && (n = udf_dev_packet_device(path)) >= 0; i++)
+            usleep(500000);
+        if (n >= 0) {
+            snprintf(where, size, "/dev/pktwrite%d, its packet device (echo %d > /sys/class/pktwrite/remove)", n, n);
+            res = 1;
+        }
+    }
     return res;
 }
 #endif

@@ -71,7 +71,10 @@
 static bool mounted(const char *path)
 {
     char where[PATH_MAX + 64];
-    return udf_dev_mounted_on(path, 1, where, sizeof(where));
+    if (!udf_dev_mounted_on(path, 1, where, sizeof(where)))
+        return false;
+    fprintf(stderr, "udf-drive: %s is in use: %s\n", path, where);
+    return true;
 }
 
 static bool noeject;                            /* --noeject: drives that throw the tray, tests */
@@ -350,10 +353,8 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && (!strcmp(argv[1], "--blank") || !strcmp(argv[1], "--format") ||
                       !strcmp(argv[1], "--format-full"))) {
-        if (mounted(argv[2])) {
-            fprintf(stderr, "udf-drive: %s is mounted: unmount it first\n", argv[2]);
+        if (mounted(argv[2]))
             return 1;
-        }
         int r = blank_or_format(argv[2], strcmp(argv[1], "--blank") != 0, !strcmp(argv[1], "--format-full"));
         if (r)
             return r;
@@ -370,10 +371,8 @@ int main(int argc, char **argv)
         argv[1] = argv[2];
         printf("\n");
     } else if (argc == 3 && !strcmp(argv[1], "--reread")) {
-        if (mounted(argv[2])) {
-            fprintf(stderr, "udf-drive: %s is mounted: unmount it first\n", argv[2]);
+        if (mounted(argv[2]))
             return 1;
-        }
         kernel_reread(argv[2]);
         argv[1] = argv[2];
         printf("\n");

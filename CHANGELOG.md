@@ -5,8 +5,11 @@
 - **The module for Linux 2.4 also builds and writes on 2.4.10** (SuSE 7.3).
 - **`udf-drive --format` and `--blank` show how far the drive is** and about how
   long is left (a CD-RW is written whole: some ten minutes without a word).
-- `mount -t udf26` on SuSE 9.x: "Device or resource busy" when the desktop had
-  just mounted the disc by itself (subfs); that mount is let go of.
+- `udf-drive` and `mkudf26` wait for the module's packet device to leave the
+  drive, and refuse to go on if it stays: taking the drive out of the kernel
+  under it hung Linux 2.6.11 (SuSE 9.3).
+- `mount -t udf26` lets go of the automatic mounts of the desktop of SuSE 9.x
+  (subfs), as `mkudf26` does, and waits for a volume that is still closing.
 - **Unmounted with the disc out**, `udf26fs` gives up after the five minutes it
   says. It began to wait again for each block, for hours, and kept looking at a
   drive that already held another disc, which slowed down who was using it. (It

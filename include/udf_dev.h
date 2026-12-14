@@ -284,6 +284,8 @@ int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host);
  * only if it cannot be: somebody is in there.
  */
 int udf_dev_mounted_on(const char *path, int release, char *where, size_t size);
+/* Number of the module's packet device (/dev/pktwriteN) on this drive, -1 if none. */
+int udf_dev_packet_device(const char *path);
 
 /* "srN" of a path to an optical drive (symlinks followed). */
 const char *udf_dev_sr_name(const char *path);
