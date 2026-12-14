@@ -10,8 +10,10 @@ USB sticks, disks), formats them, and repairs them after a power cut.
 WIN64       Windows 7, 10 and 11, 64-bit (on WinFsp, inside the installer)
 WIN32       Windows XP SP3, 7 and 10, 32-bit (its own driver, not signed)
 WIN9X       Windows 95, 98 and ME (its own driver)
-LINUX       Debian 4 and later and relatives: the package (apt brings
-            what it needs to build from the network); the source for the rest
+LINUX       Debian 3.1 and later and relatives: the package (apt brings
+            what it needs to build from the network). SuSE 9.1 and later,
+            openSUSE and others: install.sh builds it from the source, with
+            the gcc, make and kernel-source of the system's own discs
 
 Windows 7, 64-bit: to mount discs it needs two updates of Microsoft's, KB4490628
 and then KB4474419; without them it only formats, checks and repairs. They

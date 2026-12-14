@@ -47,7 +47,7 @@ INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
 # Base compiler flags (gcc before 4.7, Debian 6 and older: no C11; what is used of it is in gnu99 there)
 STD := $(shell echo 'int x;' | $(CC) -std=c11 -fsyntax-only -x c - >/dev/null 2>&1 && echo c11 || echo gnu99)
 WEXTRA := $(shell echo 'int x;' | $(CC) -Wextra -fsyntax-only -x c - >/dev/null 2>&1 && echo -Wextra)      # (gcc 3.4)
-CFLAGS := -std=$(STD) -Wall $(WEXTRA) -pedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
+CFLAGS := -std=$(STD) -Wall $(WEXTRA) $(if $(filter 2.% 3.%,$(shell $(CC) -dumpversion)),,-pedantic) -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
 ifeq ($(STD),gnu99)
 CFLAGS += $(shell echo 'int x;' | $(CC) -Wno-missing-field-initializers -fsyntax-only -x c - >/dev/null 2>&1 && echo -Wno-missing-field-initializers) -Wno-unused-value      # (those compilers warn of {0}, of named members and of an atomic_fetch_sub alone)
 endif
@@ -70,7 +70,7 @@ endif
 # glibc before 2.4 on i386 (Debian 4) compiles for the threads of Linux 2.4 unless told
 ifneq ($(wildcard /usr/include/nptl/pthread.h),)
 CFLAGS += -I/usr/include/nptl
-NPTL := -L/usr/lib/nptl
+NPTL := -L/usr/lib/nptl -Wl,--allow-shlib-undefined
 endif
 
 # Linker flags
@@ -237,7 +237,7 @@ format-check:
 install: all
 	$(ECHO) "Installing to $(PREFIX)..."
 	$(Q)$(INSTALL) -d $(BINDIR)
-	$(Q)$(INSTALL) -m 755 $(UDF26FS) $(BINDIR)/
+	$(Q)[ ! -x $(UDF26FS) ] || $(INSTALL) -m 755 $(UDF26FS) $(BINDIR)/       # (not without libfuse)
 	$(Q)for tool in $(TOOL_BINS); do \
 		$(INSTALL) -m 755 $$tool $(BINDIR)/$$(basename $$tool); \
 	done

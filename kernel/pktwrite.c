@@ -474,6 +474,23 @@ static int pw_mmc(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool o
 	return pw_mmc_t(pw, cdb, cdb_len, out, buf, len, 30 * HZ);
 }
 
+/* The same, for reads and writes sent as commands: a drive with its buffer
+ * full, or still writing, says "in progress" (2/04/07, 2/04/08) and is asked
+ * again, as the sr driver does */
+static int pw_mmc_rw(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool out, void *buf, unsigned int len)
+{
+	unsigned long end = jiffies + 300 * HZ;
+	int err;
+
+	for (;;) {
+		err = pw_mmc_t(pw, cdb, cdb_len, out, buf, len, 60 * HZ);
+		if (!err || pw->sense[0] != 2 || pw->sense[1] != 0x04 ||
+		    (pw->sense[2] != 0x07 && pw->sense[2] != 0x08) || time_after(jiffies, end))
+			return err;
+		msleep(50);
+	}
+}
+
 static u32 be32_at(const u8 *p)
 {
 	return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
@@ -590,7 +607,106 @@ int udf26_pkt_profile(struct block_device *bdev)
 	return r;
 }
 
+#ifdef U26_OWN_THREADS
+/* What this file uses of kthread.h, on kernel_thread(). A thread leaves only
+ * when it is told to stop */
+struct u26_thread {
+	struct list_head list;
+	struct task_struct *task;
+	int (*fn)(void *data);
+	void *data;
+	int stop;
+	char name[16];
+	struct completion started, done;
+};
+static LIST_HEAD(u26_threads);
+static spinlock_t u26_threads_lock = SPIN_LOCK_UNLOCKED;
+
+static struct u26_thread *u26_thread_of(struct task_struct *task)
+{
+	struct u26_thread *t;
+
+	list_for_each_entry(t, &u26_threads, list)
+		if (t->task == task)
+			return t;
+	return NULL;
+}
+
+static int u26_thread_main(void *data)
+{
+	struct u26_thread *t = data;
+
+	daemonize("%s", t->name);
+	spin_lock(&u26_threads_lock);
+	t->task = current;
+	list_add(&t->list, &u26_threads);
+	spin_unlock(&u26_threads_lock);
+	complete(&t->started);
+	t->fn(t->data);
+	spin_lock(&u26_threads_lock);           /* (who stops it has done with it) */
+	list_del(&t->list);
+	spin_unlock(&u26_threads_lock);
+	complete_and_exit(&t->done, 0);
+	return 0;
+}
+
+static struct task_struct *u26_thread_run(int (*fn)(void *data), void *data, const char *name, int n)
+{
+	struct u26_thread *t = kzalloc(sizeof(*t), GFP_KERNEL);
+	int pid;
+
+	if (!t)
+		return ERR_PTR(-ENOMEM);
+	t->fn = fn;
+	t->data = data;
+	snprintf(t->name, sizeof(t->name), name, n);
+	init_completion(&t->started);
+	init_completion(&t->done);
+	pid = kernel_thread(u26_thread_main, t, CLONE_FS | CLONE_FILES | CLONE_SIGHAND);
+	if (pid < 0) {
+		kfree(t);
+		return ERR_PTR(pid);
+	}
+	wait_for_completion(&t->started);
+	return t->task;
+}
+
+static int u26_thread_should_stop(void)
+{
+	struct u26_thread *t;
+	int stop;
+
+	spin_lock(&u26_threads_lock);
+	t = u26_thread_of(current);
+	stop = t && t->stop;
+	spin_unlock(&u26_threads_lock);
+	return stop;
+}
+
+static void u26_thread_stop(struct task_struct *task)
+{
+	struct u26_thread *t;
+
+	spin_lock(&u26_threads_lock);
+	t = u26_thread_of(task);
+	if (t) {
+		t->stop = 1;
+		wake_up_process(task);
+	}
+	spin_unlock(&u26_threads_lock);
+	if (t) {
+		wait_for_completion(&t->done);
+		kfree(t);
+	}
+}
+#undef kthread_run
+#define kthread_run(fn, data, name, n) u26_thread_run(fn, data, name, n)
+#define kthread_should_stop() u26_thread_should_stop()
+#define kthread_stop(task) u26_thread_stop(task)
+#endif
+
 static bool pw_gone(struct pw_dev *pw);
+static int pw_sync_lower(struct pw_dev *pw);
 
 /* TEST UNIT READY until a long command that went on by itself is done */
 static int pw_wait_ready(struct pw_dev *pw, unsigned int seconds)
@@ -698,7 +814,12 @@ static int pw_order_reopen(struct pw_dev *pw)
 	par[3] = 8;
 	par[8] = 0x13 << 2;
 	par[11] = 16;
-	err = pw_mmc(pw, fmt, sizeof(fmt), true, par, 12);
+	/* the drive done with what it was given: it formats nothing while it writes */
+	err = pw_sync_lower(pw);
+	if (!err)
+		err = pw_wait_ready(pw, 300);
+	if (!err)
+		err = pw_mmc_rw(pw, fmt, sizeof(fmt), true, par, 12);
 	kfree(par);
 	if (!err)
 		err = pw_wait_ready(pw, 600);
@@ -728,7 +849,8 @@ static void pw_order_close(struct pw_dev *pw)
 
 	if (!pw->reopened || !pw->open || !pw->lower || pw->failed)
 		return;
-	if (pw_mmc_t(pw, close, sizeof(close), false, NULL, 0, 60 * HZ) || pw_wait_ready(pw, 3600)) {
+	if (pw_sync_lower(pw) || pw_wait_ready(pw, 300) || pw_mmc_rw(pw, close, sizeof(close), false, NULL, 0) ||
+	    pw_wait_ready(pw, 3600)) {
 		pr_warn("pktwrite: %s: the session of the DVD-RW could not be closed (sense %x/%02x/%02x): udf26 reads it, other systems may not (udf-drive --close)\n",
 			pw->lower_name, pw->sense[0], pw->sense[1], pw->sense[2]);
 		return;
@@ -748,7 +870,7 @@ static int pw_order_read(struct pw_dev *pw, u64 lba, u8 *buf, unsigned int n)
 
 		k = min(have - at, most);
 		cdb[8] = k;
-		if (pw_mmc_t(pw, cdb, sizeof(cdb), false, buf + at * PW_BS, k * PW_BS, 60 * HZ)) {
+		if (pw_mmc_rw(pw, cdb, sizeof(cdb), false, buf + at * PW_BS, k * PW_BS)) {
 			if (most == 1 || pw_gone(pw))
 				return -EIO;
 			most = most > PW_READ_PIECE ? PW_READ_PIECE : 1;
@@ -775,7 +897,7 @@ static int pw_order_fill(struct pw_dev *pw, u64 lba)
 		u32 a = pw->seq_end;
 		u8 cdb[10] = { 0x2a, 0, a >> 24, a >> 16, a >> 8, a, 0, 0, n, 0 };
 
-		err = pw_mmc_t(pw, cdb, sizeof(cdb), true, pw->vbuf, n * PW_BS, 60 * HZ);
+		err = pw_mmc_rw(pw, cdb, sizeof(cdb), true, pw->vbuf, n * PW_BS);
 		if (!err)
 			pw->seq_end += n;
 	}
@@ -992,7 +1114,7 @@ static int pw_write_pages(struct pw_dev *pw, struct pw_packet *p)
 	}
 	for (b = 0; b < pw->packet; b++)
 		memcpy(pw->vbuf + b * PW_BS, pw_block_addr(p->pages, b), PW_BS);
-	err = pw_mmc_t(pw, cdb, sizeof(cdb), true, pw->vbuf, pw->packet * PW_BS, 60 * HZ);
+	err = pw_mmc_rw(pw, cdb, sizeof(cdb), true, pw->vbuf, pw->packet * PW_BS);
 	if (!err && pw->in_order && p->lba + pw->packet > pw->seq_end)
 		pw->seq_end = p->lba + pw->packet;
 	if (!err && !pw->by_command) {
@@ -1300,7 +1422,7 @@ static int pw_verify_packet(struct pw_dev *pw, struct pw_packet *p)
 		       pw->packet >> 8, pw->packet, 0 };
 	unsigned int b;
 
-	if (pw_mmc_t(pw, cdb, sizeof(cdb), false, pw->vbuf, pw->packet * PW_BS, 60 * HZ)) {
+	if (pw_mmc_rw(pw, cdb, sizeof(cdb), false, pw->vbuf, pw->packet * PW_BS)) {
 		if (pw->sense[0] == 5) {        /* illegal request: no FUA reads on this drive */
 			pr_warn("pktwrite: %s: the drive refuses reads from the disc (sense 5/%02x/%02x): writes are not verified\n",
 				pw->lower_name, pw->sense[1], pw->sense[2]);

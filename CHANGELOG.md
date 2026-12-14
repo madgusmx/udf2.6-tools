@@ -16,6 +16,10 @@
 - **Debian 8, 7, 6, 5 and 4** (Linux 3.16 down to 2.6.18), 64-bit and 32-bit:
   the package, the kernel module and `udf26fs`, for the machines of those
   years. Their apt gets the repository in the format it knows.
+- **Debian 3.1 and SuSE 9.1, 9.3, openSUSE 10.2 and 10.3** (Linux 2.6.4 to
+  2.6.22, 32-bit): the kernel module and the tools, and `udf26fs` where there is
+  a libfuse it takes. On SuSE, `install.sh` of the ISO builds them without a
+  network, from that system's own discs.
 - **Fixed, kernel module: an encrypted medium mounted read-only was open for
   writing inside** on kernels before 3.7.
 - Optical drives are known by their number, not by the name of their node

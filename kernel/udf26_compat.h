@@ -20,8 +20,8 @@
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 8)
-#error "udf26: Linux 2.6.8 or later is needed"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 4)
+#error "udf26: Linux 2.6.4 or later is needed"
 #endif
 
 /* 2.6 (up to 2.6.36): what came after it */

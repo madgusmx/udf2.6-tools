@@ -871,7 +871,17 @@ const struct inode_operations udf26_file_iops = {
 
 /* 4.5: get_link; from 4.2 on what is followed is returned, before put in the nameidata */
 #ifdef U26_FOLLOW_LINK
-#ifdef U26_FOLLOW_LINK_INT
+#ifdef U26_VFS_LINK
+static int udf26_readlink(struct dentry *de, char __user *buf, int len)
+{
+	return vfs_readlink(de, buf, len, u26_link(d_inode(de)));
+}
+
+static int udf26_follow_link(struct dentry *de, struct nameidata *nd)
+{
+	return vfs_follow_link(nd, u26_link(d_inode(de)));
+}
+#elif defined(U26_FOLLOW_LINK_INT)
 static int udf26_follow_link(struct dentry *de, struct nameidata *nd)
 {
 	return nd_set_link(nd, u26_link(d_inode(de))), 0;
@@ -893,7 +903,9 @@ const struct inode_operations udf26_symlink_iops = {
 #else
 	.get_link = simple_get_link,
 #endif
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
+#ifdef U26_VFS_LINK
+	.readlink = udf26_readlink,
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
 	.readlink = generic_readlink,   /* what readlink(2) does by itself later */
 #endif
 #ifdef U26_GETATTR

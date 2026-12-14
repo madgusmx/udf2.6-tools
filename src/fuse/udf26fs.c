@@ -50,8 +50,8 @@
 #define UDF_VERSION "0.4.0"
 #endif
 #define UDF26FS_VERSION UDF_VERSION
-#if FUSE_USE_VERSION < 26
-#define SUBTYPE ""              /* the mount is of type "fuse" */
+#if FUSE_VERSION < 27
+#define SUBTYPE ""              /* (it came with 2.7) the mount is of type "fuse" */
 #else
 #define SUBTYPE "subtype=udf26,"
 #endif

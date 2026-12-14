@@ -33,6 +33,10 @@ if [ "$MODE" != check ]; then
     pkg-config --atleast-version=3.2 fuse3 2>/dev/null || pkg-config --atleast-version=2.5 fuse 2>/dev/null ||
         case $(pkg-config --modversion fuse 2>/dev/null) in
         2.[0-4]*) echo "libfuse $(pkg-config --modversion fuse) is older than udf26fs takes (2.5): only the tools; mount with the kernel module" ;;
+        "") case $(uname -r) in
+            2.4.*|2.6.[0-9]|2.6.[0-9][.-]*|2.6.1[0-3]*) echo "no libfuse (nor FUSE in this kernel): only the tools; mount with the kernel module" ;;
+            *) echo "missing: libfuse 3.2 or later, or 2.5 (apt-get install libfuse3-dev, or libfuse-dev)"; exit 1 ;;
+            esac ;;
         *) echo "missing: libfuse 3.2 or later, or 2.5 (apt-get install libfuse3-dev, or libfuse-dev)"; exit 1 ;;
         esac
     [ "$MODE" = clean ] && rm -rf "$OBJ" "$BIN"
@@ -68,7 +72,7 @@ check_bin() {   # binary, dependency file or objects...
     for f in "$@"; do [ -e "$f" ] && [ "$f" -nt "$b" ] && fail "$b is older than $f"; done
 }
 CORE=$(find "$OBJ/core" "$OBJ/io" -name '*.o' 2>/dev/null | grep -E '/core/|/io/(dev|bcache|mmc)\.o$')
-[ ! -d "$OBJ/fuse" ] && case $(pkg-config --modversion fuse 2>/dev/null) in 2.[0-4]*) true ;; *) false ;; esac ||       # (the tools alone, see above)
+[ ! -d "$OBJ/fuse" ] && case $(pkg-config --modversion fuse 2>/dev/null) in 2.[0-4]*|"") true ;; *) false ;; esac ||       # (the tools alone, see above)
     check_bin "$BIN/udf26fs" "$OBJ/fuse/udf26fs.o" $(find "$OBJ/fs" -name '*.o') $CORE
 for t in tools/*.c; do
     n=$(basename "$t" .c)

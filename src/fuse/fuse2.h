@@ -10,6 +10,10 @@
 #ifndef UDF26_FUSE2_H
 #define UDF26_FUSE2_H
 
+#if FUSE_VERSION < 27            /* (it came with 2.7) */
+#define fuse_version() FUSE_VERSION
+#endif
+
 static char *g_mountpoint;
 
 /* systems of before 2009 load the fuse module only when asked */

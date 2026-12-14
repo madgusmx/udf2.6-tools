@@ -1,27 +1,61 @@
 #!/bin/sh
 # install.sh - udf2.6-tools from this disc, on Linux:   sudo sh install.sh
 #
-# Debian 4 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
+# Debian 3.1 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
 # the package, with apt, which brings what it needs from the network. Any
-# other system: how to build it from the source, also here.
+# other system (SuSE, openSUSE...): built here from the source, also on this
+# disc, with the compiler and the kernel sources of that system's own discs.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 deb=$(ls "$here"/LINUX/udf26_*_all.deb 2>/dev/null | tail -n 1)
-src=$(ls "$here"/LINUX/udf26-*.tar.xz 2>/dev/null | tail -n 1)
-echo "$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"), Linux $(uname -r), $(uname -m)"
+src=$(ls "$here"/LINUX/udf26-*.tar.gz 2>/dev/null | tail -n 1)
+name=$([ -r /etc/os-release ] && . /etc/os-release && echo "$PRETTY_NAME" || sed -n 1p /etc/SuSE-release 2>/dev/null || true)
+echo "${name:-Unknown system}, Linux $(uname -r), $(uname -m)"
 
 from_source() {
     echo "$1"
-    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later, or 2.5):"
+    [ -n "$src" ] || { echo "The source is not on this disc either."; exit 1; }
+    [ "$(id -u)" = 0 ] || { echo "It is built from the source, as root: su -c \"sh '$here/install.sh'\""; exit 1; }
+    kdir=/lib/modules/$(uname -r)/build
+    missing=
+    for c in gcc make; do command -v $c >/dev/null 2>&1 || missing="$missing $c"; done
+    [ -e /usr/include/stdio.h ] || missing="$missing glibc-devel"
+    [ -e "$kdir/Makefile" ] || missing="$missing kernel-source"
+    if [ -n "$missing" ]; then
+        echo "To build it, this is missing:$missing"
+        if [ -x /sbin/yast ]; then echo "It is on the discs of the system:  yast -i$missing"; fi
+        case "$missing" in *kernel-source*) echo "(the sources, or headers, of the running kernel, $(uname -r))" ;; esac
+        exit 1
+    fi
+    work=/usr/src/$(basename "$src" .tar.gz)
+    echo "Building it from the source, in $work (some minutes in an old machine)..."
+    mkdir -p "$work"
+    gzip -dc "$src" | tar -C /usr/src -xf -
+    if ! make -C "$work" PACKAGE=1 PREFIX=/usr/local install >"$work/install.log" 2>&1; then
+        tail -n 20 "$work/install.log"; echo "The programs did not build (log: $work/install.log)"; exit 1
+    fi
+    if make -C "$work/kernel" install >"$work/module.log" 2>&1; then
+        modprobe udf26 2>/dev/null || true
+        module=1
+    else
+        module=
+        echo "The kernel module did not build (log: $work/module.log)"
+    fi
     echo
-    echo "  tar xf '$src' && cd '$(basename "$src" .tar.xz)' && ./setup.sh"
-    echo
-    echo "Which systems are ready: https://github.com/madgusmx/udf2.6-tools"
-    exit 1
+    if [ -x "$work/build/bin/udf26fs" ]; then
+        echo "Ready:  mkudf26 /dev/sr0   udf26fs /dev/sr0 /mnt   fsck.udf26 /dev/sr0   (man udf26fs)"
+    elif [ -n "$module" ]; then
+        echo "No libfuse here, or an old one: discs are mounted by the kernel module."
+    else
+        echo "Neither libfuse nor the module: only the tools (mkudf26, fsck.udf26, udf-inspect)."; exit 1
+    fi
+    [ -z "$module" ] || echo "Ready:  mkudf26 /dev/sr0   mount -t udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0"
+    echo "To remove it:  make -C $work uninstall; rm /lib/modules/$(uname -r)/extra/udf26.ko"
+    exit 0
 }
 
 case "$(uname -s)" in Linux) ;; *) echo "This script is for Linux; on Windows run setup.exe."; exit 1 ;; esac
-command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 || from_source "There is no package for this system yet."
+command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 || from_source "There is no package for this system: it is built here."
 [ -n "$deb" ] || from_source "The package is not on this disc."
 [ "$(id -u)" = 0 ] || { echo "It takes root: sudo sh '$here/install.sh'"; exit 1; }
 fuse=$(apt-cache policy libfuse3-dev 2>/dev/null | sed -n 's/^  Candidate: //p;s/^  Candidato: //p')
