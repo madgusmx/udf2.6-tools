@@ -4,8 +4,13 @@
 
 - **Windows 95 and 98 write rewritable optical discs**, in whole packets that
   are read back and compared, as the other drivers do.
-- **Debian 8**, 64-bit and 32-bit: the package and the kernel module, tested
-  with DVD-RW and BD-RE. Its apt gets the repository in the format it knows.
+- **Debian 8, 7, 6, 5 and 4** (Linux 3.16 down to 2.6.18), 64-bit and 32-bit:
+  the package, the kernel module and `udf26fs`, for the machines of those
+  years. Their apt gets the repository in the format it knows.
+- **Fixed, kernel module: an encrypted medium mounted read-only was open for
+  writing inside** on kernels before 3.7.
+- Optical drives are known by their number, not by the name of their node
+  (`/dev/scd0` in old systems).
 - `udf26fs` encrypts and decrypts by itself where the kernel lends programs no
   AES-XTS (Linux before 2.6.38, or built without AF_ALG).
 - **Fixed, the driver of 32-bit Windows**: a quick-formatted, closed DVD-RW,

@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh - udf2.6-tools from this disc, on Linux:   sudo sh install.sh
 #
-# Debian 8 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
+# Debian 4 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
 # the package, with apt, which brings what it needs from the network. Any
 # other system: how to build it from the source, also here.
 set -eu
@@ -12,7 +12,7 @@ echo "$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"), Linux $(uname -r)
 
 from_source() {
     echo "$1"
-    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later, or 2.7):"
+    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later, or 2.5):"
     echo
     echo "  tar xf '$src' && cd '$(basename "$src" .tar.xz)' && ./setup.sh"
     echo
@@ -33,7 +33,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 chmod 755 "$tmp"; cp "$deb" "$tmp/"
 if dpkg --compare-versions "$(dpkg-query -W -f '${Version}' apt)" ge 1.1; then
     apt-get install -y "$tmp/$(basename "$deb")"
-else                                    # Debian 8: apt takes no files; what the package lacks, after it
+else                                    # Debian 8 and older: apt takes no files; what the package lacks, after it
     dpkg --unpack "$tmp/$(basename "$deb")"
     apt-get install -y -f
 fi

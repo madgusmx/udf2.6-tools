@@ -29,11 +29,11 @@ other UDF drivers.
 | Windows 11, 10 and 7 (with [two updates](#windows-7-64-bit)), 64-bit | [udf26-latest-x64.exe](https://www.cdrecord.net/downloads/udf26-latest-x64.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x64.exe.sha256)); not signed, Windows warns |
 | Windows XP SP3 and 7, 32-bit | [udf26-latest-x86.exe](https://www.cdrecord.net/downloads/udf26-latest-x86.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x86.exe.sha256)): a native driver, new; disks, USB sticks and rewritable DVD and BD read and write, write-once discs read only; not signed |
 | Windows 98 and 95 | [udf26-latest-9x.exe](https://www.cdrecord.net/downloads/udf26-latest-9x.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-9x.exe.sha256)): a driver of their own, new; disks read and write; optical discs read only until version 0.5.23, that writes the rewritable ones |
-| Debian 13 to 9, and 8 from version 0.5.23 | the signed apt repository, below |
+| Debian 13 to 9, and 8 to 4 from version 0.5.23 | the signed apt repository, below |
 | **All of them on one disc** | [udf26-latest.iso](https://www.cdrecord.net/downloads/udf26-latest.iso) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest.iso.sha256)), 12 MB: the installers above, the Debian package and the source |
 
 On the ISO, `setup.exe` picks the installer for the Windows it runs on, and
-`sudo sh install.sh` installs the package on Debian 9 or later (8 from
+`sudo sh install.sh` installs the package on Debian 9 or later (4 to 8 from
 version 0.5.23) and its relatives. Burn it, or copy it to a stick, and keep it with your DVD or BD
 drive. **Makers and sellers of drives are welcome to ship it with them**: free
 of charge, as it is, with the source it already carries (GPL-3.0).
@@ -61,6 +61,8 @@ sudo sh -c 'wget -qO /usr/share/keyrings/cdrecord-net-archive-keyring.gpg http:/
 The package builds the programs and, with DKMS, the kernel module for the
 running kernel (it needs that kernel's headers: `sudo apt-get install
 linux-headers-$(uname -r)`); later versions come with `apt upgrade`.
+Debian 8 to 4 (from version 0.5.23): the package from the ISO, with `install.sh`; it
+adds the repository in the format their apt knows.
 Anywhere else, build from source (see [Building](#building)).
 
 ### Distributions
@@ -73,10 +75,15 @@ Anywhere else, build from source (see [Building](#building)).
 | Debian 10 buster | 4.19 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB) |
 | Debian 9 stretch | 4.9 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.9; 32-bit: from version 0.5.22 |
 | Debian 8 jessie | 3.16 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.9 |
-| Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
+| Debian 7 wheezy | 3.2 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.9 |
+| Debian 6 squeeze | 2.6.32 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.8 |
+| Debian 5 lenny | 2.6.26 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.7 |
+| Debian 4 etch | 2.6.18 | ✅ | ✅ | ✅ | ✅ | 🔜 | from version 0.5.23; tested (VMs); with libfuse 2.5 |
+| Debian 3.1 sarge | 2.6.8 | ➖ | 🔜 | 🔜 | 🔜 | 🔜 | considered |
+| openSUSE 10 and SuSE 9 to 5 (Linux 2.6, 2.4, 2.2) | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
-| Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2, or 2.9) |
+| Other distributions, arm64 | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2 or later, or 2.5 to 2.9) |
 | Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with DVD-RW and BD-RE (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
 | Windows 10 | | ✅ | ✅ | ✅ | ✅ | 🔜 | 64-bit: works, tested on images (VM, version 1803); 32-bit: the driver of 7 and XP, tested on disks (VM, 22H2) |
 | Windows 7 | | ✅ | ✅ | ✅ | ✅ | 🔜 | tested on disks (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
@@ -242,8 +249,9 @@ so that it can be carried back to old kernels where FUSE is not an option.
   open
 
 Tested on Debian 13 (Linux 6.12), Kali (Linux 7.2), Debian 12 (Linux
-6.1), Debian 11 (Linux 5.10), Debian 10 (Linux 4.19), Debian 9 (Linux 4.9) and Debian 8
-(Linux 3.16). It builds without warnings on the series from 4.9 to 7.4 and on what Debian, Ubuntu and Kali ship:
+6.1), Debian 11 (Linux 5.10), Debian 10 (Linux 4.19), Debian 9 (Linux 4.9), Debian 8
+(Linux 3.16), Debian 7 (Linux 3.2), Debian 6 (Linux 2.6.32), Debian 5 (Linux 2.6.26) and
+Debian 4 (Linux 2.6.18), the oldest it builds on. It builds without warnings on the series from 4.9 to 7.4 and on what Debian, Ubuntu and Kali ship:
 [docs/KERNELS.md](docs/KERNELS.md), made again every week by
 `scripts/check-kernels.sh`. What the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and
