@@ -157,6 +157,52 @@ int udf_xts_crypt(udf_xts_t *x, int encrypt, uint64_t sector, unsigned unit, uin
     return err;
 }
 
+/* Wait until the kernel has gathered enough randomness (never do without it:
+ * the key is made of it). An idle machine gathers it from what people and
+ * disks do, so when nothing moves, say so, and how it goes. */
+static int wait_random(void)
+{
+    static int res = 1;                 /* once: what is read from urandom later lowers the count again */
+    struct pollfd p = { .fd = open("/dev/random", O_RDONLY | O_CLOEXEC), .events = POLLIN };
+    int last = -1, quiet = 0, said = 0, r;
+
+    if (p.fd < 0 || res <= 0) {
+        if (p.fd >= 0)
+            close(p.fd);
+        return res > 0 ? 0 : res;
+    }
+    while ((r = poll(&p, 1, 2000)) == 0 || (r < 0 && errno == EINTR)) {
+        char b[16] = "";
+        int fd, now = 0;
+
+        if (r < 0)
+            continue;
+        if (udf_crypt_random_wait_s >= 0 && (said + 1) * 2 > udf_crypt_random_wait_s) {
+            fprintf(stderr, "going on WITHOUT enough randomness (--low-entropy): this key is for tests only\n");
+            close(p.fd);
+            return res = -1;
+        }
+        fd = open("/proc/sys/kernel/random/entropy_avail", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            if (read(fd, b, sizeof(b) - 1) > 0)
+                now = atoi(b);
+            close(fd);
+        }
+        quiet = now > last && last >= 0 ? 0 : quiet + 1;
+        last = now;
+        if (!said)
+            fprintf(stderr, "waiting for randomness to make the key (the system has been quiet): type on the\n"
+                            "keyboard, move the mouse or use the disk\n");
+        else if (quiet >= 5 && said % 5 == 0)
+            fprintf(stderr, "still waiting: nothing moves (%d bits gathered)\n", now);
+        said++;
+    }
+    if (said)
+        fprintf(stderr, "enough randomness: going on\n");
+    close(p.fd);
+    return res = 0;
+}
+
 /* glibc has getrandom since 2.25, Linux since 3.17. Before: /dev/urandom,
  * once /dev/random says that the kernel has gathered enough to start. */
 int udf_crypt_random(void *buf, size_t n)
@@ -169,17 +215,18 @@ int udf_crypt_random(void *buf, size_t n)
 
         errno = ENOSYS;
 #ifdef SYS_getrandom
-        if (fd < 0)
-            r = syscall(SYS_getrandom, p, n, 0);
+        if (fd < 0) {
+            r = syscall(SYS_getrandom, p, n, 1);        /* GRND_NONBLOCK */
+            if (r < 0 && errno == EAGAIN) {
+                if (wait_random() == 0)
+                    r = syscall(SYS_getrandom, p, n, 0);
+                else
+                    errno = ENOSYS;                     /* /dev/urandom, below */
+            }
+        }
 #endif
         if (r < 0 && errno == ENOSYS && fd < 0) {
-            struct pollfd seeded = { .fd = open("/dev/random", O_RDONLY | O_CLOEXEC), .events = POLLIN };
-
-            if (seeded.fd >= 0) {
-                while (poll(&seeded, 1, -1) < 0 && errno == EINTR)
-                    ;
-                close(seeded.fd);
-            }
+            wait_random();
             fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
             if (fd < 0)
                 return -errno;

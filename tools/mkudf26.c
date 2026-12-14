@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "udf_bcache.h"
+#include "udf_crypt.h"
 #include "udf_dev.h"
 #include "udf_mkfs.h"
 #include "udf_surface.h"
@@ -109,6 +110,8 @@ static void usage(FILE *f)
         "      --plain            format without encryption even if the medium is encrypted:\n"
         "                         its encryption (and everything in it) is erased\n"
         "      --key-file FILE    the passphrase is the whole contents of FILE (- for standard input)\n"
+        "      --low-entropy[=S]  FOR TESTS: wait at most S seconds (default 10) for the kernel to have\n"
+        "                         enough randomness for the key; never use it for real data\n"
         "      --luks-sector N    encryption unit in bytes (default 2048, as the blocks of an encrypted\n"
         "                         medium; 4096 on a disk with 4096-byte sectors)\n"
         "      --argon-memory MB  memory of the passphrase derivation (default 1024, at most half\n"
@@ -270,7 +273,7 @@ int main(int argc, char **argv)
         { "improve", optional_argument, 0, 'I' },
         { "sparable", no_argument, 0, 'S' }, { "spare-blocks", required_argument, 0, 'P' },
         { "check", no_argument, 0, 'C' }, { "no-check", no_argument, 0, 'N' },
-        { "encrypt", no_argument, 0, 'e' }, { "plain", no_argument, 0, 'p' }, { "key-file", required_argument, 0, 'K' },
+        { "encrypt", no_argument, 0, 'e' }, { "plain", no_argument, 0, 'p' }, { "key-file", required_argument, 0, 'K' }, { "low-entropy", optional_argument, 0, 2001 },
         { "luks-sector", required_argument, 0, 1001 }, { "argon-memory", required_argument, 0, 'M' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
         { "noeject", no_argument, 0, 1002 },
@@ -342,6 +345,7 @@ int main(int argc, char **argv)
             udf_dev_write_speed_improve = optarg ? (unsigned)v : 1;
             break;
         case 'e': encrypt = true; break;
+        case 2001: udf_crypt_random_wait_s = optarg ? atoi(optarg) : 10; break;
         case 'p': plain = true; break;
         case 'K': keyfile = optarg; break;
         case 1002:

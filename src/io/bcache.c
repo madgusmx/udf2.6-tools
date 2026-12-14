@@ -1440,7 +1440,8 @@ static void *writer_main(void *arg)
              * the disc: wait for it, within the attempt cap */
             if (err != -EAGAIN)
                 stop_failures++;
-            if (stop_failures >= MIN_TRIES || ++stop_attempts >= 200)
+            if (stop_failures >= MIN_TRIES || ++stop_attempts >= 200 ||
+                (bc->dev && atomic_load(&bc->dev->abandoned)))
                 break;
         }
     }

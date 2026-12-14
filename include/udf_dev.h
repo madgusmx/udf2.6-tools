@@ -112,6 +112,8 @@ typedef struct udf_dev {
     bool            absent_mu_ok;
     atomic_bool     absent;         /* released, waiting for the medium */
     atomic_bool     stop_waiting;   /* unmounting: wait no more */
+    atomic_bool     abandoned;      /* unmounting, and it did not come back: every command fails at once */
+    bool            other_said;     /* told that its drive holds another disc */
     atomic_uint     generation;     /* +1 each time the medium comes back */
     unsigned        wait_medium_s;  /* writes wait this long for the medium (0: no limit; default 3600) */
     unsigned        wait_read_s;    /* an application's read waits this long (default 120) */

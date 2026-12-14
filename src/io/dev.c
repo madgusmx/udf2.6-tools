@@ -1114,8 +1114,10 @@ static int try_reopen(udf_dev_t *dev)
         if (ok && i >= 0 && !dev->have_ident)
             ok = false;         /* another drive: only with a fingerprint to compare */
         if (ok && !same_medium(dev, fd, dev->kind == UDF_DEV_OPTICAL)) {
-            if (i < 0)
+            if (i < 0 && !dev->other_said)
                 fprintf(stderr, "udf: %s holds another disc: still waiting for this one\n", p);
+            if (i < 0)
+                dev->other_said = true;
             ok = false;
         }
         if (!ok) {
@@ -1160,7 +1162,7 @@ static int try_reopen(udf_dev_t *dev)
  */
 static int wait_medium(udf_dev_t *dev, unsigned gen, int err)
 {
-    if (!dev->absent_mu_ok)
+    if (!dev->absent_mu_ok || atomic_load(&dev->abandoned))
         return err;
     bool patient = tls_patient || tls_fua;
     unsigned limit = patient ? dev->wait_medium_s : dev->wait_read_s;
@@ -1183,7 +1185,9 @@ static int wait_medium(udf_dev_t *dev, unsigned gen, int err)
         }
         int r = try_reopen(dev);
         tries++;
+        bool other = dev->other_said;
         if (r == 0) {
+            dev->other_said = false;
             atomic_store(&dev->absent, false);
             atomic_fetch_add(&dev->generation, 1);
             atomic_fetch_add(&dev->comebacks, 1);
@@ -1201,9 +1205,15 @@ static int wait_medium(udf_dev_t *dev, unsigned gen, int err)
         uint64_t now = mono_ns();
         bool overtime = now >= deadline ||
                         (atomic_load(&dev->stop_waiting) && now - t0 > 300 * 1000000000ull);
-        if (overtime && tries >= MEDIUM_MIN_TRIES)
+        if (overtime && tries >= MEDIUM_MIN_TRIES) {
+            if (atomic_load(&dev->stop_waiting) && !atomic_exchange(&dev->abandoned, true))
+                fprintf(stderr, "udf: the %s did not come back: giving up\n",
+                        dev->kind == UDF_DEV_OPTICAL ? "disc" : "medium");
             return err;
-        sleep_ns((overtime ? 20000 : 2000) * 1000000ull);
+        }
+        /* Each look asks every drive something. After a minute, or with
+         * another disc in the drive, who uses it now is left alone more. */
+        sleep_ns((overtime ? 20000 : other || tries > 30 ? 10000 : 2000) * 1000000ull);
     }
 }
 

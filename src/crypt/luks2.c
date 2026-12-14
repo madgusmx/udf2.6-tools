@@ -23,6 +23,8 @@
 
 #include "udf_crypt.h"
 
+int udf_crypt_random_wait_s = -1;
+
 #define BIN_HDR         4096u
 #define AF_STRIPES      4000u
 

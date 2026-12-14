@@ -123,6 +123,9 @@ void udf_crypt_wipe(void *p, size_t n);
 
 /* Fill buf with random bytes from the system. 0 or -errno. */
 int udf_crypt_random(void *buf, size_t n);
+/* Tests only: seconds to wait for the kernel's randomness before going on
+ * without it (-1, the default: as long as it takes). */
+extern int udf_crypt_random_wait_s;
 
 /* Read a passphrase: from a key file (its whole contents, as cryptsetup
  * --key-file) when path is set, else from the terminal without echo.

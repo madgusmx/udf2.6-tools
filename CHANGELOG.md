@@ -5,6 +5,13 @@
 - **The module for Linux 2.4 also builds and writes on 2.4.10** (SuSE 7.3).
 - **`udf-drive --format` and `--blank` show how far the drive is** and about how
   long is left (a CD-RW is written whole: some ten minutes without a word).
+- **Unmounted with the disc out**, `udf26fs` gives up after the five minutes it
+  says. It began to wait again for each block, for hours, and kept looking at a
+  drive that already held another disc, which slowed down who was using it. (It
+  never wrote to that other disc: it knows its own.)
+- Making the key of an encrypted medium on a quiet system with an old kernel
+  says that it waits for randomness, and what to do; it looked hung.
+  (`mkudf26 --low-entropy` is for automatic tests, never for real data.)
 - `udf26fs` writes to its log why it ended: unmounted, a signal, or an error of
   FUSE.
 - **`udf26top` shows the drive's make, model and firmware** also when the drive
