@@ -45,4 +45,15 @@ static inline int udf_pipe2(int p[2])
 #define ENOKEY 126
 #endif
 
+/* Linux 2.4 has only the clock of the day, and glibc before 2.3.3 names no other */
+#include <time.h>
+#ifndef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 1
+#endif
+static inline int udf_clock_gettime(int clock, struct timespec *t)
+{
+    return clock_gettime(clock, t) && clock != CLOCK_REALTIME ? clock_gettime(CLOCK_REALTIME, t) : 0;
+}
+#define clock_gettime(clock, t) udf_clock_gettime(clock, t)
+
 #endif

@@ -661,7 +661,7 @@ void fs_stat(const udf_fs_t *fs, const udf_inode_t *in, udf_stat_t *st)
     st->st_size = (off_t)in->size;
     st->st_blksize = fs->bs > 4096 ? fs->bs : 4096;
     st->st_blocks = (blkcnt_t)(recorded_blocks(fs, in) * (fs->bs / 512));
-    st->st_atim = in->atime;
-    st->st_mtim = in->mtime;
-    st->st_ctim = in->ctime;
+    UDF_ST_SET_TIME(st, a, in->atime);
+    UDF_ST_SET_TIME(st, m, in->mtime);
+    UDF_ST_SET_TIME(st, c, in->ctime);
 }

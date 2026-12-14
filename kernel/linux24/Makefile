@@ -17,7 +17,7 @@ CPU := -msoft-float -march=i486 $(shell $(CC) -mpreferred-stack-boundary=2 -S -o
 endif
 endif
 CFLAGS_24 = $(CPU) -D__KERNEL__ -DMODULE -I$(KDIR)/include $(VERS) -I$(HERE) -I$(HERE)/../core \
-	-Wall -Wno-trigraphs -O2 -fomit-frame-pointer -fno-strict-aliasing -fno-common -Wno-unused
+	-Wall -Wno-trigraphs -O2 -fomit-frame-pointer -fno-strict-aliasing -fno-common -Wno-unused -Wno-sign-compare
 VERS := $(shell grep -qs '^.define CONFIG_MODVERSIONS 1' $(KDIR)/include/linux/autoconf.h && test -s $(KDIR)/include/linux/modversions.h && \
 	echo -DMODVERSIONS -include $(KDIR)/include/linux/modversions.h)
 

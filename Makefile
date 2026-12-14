@@ -65,6 +65,9 @@ endif
 # and accept4, pipe2, SOCK_CLOEXEC for glibc before 2.10 (Debian 5 and older)
 ifeq ($(shell printf '$(HASH)include <sys/socket.h>\nint x = SOCK_CLOEXEC;\n' | $(CC) -D_GNU_SOURCE -fsyntax-only -x c - >/dev/null 2>&1 && echo yes),)
 CFLAGS += -include $(INC_DIR)/compat/oldlibc.h $(shell grep -qs pthread_condattr_setclock /usr/include/pthread.h /usr/include/nptl/pthread.h || echo -DUDF_NO_CONDCLOCK)
+# a __thread variable compiles with the gcc 3.3 of SuSE 8, and crashes: it has to be run
+T := $(BUILD_DIR)/tls-test
+CFLAGS += $(shell mkdir -p $(BUILD_DIR); echo 'static __thread int x; int main(void) { x = 1; return x - 1; }' | $(CC) -x c - -o $(T) -lpthread >/dev/null 2>&1 && ./$(T) 2>/dev/null || echo -DUDF_NO_TLS; rm -f $(T))
 endif
 
 # glibc before 2.4 on i386 (Debian 4) compiles for the threads of Linux 2.4 unless told
@@ -145,8 +148,9 @@ all: tools
 endif
 
 # The FUSE driver
-$(UDF26FS): $(OBJ_DIR)/fuse/udf26fs.o $(OBJ_DIR)/fuse/mon.o $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)
+$(UDF26FS): $(OBJ_DIR)/fuse/udf26fs.o $(OBJ_DIR)/fuse/mon.o $(FS_OBJS) $(CORE_OBJS)
 	$(ECHO) "  LD      $@"
+	$(Q)mkdir -p $(@D)
 	$(Q)$(LD) $^ $(LDFLAGS) -o $@
 
 # ============================================================================
@@ -156,10 +160,10 @@ $(UDF26FS): $(OBJ_DIR)/fuse/udf26fs.o $(OBJ_DIR)/fuse/mon.o $(FS_OBJS) $(CORE_OB
 # Key derivation (Argon2id over 1 GiB) is 4x slower unoptimized: always -O2
 $(OBJ_DIR)/crypt/%.o: CFLAGS += -O2
 
-# Compile source files
-$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)
+# Compile source files (each rule makes its directory: make 3.79 has no order-only prerequisites)
+$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c
 	$(ECHO) "  CC      $<"
-	$(Q)mkdir -p $(dir $@)
+	$(Q)mkdir -p $(@D)
 	$(Q)$(CC) $(CFLAGS) -c $< -o $@
 
 # ============================================================================
@@ -169,15 +173,15 @@ $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)
 tools: $(TOOL_BINS)
 
 # fsck.udf26 repairs through the file system layer too
-$(BIN_DIR)/tools/fsck.udf26: $(TOOL_DIR)/fsck.udf26.c $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)/tools
+$(BIN_DIR)/tools/fsck.udf26: $(TOOL_DIR)/fsck.udf26.c $(FS_OBJS) $(CORE_OBJS)
 	$(ECHO) "  LD      $@"
-	$(Q)mkdir -p $(OBJ_DIR)/tools
+	$(Q)mkdir -p $(OBJ_DIR)/tools $(@D)
 	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
 
 # mkudf26 (formatter) and udf-inspect (volume dump) link only the new core
-$(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS) | $(BIN_DIR)/tools
+$(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS)
 	$(ECHO) "  LD      $@"
-	$(Q)mkdir -p $(OBJ_DIR)/tools
+	$(Q)mkdir -p $(OBJ_DIR)/tools $(@D)
 	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
 
 # ============================================================================
@@ -336,7 +340,7 @@ help:
 
 # Every object records the headers it includes (-MMD -MP in CFLAGS), so a
 # changed header rebuilds everything that uses it.
--include $(shell find $(OBJ_DIR) -name '*.d' 2>/dev/null)
+-include /dev/null $(shell find $(OBJ_DIR) -name '*.d' 2>/dev/null)      # (make 3.79 wants at least one)
 
 # ============================================================================
 # Phony Targets

@@ -27,7 +27,36 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 5, 68)
 #include <linux/loop.h>
+#else                                /* the header of those is the kernel's only, and knows no loop_info64 */
+#define LO_NAME_SIZE      64
+#define LO_FLAGS_READ_ONLY 1
+#define LOOP_SET_FD       0x4C00
+#define LOOP_CLR_FD       0x4C01
+#define LOOP_SET_STATUS   0x4C02
+#define LOOP_GET_STATUS   0x4C03
+#define LOOP_SET_STATUS64 0x4C04
+#define LOOP_GET_STATUS64 0x4C05
+struct loop_info {
+    int lo_number;
+    unsigned short lo_device;
+    unsigned long lo_inode;
+    unsigned short lo_rdevice;
+    int lo_offset, lo_encrypt_type, lo_encrypt_key_size, lo_flags;
+    char lo_name[LO_NAME_SIZE];
+    unsigned char lo_encrypt_key[32];
+    unsigned long lo_init[2];
+    char reserved[4];
+};
+struct loop_info64 {
+    unsigned long long lo_device, lo_inode, lo_rdevice, lo_offset, lo_sizelimit;
+    unsigned lo_number, lo_encrypt_type, lo_encrypt_key_size, lo_flags;
+    unsigned char lo_file_name[LO_NAME_SIZE], lo_crypt_name[LO_NAME_SIZE], lo_encrypt_key[32];
+    unsigned long long lo_init[2];
+};
+#endif
 #ifndef LO_FLAGS_AUTOCLEAR           /* Linux 2.6.25 */
 #define LO_FLAGS_AUTOCLEAR 4
 #endif

@@ -22,7 +22,7 @@ typedef struct { volatile uint_fast64_t v; } atomic_uint_fast64_t;
 #if defined(__i386__) && !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8)
 /* compiled for a 486, which has no atomic operation of 8 bytes: one lock for all of them */
 #include <sched.h>
-__attribute__((weak)) volatile int udf_atomic8_lock;
+__attribute__((weak)) volatile int udf_atomic8_lock = 0;    /* (without the 0, an error in gcc 3.2) */
 static inline uint64_t udf_atomic8(volatile void *vp, int store, uint64_t add, uint64_t x)
 {
     volatile uint64_t *p = (volatile uint64_t *)vp;

@@ -525,17 +525,48 @@ void udf_dev_close(udf_dev_t *dev)
  * host adapter accepts. A drive still busy with an earlier write (NOT READY,
  * long write in progress) is waited for; a medium error is -EIO.
  */
-/* Set by udf_dev_verify on its own thread: reads go to the disc, not the
- * drive's buffer (READ(10) with Force Unit Access). */
-static __thread bool tls_fua;
-/* Set by udf_dev_rescue_read: one attempt, allowed inside damaged zones. */
-static __thread bool tls_rescue;
-static __thread uint64_t tls_bad_lba = UINT64_MAX;
+struct per_thread {
+    bool fua;           /* set by udf_dev_verify: reads go to the disc, not the drive's buffer (Force Unit Access) */
+    bool rescue;        /* set by udf_dev_rescue_read: one attempt, allowed inside damaged zones */
+    bool patient;       /* writes, and reads made for them (verification, gap filling), wait the long
+                         * time for a medium gone; an application's read the short one */
+    bool raw_open;      /* udf_dev_open without unlocking (writing a header) */
+    uint64_t bad_lba;
+    uint8_t sense[3];   /* (key, ASC, ASCQ) of the last failed command */
+    char name[PATH_MAX];        /* what udf_dev_sr_name gave */
+};
+#ifndef UDF_NO_TLS
+static __thread struct per_thread this_thread = { .bad_lba = UINT64_MAX };
+#else   /* the C library of Linux 2.4 sets up no __thread variables: a program that has one crashes */
+static pthread_key_t per_thread_key;
+static void per_thread_init(void)
+{
+    if (pthread_key_create(&per_thread_key, free))
+        abort();
+}
+static struct per_thread *per_thread(void)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, per_thread_init);
+    struct per_thread *t = pthread_getspecific(per_thread_key);
+    if (!t) {
+        if (!(t = calloc(1, sizeof(*t))) || pthread_setspecific(per_thread_key, t))
+            abort();
+        t->bad_lba = UINT64_MAX;
+    }
+    return t;
+}
+#define this_thread (*per_thread())
+#endif
+#define tls_fua      this_thread.fua
+#define tls_rescue   this_thread.rescue
+#define tls_patient  this_thread.patient
+#define tls_raw_open this_thread.raw_open
+#define tls_bad_lba  this_thread.bad_lba
+#define tls_sense    this_thread.sense
 
 uint64_t udf_dev_bad_lba(void) { return tls_bad_lba; }
 
-/* Sense (key, ASC, ASCQ) of the last failed command on this thread. */
-static __thread uint8_t tls_sense[3];
 static void set_sense(udf_dev_t *dev, uint8_t k, uint8_t asc, uint8_t ascq)
 {
     dev->last_sense[0] = tls_sense[0] = k;
@@ -956,10 +987,6 @@ static int xfer_once(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, v
 /* ------------------------------------------------------------------------- */
 /* The medium gone, and back                                                 */
 /* ------------------------------------------------------------------------- */
-
-/* Writes, and reads made for them (verification, gap filling) wait the
- * long time; an application's read the short one. */
-static __thread bool tls_patient;
 
 void udf_dev_set_identity(udf_dev_t *dev, uint64_t lba, const void *block)
 {
@@ -1509,7 +1536,6 @@ static pthread_mutex_t crypt_lock = PTHREAD_MUTEX_INITIALIZER;
 static char *crypt_pass;
 static size_t crypt_pass_len;
 static char crypt_why[256];
-static __thread bool tls_raw_open;      /* udf_dev_open without unlocking (writing a header) */
 
 /* volume keys found in this process, by medium */
 #define KEY_CACHE 4
@@ -1843,13 +1869,13 @@ static bool sr_of(const char *path, char *name)
 
 const char *udf_dev_sr_name(const char *path)
 {
-    static __thread char real[PATH_MAX];
+    char *real = this_thread.name;
 #ifndef _WIN32
     if (sr_of(path, real))
         return real;
 #endif
     if (!realpath(path, real))
-        snprintf(real, sizeof(real), "%s", path);
+        snprintf(real, PATH_MAX, "%s", path);
     return strrchr(real, '/') ? strrchr(real, '/') + 1 : real;
 }
 #define sr_name udf_dev_sr_name
@@ -2071,12 +2097,12 @@ static int is_partition(dev_t part, dev_t whole)
         if (!fgets(line, sizeof(line), f))
             line[0] = 0;
         fclose(f);
-        return sscanf(line, "%u:%u", &ma, &mi) == 2 && ma == major(whole) && mi == minor(whole);
+        return sscanf(line, "%u:%u", &ma, &mi) == 2 && ma == (unsigned)major(whole) && mi == (unsigned)minor(whole);
     }
     {
         /* hda and its kin have room for 63 partitions, the others for 15 */
-        unsigned m = major(whole), per = m == 3 || m == 22 || m == 33 || m == 34 || m == 56 || m == 57 ? 64 : 16;
-        return major(part) == m && minor(whole) % per == 0 && minor(part) / per == minor(whole) / per;
+        unsigned m = (unsigned)major(whole), per = m == 3 || m == 22 || m == 33 || m == 34 || m == 56 || m == 57 ? 64 : 16;
+        return (unsigned)major(part) == m && minor(whole) % per == 0 && minor(part) / per == minor(whole) / per;
     }
 }
 

@@ -29,6 +29,15 @@
 
 #include "udf_bcache.h"
 
+/* the times of a struct stat (whole seconds only in glibc before 2.3: SuSE 8.1) */
+#if defined(__GLIBC__) && __GLIBC__ * 100 + __GLIBC_MINOR__ < 203
+#define UDF_ST_TIME(st, x)        ((struct timespec){ (st)->st_##x##time, 0 })
+#define UDF_ST_SET_TIME(st, x, t) ((st)->st_##x##time = (t).tv_sec)
+#else
+#define UDF_ST_TIME(st, x)        ((st)->st_##x##tim)
+#define UDF_ST_SET_TIME(st, x, t) ((st)->st_##x##tim = (t))
+#endif
+
 #define UDF_FS_ROOT_INO 1
 
 /* A file's attributes: struct stat on Linux (what FUSE takes); on Windows,

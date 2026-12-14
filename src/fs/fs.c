@@ -328,11 +328,11 @@ int udf_fs_setattr(udf_fs_t *fs, uint64_t ino, const udf_stat_t *a, int set, udf
     if (!err && (set & UDF_SET_GID))
         in->gid = a->st_gid;
     if (!err && (set & UDF_SET_ATIME))
-        in->atime = a->st_atim;
+        in->atime = UDF_ST_TIME(a, a);
     if (!err && (set & UDF_SET_ATIME_NOW))
         fs_now(&in->atime);
     if (!err && (set & UDF_SET_MTIME))
-        in->mtime = a->st_mtim;
+        in->mtime = UDF_ST_TIME(a, m);
     if (!err && (set & UDF_SET_MTIME_NOW))
         fs_now(&in->mtime);
     if (!err) {
