@@ -1041,8 +1041,9 @@ static int udf26_get_tree(struct fs_context *fc)
 								 : err;
 		return get_tree_on(fc, pkt);
 	}
-	/* a DVD-RW or CD-RW that takes whole packets only: through pktwrite */
-	if (!ro && fc->source && udf26_pkt_attach(fc->source, &pkt, NULL, false) == 0)
+	/* a DVD-RW or CD-RW that takes whole packets only: through pktwrite; also
+	 * to read a DVD-RW not closed yet, whose size the drive does not tell */
+	if (fc->source && udf26_pkt_attach(fc->source, &pkt, NULL, ro) == 0)
 		return get_tree_on(fc, pkt);
 	return get_tree_bdev(fc, udf26_fill_super);
 }

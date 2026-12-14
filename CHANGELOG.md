@@ -4,6 +4,15 @@
 
 - **Windows 95 and 98 write rewritable optical discs**, in whole packets that
   are read back and compared, as the other drivers do.
+- **The kernel module mounts a DVD-RW as `mkudf26` leaves it**: formatted
+  quickly, with its session open, it is written in order past its formatted
+  start, as `udf26fs` does; a closed one is opened again when a write needs it
+  and closed at the unmount. Before, only `udf26fs` could use such a disc.
+- **What cannot be written mounts read-only by itself** (`mount -t udf26` of a
+  CD-ROM or a finished disc), without asking for `-o ro`.
+- **Optical drives of the old IDE layer** (`/dev/hdX`, Linux before 2008 or
+  so), known by the programs and by the module; read in a virtual machine, not
+  written yet.
 - **Debian 8, 7, 6, 5 and 4** (Linux 3.16 down to 2.6.18), 64-bit and 32-bit:
   the package, the kernel module and `udf26fs`, for the machines of those
   years. Their apt gets the repository in the format it knows.

@@ -1,12 +1,14 @@
 /*
- * gcc3.h - for gcc before 4.1 (Debian 3.1): the __sync built-ins that
+ * gcc3.h - for gcc before 4.1 (Debian 3.1), and for gcc before 4.3 on i386,
+ * which may not make them there (SuSE's, for a 386): the __sync built-ins that
  * udf2.6-tools uses. Included by oldlibc.h, before anything else.
  */
 #ifndef UDF_COMPAT_GCC3_H
 #define UDF_COMPAT_GCC3_H
 
-#if __GNUC__ < 4 || (__GNUC__ == 4 && __GNUC_MINOR__ < 1)
-/* gcc 3.3 and 3.4 (Debian 3.1): the built-ins too, of 4 bytes, for i386 */
+#if __GNUC__ < 4 || (__GNUC__ == 4 && __GNUC_MINOR__ < 1) || \
+    (defined(__i386__) && __GNUC__ == 4 && __GNUC_MINOR__ < 3)
+/* of 4 bytes, for i386 */
 #if !defined(__i386__)
 #error "udf2.6-tools: on this processor it takes gcc 4.1 or later"
 #endif

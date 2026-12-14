@@ -267,6 +267,14 @@ struct pw_dev {
 	u64 packets_written, blocks_gathered, rmw_reads;
 	u64 packets_verified, rewrites;
 
+	/* A DVD-RW formatted quickly: only its start is formatted, the rest as
+	 * it is written, in order (see pw_probe_order) */
+	bool in_order;
+	bool open;                              /* its session: can grow at seq_end now */
+	bool reopened;                          /* here: closed again at the unmount */
+	u64 seq_end;                            /* blocks from here on were never written: zeros */
+	u64 seq_total;                          /* as far as it can grow */
+
 	bool ro;                                /* reads only */
 	bool plain;                             /* not an optical drive: no MMC commands */
 	struct crypto_sync_skcipher *tfm;       /* encrypted medium; NULL: plain */
@@ -582,6 +590,198 @@ int udf26_pkt_profile(struct block_device *bdev)
 	return r;
 }
 
+static bool pw_gone(struct pw_dev *pw);
+
+/* TEST UNIT READY until a long command that went on by itself is done */
+static int pw_wait_ready(struct pw_dev *pw, unsigned int seconds)
+{
+	static const u8 tur[6] = { 0, 0, 0, 0, 0, 0 };
+	unsigned long end = jiffies + seconds * HZ, nodisc = 0;
+	const u8 *s = pw->sense;
+
+	for (;;) {
+		if (!pw_mmc_t(pw, tur, sizeof(tur), false, NULL, 0, 10 * HZ))
+			return 0;
+		/* some drives say "no medium" or "medium changed" while they work */
+		if (s[0] == 2 && s[1] == 0x3a) {
+			if (!nodisc)
+				nodisc = jiffies + 180 * HZ;
+			else if (time_after(jiffies, nodisc))
+				return -ENOMEDIUM;
+		} else if (s[0] == 2 && s[1] == 0x04) {
+			nodisc = 0;
+		} else if (!(s[0] == 6 && (s[1] == 0x28 || s[1] == 0x29))) {
+			return -EIO;
+		}
+		if (time_after(jiffies, end))
+			return -ETIMEDOUT;
+		msleep(500);
+	}
+}
+
+/*
+ * A DVD-RW in restricted overwrite that was formatted quickly (as mkudf26
+ * does) has only its start formatted. While its session is open it can be
+ * rewritten below the next writable address and extended from there on, and
+ * the drive reports a capacity of nothing, so it is read and written by
+ * command. Closed, it reads everywhere, as far as it was written; a "quick
+ * grow" opens it again: done at the first write past that end, and undone at
+ * the unmount. Fully formatted discs need none of this.
+ */
+static void pw_probe_order(struct pw_dev *pw, bool automatic)
+{
+	static const u8 rdi[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 };
+	static const u8 rti[10] = { 0x52, 0x01, 0, 0, 0, 1, 0, 0, 36, 0 };
+	static const u8 rcap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	static const u8 rfc[10] = { 0x23, 0, 0, 0, 0, 0, 0, 0, 252, 0 };
+	u8 *b = kzalloc(256, U26_GFP_NOIO);
+	bool complete, grow = false;
+	u32 start, next, size, cap = 0, full = 0;
+	unsigned int i;
+
+	pw->in_order = pw->open = false;
+	if (!b)
+		return;
+	if (pw_mmc(pw, rdi, sizeof(rdi), false, b, 34))
+		goto out;
+	complete = (b[2] & 3) == 2;
+	memset(b, 0, 36);
+	if (pw_mmc(pw, rti, sizeof(rti), false, b, 36))
+		goto out;
+	start = be32_at(b + 8);
+	next = be32_at(b + 12);
+	size = be32_at(b + 24);
+	if (!complete) {
+		if ((b[7] & 1) && next < start + size) {
+			pw->seq_end = next;
+			pw->seq_total = start + size;
+			pw->in_order = pw->open = true;
+		}
+		goto out;
+	}
+	if (!automatic || pw->ro)
+		goto out;
+	memset(b, 0, 8);
+	if (!pw_mmc(pw, rcap, sizeof(rcap), false, b, 8) && be32_at(b))
+		cap = be32_at(b) + 1;
+	memset(b, 0, 252);
+	if (!cap || pw_mmc(pw, rfc, sizeof(rfc), false, b, 252))
+		goto out;
+	for (i = 12; i + 8 <= 4u + b[3] && i + 8 <= 252; i += 8) {
+		if (b[i + 4] >> 2 == 0x13)
+			grow = true;
+		else if (b[i + 4] >> 2 == 0x10 && be32_at(b + i) > full)
+			full = be32_at(b + i);
+	}
+	if (grow && cap < full) {
+		pw->seq_end = cap;
+		pw->seq_total = full;
+		pw->in_order = true;
+	}
+out:
+	kfree(b);
+	if (pw->in_order)
+		pw->by_command = true;
+}
+
+/* The session of a closed disc opened again (quick grow), to write past its end */
+static int pw_order_reopen(struct pw_dev *pw)
+{
+	static const u8 fmt[6] = { 0x04, 0x11, 0, 0, 0, 0 };
+	u8 *par = kzalloc(12, U26_GFP_NOIO);
+	u64 total = pw->seq_total;
+	int err;
+
+	if (!par)
+		return -ENOMEM;
+	par[1] = 0x02;                          /* Immed */
+	par[3] = 8;
+	par[8] = 0x13 << 2;
+	par[11] = 16;
+	err = pw_mmc(pw, fmt, sizeof(fmt), true, par, 12);
+	kfree(par);
+	if (!err)
+		err = pw_wait_ready(pw, 600);
+	if (!err) {
+		pw_probe_order(pw, false);
+		if (!pw->open)
+			err = -EIO;
+	}
+	if (err) {
+		pr_err("pktwrite: %s: the closed DVD-RW could not be opened to write past its end (sense %x/%02x/%02x)\n",
+		       pw->lower_name, pw->sense[0], pw->sense[1], pw->sense[2]);
+		pw->in_order = true;            /* as it was */
+		pw->open = false;
+		pw->seq_total = total;
+		return err;
+	}
+	pw->reopened = true;
+	pr_info("pktwrite: %s: closed DVD-RW opened to grow past block %llu; it is closed again at the unmount\n",
+		pw->lower_name, pw->seq_end);
+	return 0;
+}
+
+/* ... and closed, which takes the drive a minute or so */
+static void pw_order_close(struct pw_dev *pw)
+{
+	static const u8 close[10] = { 0x5b, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0 };
+
+	if (!pw->reopened || !pw->open || !pw->lower || pw->failed)
+		return;
+	if (pw_mmc_t(pw, close, sizeof(close), false, NULL, 0, 60 * HZ) || pw_wait_ready(pw, 3600)) {
+		pr_warn("pktwrite: %s: the session of the DVD-RW could not be closed (sense %x/%02x/%02x): udf26 reads it, other systems may not (udf-drive --close)\n",
+			pw->lower_name, pw->sense[0], pw->sense[1], pw->sense[2]);
+		return;
+	}
+	pw->open = pw->reopened = false;
+}
+
+/* Blocks of a disc written in order, by command; those never written are zeros */
+static int pw_order_read(struct pw_dev *pw, u64 lba, u8 *buf, unsigned int n)
+{
+	unsigned int have = lba >= pw->seq_end ? 0 : min_t(u64, n, pw->seq_end - lba), at, k, most = 32;
+
+	memset(buf + have * PW_BS, 0, (n - have) * PW_BS);
+	for (at = 0; at < have; at += k) {
+		u32 a = lba + at;
+		u8 cdb[10] = { 0x28, 0, a >> 24, a >> 16, a >> 8, a, 0, 0, 0, 0 };
+
+		k = min(have - at, most);
+		cdb[8] = k;
+		if (pw_mmc_t(pw, cdb, sizeof(cdb), false, buf + at * PW_BS, k * PW_BS, 60 * HZ)) {
+			if (most == 1 || pw_gone(pw))
+				return -EIO;
+			most = most > PW_READ_PIECE ? PW_READ_PIECE : 1;
+			k = 0;
+		}
+	}
+	return 0;
+}
+
+/* Before a packet is written at LBA: the disc open, and written up to there */
+static int pw_order_fill(struct pw_dev *pw, u64 lba)
+{
+	int err = 0;
+
+	if (lba + pw->packet <= pw->seq_end)
+		return 0;
+	if (!pw->open && (err = pw_order_reopen(pw)))
+		return err;
+	if (lba > pw->seq_end)
+		memset(pw->vbuf, 0, pw->packet * PW_BS);
+	while (!err && pw->seq_end < lba) {
+		unsigned int n = min_t(u64, lba - pw->seq_end, pw->packet -
+				       (unsigned int)u26_mod(pw->seq_end - pw->offset, pw->packet));
+		u32 a = pw->seq_end;
+		u8 cdb[10] = { 0x2a, 0, a >> 24, a >> 16, a >> 8, a, 0, 0, n, 0 };
+
+		err = pw_mmc_t(pw, cdb, sizeof(cdb), true, pw->vbuf, n * PW_BS, 60 * HZ);
+		if (!err)
+			pw->seq_end += n;
+	}
+	return err;
+}
+
 /* What is in the drive: profile, packet size, alignment */
 static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool automatic, bool crypt)
 {
@@ -605,7 +805,12 @@ static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool aut
 		fixed = be32_at(buf + 20);
 	}
 
+	if (pw->profile == 0x13)
+		pw_probe_order(pw, automatic);
+
 	err = -EMEDIUMTYPE;
+	if (pw->ro && !crypt && !pw->in_order)
+		goto out;                       /* the kernel reads it by itself */
 	/* every rewritable disc: also those the drive writes in place (DVD+RW,
 	 * DVD-RAM, BD-RE), so that writes are gathered, verified and kept until
 	 * the disc has them, and a disc taken out is waited for */
@@ -744,6 +949,12 @@ static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **
 
 	if (!pw->lower)
 		return -ENODEV;                 /* released: the disc is gone */
+	if (pw->in_order) {                     /* (reads only: pw_write_pages sends commands) */
+		err = pw_order_read(pw, lba + first, pw->vbuf, nblocks);
+		for (b = 0; !err && b < nblocks; b++)
+			memcpy(pw_block_addr(pages, first + b), pw->vbuf + b * PW_BS, PW_BS);
+		return err;
+	}
 	bio = u26_bio_alloc(pw->lower, nblocks, opf, GFP_NOIO);	/* one vec per block */
 
 	u26_bio_sector(bio) = (lba + first) * (PW_BS >> SECTOR_SHIFT);
@@ -774,9 +985,16 @@ static int pw_write_pages(struct pw_dev *pw, struct pw_packet *p)
 		if (!err || pw->plain || !pw->lower)
 			return err;
 	}
+	if (pw->in_order) {
+		err = pw_order_fill(pw, p->lba);
+		if (err)
+			return err;
+	}
 	for (b = 0; b < pw->packet; b++)
 		memcpy(pw->vbuf + b * PW_BS, pw_block_addr(p->pages, b), PW_BS);
 	err = pw_mmc_t(pw, cdb, sizeof(cdb), true, pw->vbuf, pw->packet * PW_BS, 60 * HZ);
+	if (!err && pw->in_order && p->lba + pw->packet > pw->seq_end)
+		pw->seq_end = p->lba + pw->packet;
 	if (!err && !pw->by_command) {
 		pr_info("pktwrite: %s: the kernel does not let writes through to this drive: they are sent as commands\n",
 			pw->lower_name);
@@ -838,13 +1056,22 @@ static int pw_crypt(struct pw_dev *pw, bool enc, u64 blk, u8 *buf, unsigned int 
 /* one block of bdev (buf: PW_BS bytes, kmalloc'd), decrypted when encrypted */
 static int pw_read_block(struct pw_dev *pw, struct block_device *bdev, u64 lba, u8 *buf)
 {
-	struct bio *bio = u26_bio_alloc(bdev, 1, REQ_OP_READ, GFP_NOIO);
+	struct bio *bio;
 	int err;
 
-	u26_bio_sector(bio) = lba * (PW_BS >> SECTOR_SHIFT);
-	__bio_add_page(bio, virt_to_page(buf), PW_BS, offset_in_page(buf));
-	err = submit_bio_wait(bio);
-	bio_put(bio);
+	if (pw->in_order) {
+		struct block_device *saved = pw->lower;
+
+		pw->lower = bdev;               /* (not ours yet, when a disc came back) */
+		err = pw_order_read(pw, lba, buf, 1);
+		pw->lower = saved;
+	} else {
+		bio = u26_bio_alloc(bdev, 1, REQ_OP_READ, GFP_NOIO);
+		u26_bio_sector(bio) = lba * (PW_BS >> SECTOR_SHIFT);
+		__bio_add_page(bio, virt_to_page(buf), PW_BS, offset_in_page(buf));
+		err = submit_bio_wait(bio);
+		bio_put(bio);
+	}
 	if (!err && pw->tfm)
 		err = pw_crypt(pw, false, lba - pw->coff, buf, 1);
 	return err;
@@ -1369,6 +1596,12 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 
 	if (nblk > PW_READ_BLOCKS)
 		return BLK_STS_IOERR;
+	if (pw->in_order) {
+		err = pw_order_read(pw, blk + pw->coff, pw->cbuf, (unsigned int)nblk);
+		if (err)
+			return errno_to_blk_status(err);
+		goto here;
+	}
 	err = pw_read_part(pw, bio, 0, nblk);
 	if (err && nblk > PW_READ_PIECE && !pw_gone(pw))
 		for (at = 0, err = 0; !err && at < nblk; at += PW_READ_PIECE)
@@ -1385,7 +1618,8 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 		u26_bvec_unmap(&bv, p);
 		at += bv.bv_len;
 	}
-	if (pw_crypt(pw, false, blk, pw->cbuf, (unsigned int)nblk))
+here:
+	if (pw->tfm && pw_crypt(pw, false, blk, pw->cbuf, (unsigned int)nblk))
 		return BLK_STS_IOERR;
 	at = 0;
 	u26_bio_for_each(bv, bio, iter) {
@@ -1396,7 +1630,8 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 		u26_bvec_unmap(&bv, p);
 		at += bv.bv_len;
 	}
-	memzero_explicit(pw->cbuf, nblk * PW_BS);
+	if (pw->tfm)
+		memzero_explicit(pw->cbuf, nblk * PW_BS);
 	return BLK_STS_OK;
 }
 
@@ -1501,7 +1736,7 @@ static void pw_handle(struct pw_dev *pw, struct bio *bio)
 		}
 		if (pw->lower)
 			pw_sync_lower(pw);
-		if (pw->tfm || pw->coff || !pw->lower) {
+		if (pw->tfm || pw->coff || pw->in_order || !pw->lower) {
 			st = pw_read_wait(pw, bio, blk, nblk);
 			break;
 		}
@@ -1612,6 +1847,7 @@ static u26_release_ret pw_release(U26_RELEASE_ARGS)
 	mutex_lock(&pw->lock);
 	if (pw_flush_all(pw))
 		pr_err("pktwrite: %s: some packets could not be written\n", pw->lower_name);
+	pw_order_close(pw);
 	mutex_unlock(&pw->lock);
 	return U26_RELEASE_DONE;
 }
@@ -1741,7 +1977,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 		if (err)
 			goto fail;
 	}
-	blocks = bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT);
+	blocks = pw->in_order ? pw->seq_total : bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT);
 	if (crypt) {
 		err = -EINVAL;
 		if (crypt->data_offset % PW_BS || crypt->sector_size < 512 || crypt->sector_size > PW_BS ||
@@ -1767,10 +2003,10 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 		blocks -= pw->coff;
 		if (crypt->data_size && crypt->data_size / PW_BS < blocks)
 			blocks = crypt->data_size / PW_BS;
-		err = -ENOMEM;
-		if (!(pw->cbuf = kmalloc(PW_READ_BLOCKS * PW_BS, GFP_KERNEL)))
-			goto fail;
 	}
+	err = -ENOMEM;
+	if ((crypt || pw->in_order) && !(pw->cbuf = kmalloc(PW_READ_BLOCKS * PW_BS, GFP_KERNEL)))
+		goto fail;
 	pw_take_identity(pw);
 	pw->npages = pw->packet * PW_BS / PAGE_SIZE;
 	pw->max_dirty = max(PW_DIRTY_BYTES / (pw->packet * PW_BS), 1u);
@@ -1839,9 +2075,9 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 	pw_devs[idx] = pw;
 	if (devt)
 		*devt = disk_devt(pw->disk);
-	pr_info("pktwrite%d: on %s, profile %04xh, packets of %u blocks from block %u, %llu blocks%s%s\n",
+	pr_info("pktwrite%d: on %s, profile %04xh, packets of %u blocks from block %u, %llu blocks%s%s%s\n",
 		idx, pw->lower_name, pw->profile, pw->packet, pw->offset, (unsigned long long)blocks,
-		pw->tfm ? ", encrypted" : "", pw->ro ? ", read-only" : "");
+		pw->in_order ? ", written in order" : "", pw->tfm ? ", encrypted" : "", pw->ro ? ", read-only" : "");
 	return 0;
 
 fail_disk:
