@@ -204,6 +204,22 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
         if (!udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, 8, MMC_TIMEOUT, NULL) && be32(r) != 0)
             in->capacity = be32(r) + 1;
     }
+    /* Nothing is readable past the last track that holds something. A drive
+     * that adds the start of the last session twice (Samsung SE-506CB, a CD
+     * of several sessions) says otherwise: the VAT was looked for where the
+     * disc has nothing. */
+    if (wo && in->track_size) {
+        bool empty = in->nwa_valid && in->next_writable == in->track_start;
+        bool cd = in->profile == MMC_PROF_CD_R || in->profile == MMC_PROF_CD_RW;
+        if (empty && in->track > 1 && in->capacity > in->track_start) {
+            uint8_t cdb[10] = { 0x52, 0x01, 0, 0, (uint8_t)((in->track - 1) >> 8), (uint8_t)(in->track - 1), 0, 0, 48, 0 };
+            memset(r, 0, 48);
+            if (!udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, 48, MMC_TIMEOUT, NULL) && be32(r + 24))
+                in->capacity = be32(r + 8) + be32(r + 24);
+        } else if (cd && !in->nwa_valid && in->disc_status == 2 && in->track_start &&
+                   in->capacity > in->track_start + in->track_size)
+            in->capacity = in->track_start + in->track_size;
+    }
 
     /* READ FORMAT CAPACITIES: the current/maximum capacity descriptor, and
      * the formats offered */

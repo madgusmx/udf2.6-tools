@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- **Fixed: a CD of several sessions could not be opened in a drive that gives a
+  wrong size for it** (Samsung SE-506CB): `udf26fs`, `fsck.udf26`. What was
+  written on it was right, and the Linux kernel read it.
+
 ## 0.5.23 (December 2026)
 
 - **Windows 95 and 98 write rewritable optical discs**, in whole packets that

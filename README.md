@@ -218,6 +218,8 @@ Panasonic UJ260 (USB).
 | CD-RW, written once | UJ260 | 4x | pass | blank, VAT in fixed packets, three sessions, close |
 | CD-R     | ASUS   | 16x        | pass   | VAT in fixed packets, three sessions, close; 16x was the slowest offered |
 | CD-R     | UJ260  | 8x         | pass   | three sessions, close; the Linux kernel reads it from version 0.5.23 on |
+| CD-R     | Samsung SE-506CB | drive's | pass | two sessions, close; `udf26fs` opens it there after version 0.5.23 (the drive gives a wrong size) |
+| CD-RW, written once | UJ260 | 10x | pass | blank, two sessions, close |
 | CD-RW, formatted | UJ260 | 4x   | pass   | `udf-drive --format` (22 min), then written in place |
 
 "Drive's": tested before the speed limit existed.
