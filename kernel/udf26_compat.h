@@ -19,8 +19,8 @@
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 32)
-#error "udf26: Linux 2.6.32 or later is needed"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 26)
+#error "udf26: Linux 2.6.26 or later is needed"
 #endif
 
 /* 2.6 (up to 2.6.36): what came after it */
@@ -152,7 +152,7 @@ static inline bool dir_emit_dots(struct file *f, struct dir_context *ctx)
 #endif
 
 /* 3.12: what is cut says only where */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 12, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 12, 0) && LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 32)
 #define truncate_pagecache(in, size) truncate_pagecache(in, (loff_t)-1, size)
 #endif
 
@@ -331,7 +331,11 @@ static inline void d_instantiate_new(struct dentry *de, struct inode *in)
 
 /* 4.13: errors of the writeback seen by each open file */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 32)
 #define file_write_and_wait_range(f, from, to) filemap_write_and_wait_range((f)->f_mapping, from, to)
+#else
+#define file_write_and_wait_range(f, from, to) filemap_write_and_wait((f)->f_mapping)
+#endif
 #endif
 
 /* 4.11: the key's contents by this name, with its semaphore held */
@@ -614,11 +618,30 @@ static inline void u26_bio_end(struct bio *bio, blk_status_t st) { bio_endio(bio
 #define u26_issue_flush(b) blkdev_issue_flush(b, GFP_KERNEL, NULL)
 #endif
 
+/* 2.6.31: a parameter of type bool may be a bool (before, the kernel writes an int) */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 31)
+typedef bool u26_param_bool;
+#else
+typedef int u26_param_bool;
+#endif
+
 /* 5.11: lookup_bdev gives the number, not the device */
 static inline int u26_lookup_bdev(const char *path, dev_t *dev)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
 	return lookup_bdev(path, dev);
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 27)
+	struct nameidata nd;            /* (lookup_bdev is there, but not for modules) */
+	int err = path_lookup(path, LOOKUP_FOLLOW, &nd);
+
+	if (err)
+		return err;
+	if (S_ISBLK(nd.path.dentry->d_inode->i_mode))
+		*dev = nd.path.dentry->d_inode->i_rdev;
+	else
+		err = -ENOTBLK;
+	path_put(&nd.path);
+	return err;
 #else
 	struct block_device *b = lookup_bdev(path);
 
@@ -875,8 +898,11 @@ static inline void u26_lower_close(u26_lower_t h, blk_mode_t mode, void *holder)
 /* 6.5: release lost its mode argument */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0)
 #define U26_RELEASE_ARGS struct gendisk *disk
-#else
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 28)
 #define U26_RELEASE_ARGS struct gendisk *disk, fmode_t mode_unused
+#else
+#define U26_RELEASE_ARGS struct inode *in, struct file *file_unused
+#define U26_RELEASE_INODE
 #endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 10, 0)
 typedef void u26_release_ret;

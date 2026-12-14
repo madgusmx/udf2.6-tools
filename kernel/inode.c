@@ -654,10 +654,12 @@ const struct address_space_operations udf26_aops = {
 #else
 	.migratepage         = buffer_migrate_page,
 #endif
+#ifndef U26_NO_PARTIALLY_UPTODATE
 	.is_partially_uptodate = block_is_partially_uptodate,
+#endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
 	.error_remove_folio  = generic_error_remove_folio,
-#else
+#elif !defined(U26_NO_ERROR_REMOVE_PAGE)
 	.error_remove_page   = generic_error_remove_page,
 #endif
 	.bmap                = udf26_bmap,

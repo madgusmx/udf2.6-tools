@@ -103,6 +103,31 @@ static const struct { const char *name; unsigned long set, clear; int drop; } ge
     { "nofail", 0, 0, 1 }, { "_netdev", 0, 0, 1 }, { "loop", 0, 0, 1 },
 };
 
+/* a loop device that does not go away by itself at the unmount (Linux before
+ * 2.6.25): umount(8) detaches it when /etc/mtab says so */
+static char loop_to_detach[64];
+
+/* ask the loop device to go away with the mount */
+static void loop_autoclear(const char *dev)
+{
+    struct loop_info64 li;
+    int fd = open(dev, O_RDONLY | O_CLOEXEC), gone = 0;
+    if (fd < 0)
+        return;
+    if (ioctl(fd, LOOP_GET_STATUS64, &li) == 0) {
+        li.lo_flags |= LO_FLAGS_AUTOCLEAR;
+        ioctl(fd, LOOP_SET_STATUS64, &li);
+        gone = ioctl(fd, LOOP_GET_STATUS64, &li) == 0 && (li.lo_flags & LO_FLAGS_AUTOCLEAR);
+    }
+    close(fd);
+    if (!gone)
+        snprintf(loop_to_detach, sizeof(loop_to_detach), "%s", dev);
+}
+
+/* the device of mount -o loop, when mount(8) attached it before it ran us
+ * (util-linux before 2.20 passes it on and leaves the rest to us) */
+static char mounts_loop[64];
+
 /* split OPTIONS: flags, keyfile=, the rest for the module */
 static void parse_opts(const char *opts, unsigned long *flags, char **keyfile, char *data, size_t size)
 {
@@ -116,7 +141,9 @@ static void parse_opts(const char *opts, unsigned long *flags, char **keyfile, c
             *flags = (*flags | generic[g].set) & ~generic[g].clear;
             continue;
         }
-        if (!strncmp(tok, "keyfile=", 8)) {
+        if (!strncmp(tok, "loop=", 5)) {
+            snprintf(mounts_loop, sizeof(mounts_loop), "%s", tok + 5);
+        } else if (!strncmp(tok, "keyfile=", 8)) {
             free(*keyfile);
             *keyfile = strdup(tok + 8);
         } else if (*tok && strncmp(tok, "x-", 2) && strncmp(tok, "comment=", 8) && strncmp(tok, "helper=", 7) &&
@@ -253,6 +280,8 @@ static int mount_it(const char *dev, const char *mnt, const char *opts, char *ke
         dev = loopdev;
     }
     r = mount_one(dev, mnt, opts, keyfile, helper);
+    if (r == 0 && (keep >= 0 || mounts_loop[0]))
+        loop_autoclear(keep >= 0 ? loopdev : mounts_loop);
     if (keep >= 0)
         close(keep);        /* mounted: the mount holds it; failed: it goes away */
     return r;
@@ -397,8 +426,13 @@ static void note_in_mtab(const char *mnt)
             endmntent(in);
             in = setmntent("/proc/mounts", "r");
             while (in && (e = getmntent_r(in, &m, buf, sizeof(buf))))
-                if (!strcmp(e->mnt_dir, dir) && addmntent(out, e))
-                    ok = 0;
+                if (!strcmp(e->mnt_dir, dir)) {
+                    char opts[4200];
+                    snprintf(opts, sizeof(opts), "%s%s%s", e->mnt_opts, loop_to_detach[0] ? ",loop=" : "", loop_to_detach);
+                    e->mnt_opts = opts;
+                    if (addmntent(out, e))
+                        ok = 0;
+                }
         }
         if (in)
             endmntent(in);

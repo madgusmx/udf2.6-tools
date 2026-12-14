@@ -3,7 +3,16 @@ set -e
 
 case "$1" in
     remove|upgrade|deconfigure)
-        dkms remove -m udf26 -v @UPVER@ --all >/dev/null 2>&1 || true ;;
+        if command -v dkms >/dev/null 2>&1; then
+            dkms remove -m udf26 -v @UPVER@ --all >/dev/null 2>&1 || true
+        else
+            for m in /lib/modules/*/updates/udf26/udf26.ko; do      # put there by the postinst
+                [ -e "$m" ] || continue
+                d=${m%/updates/udf26/udf26.ko}
+                rm -f "$m"; rmdir "${m%/udf26.ko}" "$d/updates" 2>/dev/null || true
+                depmod -a "${d##*/}" 2>/dev/null || true
+            done
+        fi ;;
 esac
 
 #DEBHELPER#

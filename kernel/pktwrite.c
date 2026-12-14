@@ -126,7 +126,7 @@ static __printf(3, 4) int sysfs_emit_at(char *buf, int at, const char *fmt, ...)
 #define PW_READ_BLOCKS  60                      /* largest read sent on: 120 KB, all that some USB bridges take */
 #define PW_READ_PIECE   16                      /* and of one that failed */
 
-static bool pkt_verify = true;
+static u26_param_bool pkt_verify = true;
 module_param(pkt_verify, bool, 0644);
 MODULE_PARM_DESC(pkt_verify, "read written packets back from the disc and compare (default: yes)");
 static unsigned int pkt_wait_medium = 3600;
@@ -1437,6 +1437,9 @@ static U26_MKREQ_RET pw_make_request(struct request_queue *q, struct bio *bio)
 /* last close (an unmount): everything to the disc */
 static u26_release_ret pw_release(U26_RELEASE_ARGS)
 {
+#ifdef U26_RELEASE_INODE
+	struct gendisk *disk = in->i_bdev->bd_disk;
+#endif
 	struct pw_dev *pw = disk->private_data;
 
 	WRITE_ONCE(pw->stopping, true);         /* a disc taken out: 5 more minutes */
@@ -1609,7 +1612,7 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 	pw->disk->major = pw_major;
 	pw->disk->first_minor = idx;
 	pw->disk->minors = 1;
-	pw->disk->fops = &pw_fops;
+	pw->disk->fops = (void *)&pw_fops;      /* (not a const pointer before 2.6.32) */
 	pw->disk->private_data = pw;
 	snprintf(pw->disk->disk_name, sizeof(pw->disk->disk_name), "pktwrite%d", idx);
 	set_capacity(pw->disk, blocks * (PW_BS >> SECTOR_SHIFT));

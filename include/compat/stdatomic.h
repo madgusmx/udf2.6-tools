@@ -19,15 +19,42 @@ typedef struct { volatile uint_fast64_t v; } atomic_uint_fast64_t;
 
 #define memory_order_relaxed 0
 
-/* (also from what is const here: nothing is changed) */
+#if defined(__i386__) && !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8)
+/* compiled for a 486, which has no atomic operation of 8 bytes: one lock for all of them */
+#include <sched.h>
+__attribute__((weak)) volatile int udf_atomic8_lock;
+static inline uint64_t udf_atomic8(volatile void *vp, int store, uint64_t add, uint64_t x)
+{
+    volatile uint64_t *p = (volatile uint64_t *)vp;
+    uint64_t was;
+    while (__sync_lock_test_and_set(&udf_atomic8_lock, 1))
+        sched_yield();
+    was = *p;
+    if (store)
+        *p = x;
+    else if (add)
+        *p = was + add;
+    __sync_lock_release(&udf_atomic8_lock);
+    return was;
+}
+#define UDF_A8(p, yes, no) __builtin_choose_expr(sizeof((p)->v) == 8, yes, no)
+#else
+#define UDF_A8(p, yes, no) (no)
+#define udf_atomic8(p, store, add, x) 0
+#endif
+#define UDF_AP(p) ((volatile void *)(uintptr_t)&(p)->v)         /* (also from what is const here) */
+#define UDF_AT(p) __typeof__(&(p)->v)
+
 #define atomic_load(p) \
-    __sync_val_compare_and_swap((__typeof__(&(p)->v))(uintptr_t)&(p)->v, 0, 0)
+    UDF_A8(p, udf_atomic8(UDF_AP(p), 0, 0, 0), __sync_val_compare_and_swap((UDF_AT(p))UDF_AP(p), 0, 0))
+#define atomic_fetch_add(p, n) \
+    UDF_A8(p, udf_atomic8(UDF_AP(p), 0, (uint64_t)(n), 0), __sync_fetch_and_add(&(p)->v, (n)))
+#define atomic_fetch_sub(p, n) \
+    UDF_A8(p, udf_atomic8(UDF_AP(p), 0, -(uint64_t)(n), 0), __sync_fetch_and_sub(&(p)->v, (n)))
 #define atomic_store(p, x) \
-    do { __typeof__((p)->v) was_; \
-         do was_ = atomic_load(p); \
-         while (!__sync_bool_compare_and_swap(&(p)->v, was_, (x))); } while (0)
-#define atomic_fetch_add(p, n) __sync_fetch_and_add(&(p)->v, (n))
-#define atomic_fetch_sub(p, n) __sync_fetch_and_sub(&(p)->v, (n))
+    UDF_A8(p, (void)udf_atomic8(UDF_AP(p), 1, 0, (uint64_t)(x)), (void)udf_xchg(p, x))
+/* (__sync_lock_test_and_set is an exchange on x86; a barrier before it makes it one everywhere) */
+#define udf_xchg(p, x) (__sync_synchronize(), __sync_lock_test_and_set(&(p)->v, (x)))
 #define atomic_fetch_add_explicit(p, n, order) atomic_fetch_add(p, n)
 
 #endif

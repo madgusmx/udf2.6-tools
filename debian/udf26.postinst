@@ -37,17 +37,21 @@ add_repository() {
     [ -e "$mark" ] && return 0
     # (VERSION_CODENAME came with Debian 9; before, VERSION="8 (jessie)")
     codename=$(. /etc/os-release 2>/dev/null; c=${VERSION#*\(}; echo "${VERSION_CODENAME:-${c%\)*}}")
-    [ -n "$codename" ] || case $(cat /etc/debian_version 2>/dev/null) in 6.*) codename=squeeze ;; esac     # (no os-release)
+    [ -n "$codename" ] || case $(cat /etc/debian_version 2>/dev/null) in 6.*) codename=squeeze ;; 5.*) codename=lenny ;; esac     # (no os-release)
     old=0
     case "$codename" in
-        jessie|wheezy|squeeze) old=1; list=/etc/apt/sources.list.d/cdrecord-net.list ;;
+        jessie|wheezy|squeeze|lenny) old=1; list=/etc/apt/sources.list.d/cdrecord-net.list ;;
         stretch|buster|bullseye|bookworm|trixie) ;;
         kali-rolling) codename=trixie ;;
         *) echo "udf26: no package repository for '${codename:-this system}' yet"; return 0 ;;
     esac
     if [ ! -e "$list" ] && [ $old = 1 ]; then
         # its apt knows neither .sources files nor a key for one repository only
-        cp /usr/share/keyrings/cdrecord-net-archive-keyring.gpg /etc/apt/trusted.gpg.d/cdrecord-net.gpg
+        if [ -d /etc/apt/trusted.gpg.d ]; then
+            cp /usr/share/keyrings/cdrecord-net-archive-keyring.gpg /etc/apt/trusted.gpg.d/cdrecord-net.gpg
+        else                            # Debian 5 and older
+            apt-key add /usr/share/keyrings/cdrecord-net-archive-keyring.gpg >/dev/null 2>&1 || true
+        fi
         echo "# udf2.6-tools (cdrecord.net): updates of the udf26 package
 deb http://debian.cdrecord.net/ $codename main" > "$list"
         echo "udf26: repository added ($list); updates come with apt-get upgrade"
@@ -65,10 +69,32 @@ SRC
     mkdir -p /var/lib/udf26; touch "$mark"
 }
 
+# Debian 5 and older have no DKMS (nor new kernels any more): the module is
+# built and put in its place here, for every kernel whose headers are there.
+build_module_alone() {
+    for h in /lib/modules/*/build; do
+        [ -d "$h" ] || continue
+        k=$(basename "$(dirname "$h")"); work=/var/lib/udf26/module
+        rm -rf "$work"; cp -r "/usr/src/udf26-$ver/kernel" "$work"
+        if make -C "$h" M="$work" modules >"/var/lib/udf26/module-$k.log" 2>&1; then
+            install -D -m 644 "$work/udf26.ko" "/lib/modules/$k/updates/udf26/udf26.ko"
+            depmod -a "$k"
+            echo "udf26: kernel module built for $k"
+        else
+            echo "udf26: the kernel module does not build for $k (log: /var/lib/udf26/module-$k.log);"
+            echo "       udf26fs and the tools work without it"
+        fi
+        rm -rf "$work"
+    done
+    [ -d "/lib/modules/$(uname -r)/build" ] ||
+        echo "udf26: no headers for the running kernel: apt-get install linux-headers-$(uname -r), then dpkg-reconfigure udf26"
+}
+
 # The module, by DKMS, for every kernel whose headers are installed (DKMS
 # builds it again for each new kernel). A kernel it cannot be built for is
 # reported and skipped: udf26fs and the tools work without the module.
 build_module() {
+    if ! command -v dkms >/dev/null 2>&1; then build_module_alone; return 0; fi
     dkms add -m udf26 -v "$ver" >/dev/null 2>&1 || true
     built=0
     for h in /lib/modules/*/build; do

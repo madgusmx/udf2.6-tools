@@ -12,7 +12,7 @@ echo "$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"), Linux $(uname -r)
 
 from_source() {
     echo "$1"
-    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later, or 2.8):"
+    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later, or 2.7):"
     echo
     echo "  tar xf '$src' && cd '$(basename "$src" .tar.xz)' && ./setup.sh"
     echo
@@ -37,5 +37,7 @@ else                                    # Debian 8: apt takes no files; what the
     dpkg --unpack "$tmp/$(basename "$deb")"
     apt-get install -y -f
 fi
+dpkg-query -W -f '${Status}\n' udf26 2>/dev/null | grep -q ' installed$' ||
+    from_source "apt did not install the package: it found no way to bring what it needs."
 echo
 echo "Ready:  mkudf26 /dev/sr0   udf26fs /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26top   (man udf26fs)"

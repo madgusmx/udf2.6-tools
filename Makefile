@@ -34,7 +34,7 @@ DOCDIR := $(PREFIX)/share/doc/$(PROJECT_NAME)
 
 # pkg-config for FUSE
 PKG_CONFIG ?= pkg-config
-# libfuse 3, or 2 (2.8 on) where there is no other (Debian 9 and older)
+# libfuse 3, or 2 (2.7 on) where there is no other (Debian 9 and older)
 FUSE_PKG := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 
 # ============================================================================
@@ -55,9 +55,15 @@ CFLAGS += -DUDF_VERSION='"$(VERSION)"'
 # libfuse's interface: that of 3.12, the one before (3.2 to 3.11), or that of 2
 CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) && echo 312 || { $(PKG_CONFIG) --atleast-version=3 $(FUSE_PKG) && echo 32 || echo 26; })
 
+HASH := \#
 # a <stdatomic.h> of our own for compilers without it (gcc before 4.9: Debian 7 and older)
-ifneq ($(shell echo '\#include <stdatomic.h>' | $(CC) -E -x c - >/dev/null 2>&1 && echo yes),yes)
+ifneq ($(shell echo '$(HASH)include <stdatomic.h>' | $(CC) -E -x c - >/dev/null 2>&1 && echo yes),yes)
 CFLAGS += -I$(INC_DIR)/compat
+endif
+
+# and accept4, pipe2, SOCK_CLOEXEC for glibc before 2.10 (Debian 5 and older)
+ifeq ($(shell printf '$(HASH)include <sys/socket.h>\nint x = SOCK_CLOEXEC;\n' | $(CC) -D_GNU_SOURCE -fsyntax-only -x c - >/dev/null 2>&1 && echo yes),)
+CFLAGS += -include $(INC_DIR)/compat/oldlibc.h
 endif
 
 # Linker flags

@@ -803,7 +803,9 @@ static int u26_set_bdev(struct super_block *s, struct fs_context *fc)
 {
 	s->s_bdev = fc->sget_key;
 	s->s_dev = s->s_bdev->bd_dev;
+#ifndef U26_NO_S_BDI
 	s->s_bdi = u26_bdev_bdi(s->s_bdev);
+#endif
 #ifndef U26_NO_SB_STABLE_WRITES
 	if (bdev_stable_writes(s->s_bdev))
 		s->s_iflags |= SB_I_STABLE_WRITES;
@@ -829,6 +831,12 @@ static int u26_set_data(struct super_block *s, void *fc) { return u26_set_bdev(s
 #define u26_sget(fc) sget_fc(fc, u26_test_bdev, u26_set_bdev)
 #endif
 
+#ifndef u26_freeze_lock                         /* (2.6.28 and older: udf26_compat26.h) */
+#define u26_freeze_lock(b) mutex_lock(&(b)->bd_fsfreeze_mutex)
+#define u26_freeze_unlock(b) mutex_unlock(&(b)->bd_fsfreeze_mutex)
+#define u26_frozen(b) ((b)->bd_fsfreeze_count > 0)
+#endif
+
 static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
 {
 	blk_mode_t mode = BLK_OPEN_READ | BLK_OPEN_EXCL;
@@ -844,16 +852,16 @@ static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
 		u26_sb_bdev_put(bdev, mode, fc);
 		return ERR_PTR(-EACCES);
 	}
-	mutex_lock(&bdev->bd_fsfreeze_mutex);
-	if (bdev->bd_fsfreeze_count > 0) {
-		mutex_unlock(&bdev->bd_fsfreeze_mutex);
+	u26_freeze_lock(bdev);
+	if (u26_frozen(bdev)) {
+		u26_freeze_unlock(bdev);
 		u26_sb_bdev_put(bdev, mode, fc);
 		return ERR_PTR(-EBUSY);
 	}
 	fc->sb_flags |= SB_NOSEC;
 	fc->sget_key = bdev;
 	s = u26_sget(fc);
-	mutex_unlock(&bdev->bd_fsfreeze_mutex);
+	u26_freeze_unlock(bdev);
 	if (IS_ERR(s)) {
 		u26_sb_bdev_put(bdev, mode, fc);
 		return s;
@@ -862,7 +870,7 @@ static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
 		u26_sb_bdev_put(bdev, mode, fc);
 		return s;
 	}
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0) && !defined(U26_NO_S_MODE)
 	s->s_mode = mode;               /* kill_block_super puts it with this */
 #endif
 	u26_bdev_name(bdev, s->s_id);
@@ -1119,7 +1127,11 @@ static struct file_system_type udf26_fs_type = {
 };
 MODULE_ALIAS_FS("udf26");
 
+#ifdef U26_CTOR_CACHE
+static void init_once(struct kmem_cache *cache, void *p)
+#else
 static void init_once(void *p)
+#endif
 {
 	struct udf26_inode_info *ui = p;
 	inode_init_once(&ui->vfs_inode);

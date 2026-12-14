@@ -88,7 +88,11 @@ static void reply_entry(fuse_req_t req, int err, const struct stat *st)
 static udf_fs_ctx_t req_ctx(fuse_req_t req)
 {
     const struct fuse_ctx *c = fuse_req_ctx(req);
+#if FUSE_VERSION >= 28
     udf_fs_ctx_t x = { c->uid, c->gid, c->umask };
+#else
+    udf_fs_ctx_t x = { c->uid, c->gid, 0 };         /* (the kernel applied it already) */
+#endif
     return x;
 }
 
@@ -108,13 +112,17 @@ static void op_init(void *userdata, struct fuse_conn_info *conn)
     conn->max_write = MAX_IO;
     conn->max_readahead = MAX_IO;
 #if FUSE_USE_VERSION < 30
+#ifdef FUSE_CAP_BIG_WRITES              /* libfuse 2.8 */
     conn->want |= conn->capable & FUSE_CAP_BIG_WRITES;      /* always so in libfuse 3 */
+#endif
     conn->async_read = !g_sync_read;
 #endif
+#ifdef FUSE_CAP_ASYNC_READ
     if (g_sync_read)
         conn->want &= ~FUSE_CAP_ASYNC_READ;
     else if (conn->capable & FUSE_CAP_ASYNC_READ)
         conn->want |= FUSE_CAP_ASYNC_READ;
+#endif
 }
 
 static void op_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
@@ -180,8 +188,10 @@ static void op_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to
     if (to_set & FUSE_SET_ATTR_SIZE)      set |= UDF_SET_SIZE;
     if (to_set & FUSE_SET_ATTR_ATIME)     set |= UDF_SET_ATIME;
     if (to_set & FUSE_SET_ATTR_MTIME)     set |= UDF_SET_MTIME;
+#ifdef FUSE_SET_ATTR_ATIME_NOW          /* libfuse 2.8 */
     if (to_set & FUSE_SET_ATTR_ATIME_NOW) set |= UDF_SET_ATIME_NOW;
     if (to_set & FUSE_SET_ATTR_MTIME_NOW) set |= UDF_SET_MTIME_NOW;
+#endif
     struct stat st;
     int err = udf_fs_setattr(g_fs, ino_in(ino), attr, set, &st);
     if (err)

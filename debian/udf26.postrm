@@ -8,7 +8,8 @@ case "$1" in
     purge)
         rm -rf /usr/lib/udf26 /var/lib/udf26
         rm -f /etc/apt/sources.list.d/cdrecord-net.sources /etc/apt/sources.list.d/cdrecord-net.list \
-            /etc/apt/trusted.gpg.d/cdrecord-net.gpg ;;
+            /etc/apt/trusted.gpg.d/cdrecord-net.gpg
+        [ -d /etc/apt/trusted.gpg.d ] || apt-key del 735F6A8D >/dev/null 2>&1 || true ;;
 esac
 
 #DEBHELPER#
