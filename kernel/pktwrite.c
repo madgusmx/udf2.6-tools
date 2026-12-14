@@ -39,12 +39,14 @@
  * read-only on discs it cannot write.
  *
  * Written for the udf26 project; the MMC behaviour follows the MMC-6
- * specification. Linux 3.16 or later (udf26_compat.h).
+ * specification. Linux 3.2 or later (udf26_compat.h).
  */
 #include <linux/module.h>
 #include <linux/version.h>
 #include <linux/blkdev.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
 #include <linux/blk-mq.h>
+#endif
 #include <linux/bio.h>
 #include <linux/kthread.h>
 #include <linux/rbtree.h>
@@ -233,12 +235,16 @@ static void pw_bs_exit(void) { bioset_free(pw_bs); }
 static struct request *u26_scsi_request(struct request_queue *q, bool out, const u8 *cdb, unsigned int len, u8 *sbuf)
 {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
-	struct request *rq = blk_get_request(q, out ? WRITE : READ, GFP_KERNEL);
+	struct request *rq = blk_get_request(q, out ? WRITE : READ, U26_GFP_NOIO);
 
 	if (!rq)                                /* up to 3.18 */
 		return ERR_PTR(-ENODEV);
 	if (!IS_ERR(rq)) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
 		blk_rq_set_block_pc(rq);
+#else
+		rq->cmd_type = REQ_TYPE_BLOCK_PC;
+#endif
 		memcpy(rq->cmd, cdb, len);
 		rq->cmd_len = len;
 		rq->retries = 1;
@@ -335,7 +341,7 @@ static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool
 		return PTR_ERR(rq);
 	rq->timeout = timeout;
 	if (len)
-		err = u26_rq_map_kern(rq, buf, len, GFP_KERNEL);
+		err = u26_rq_map_kern(rq, buf, len, U26_GFP_NOIO);
 	if (!err) {
 		result = u26_scsi_execute(rq, &s);
 		memset(pw->sense, 0, sizeof(pw->sense));
@@ -586,7 +592,7 @@ static int pw_rw_pages(struct pw_dev *pw, blk_opf_t opf, u64 lba, struct page **
 		return -ENODEV;                 /* released: the disc is gone */
 	bio = u26_bio_alloc(pw->lower, nblocks, opf, GFP_NOIO);	/* one vec per block */
 
-	bio->bi_iter.bi_sector = (lba + first) * (PW_BS >> SECTOR_SHIFT);
+	u26_bio_sector(bio) = (lba + first) * (PW_BS >> SECTOR_SHIFT);
 	for (b = first; b < first + nblocks; b++)
 		__bio_add_page(bio, pages[b / (PAGE_SIZE / PW_BS)], PW_BS,
 			       (b % (PAGE_SIZE / PW_BS)) * PW_BS);
@@ -681,7 +687,7 @@ static int pw_read_block(struct pw_dev *pw, struct block_device *bdev, u64 lba, 
 	struct bio *bio = u26_bio_alloc(bdev, 1, REQ_OP_READ, GFP_NOIO);
 	int err;
 
-	bio->bi_iter.bi_sector = lba * (PW_BS >> SECTOR_SHIFT);
+	u26_bio_sector(bio) = lba * (PW_BS >> SECTOR_SHIFT);
 	__bio_add_page(bio, virt_to_page(buf), PW_BS, offset_in_page(buf));
 	err = submit_bio_wait(bio);
 	bio_put(bio);
@@ -719,7 +725,7 @@ static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev,
 				break;          /* no disc, or another answer: not waiting */
 			msleep(500);
 		}
-		r = kzalloc(8, GFP_KERNEL);
+		r = kzalloc(8, U26_GFP_NOIO);
 		if (r && !pw_mmc_t(pw, rcap, sizeof(rcap), false, r, 8, 30 * HZ) && be32_at(r) &&
 		    (u64)(be32_at(r) + 1ULL) * (PW_BS >> SECTOR_SHIFT) > bdev_nr_sectors(pw->lower) && !again) {
 			pr_info("pktwrite: %s: the cdrom layer has %llu blocks, the disc %u: reading its size again\n",
@@ -742,7 +748,7 @@ static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev,
  * descriptor, with the volume set's unique identifier). */
 static void pw_take_identity(struct pw_dev *pw)
 {
-	u8 *b = kmalloc(PW_BS, GFP_KERNEL);
+	u8 *b = kmalloc(PW_BS, U26_GFP_NOIO);
 	u32 loc;
 
 	if (!b)
@@ -778,7 +784,7 @@ static void pw_release_lower(struct pw_dev *pw)
 static int pw_reopen(struct pw_dev *pw)
 {
 	blk_mode_t mode = BLK_OPEN_READ | (pw->ro ? 0 : BLK_OPEN_WRITE) | BLK_OPEN_NDELAY | BLK_OPEN_EXCL;
-	u8 *b = kmalloc(PW_BS, GFP_KERNEL);
+	u8 *b = kmalloc(PW_BS, U26_GFP_NOIO);
 	int i, err = -ENODEV;
 
 	if (!b)
@@ -1127,6 +1133,49 @@ static blk_status_t pw_encrypt_written(struct pw_dev *pw, u64 blk, u64 nblk)
 }
 
 /* blocks of a read, from the disc into the bio */
+#ifdef U26_OLD_BIO
+/* up to 3.13 the segments of a bio say how long it is: new ones, as large as
+ * the drive's queue takes */
+static int pw_read_part(struct pw_dev *pw, struct bio *bio, unsigned int first, unsigned int n)
+{
+	unsigned int skip = first * PW_BS, left = n * PW_BS, done = 0;
+	u64 from = (u64)u26_bio_sector(bio) + pw->coff * (PW_BS >> SECTOR_SHIFT) + first * (PW_BS >> SECTOR_SHIFT);
+	struct bio *part = NULL;
+	struct bio_vec bv;
+	int i, err = 0;
+
+	u26_bio_for_each(bv, bio, i) {
+		unsigned int in = min(skip, bv.bv_len), len;
+
+		skip -= in;
+		len = min(bv.bv_len - in, left);
+		while (len && !err) {
+			if (!part) {
+				part = u26_bio_alloc(pw->lower, bio->bi_vcnt, REQ_OP_READ, GFP_NOIO);
+				if (!part)
+					return -ENOMEM;
+				u26_bio_sector(part) = from + (done >> SECTOR_SHIFT);
+			}
+			if (bio_add_page(part, bv.bv_page, len, bv.bv_offset + in) == len) {
+				left -= len;
+				done += len;
+				break;
+			}
+			err = part->bi_vcnt ? submit_bio_wait(part) : -EIO;     /* full */
+			bio_put(part);
+			part = NULL;
+		}
+		if (err || !left)
+			break;
+	}
+	if (part) {
+		if (!err)
+			err = submit_bio_wait(part);
+		bio_put(part);
+	}
+	return err;
+}
+#else
 static int pw_read_part(struct pw_dev *pw, struct bio *bio, unsigned int first, unsigned int n)
 {
 	struct bio *clone = u26_bio_clone(pw->lower, bio, GFP_NOIO, pw_bs);
@@ -1142,13 +1191,14 @@ static int pw_read_part(struct pw_dev *pw, struct bio *bio, unsigned int first, 
 	bio_put(clone);
 	return err;
 }
+#endif
 
 /* A read here, not in passing: of the encrypted area, decrypted into the bio,
  * or one that failed: in pieces, for a drive (or a USB bridge) that takes
  * less at once than the kernel believes. */
 static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u64 nblk)
 {
-	struct bvec_iter iter;
+	u26_bio_iter iter;
 	struct bio_vec bv;
 	unsigned int at = 0;
 	int err;
@@ -1164,7 +1214,7 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 		return errno_to_blk_status(err);
 	if (!pw->tfm)
 		return BLK_STS_OK;
-	bio_for_each_segment(bv, bio, iter) {
+	u26_bio_for_each(bv, bio, iter) {
 		u8 *p = u26_bvec_map(&bv);
 
 		memcpy(pw->cbuf + at, p, bv.bv_len);
@@ -1174,7 +1224,7 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 	if (pw_crypt(pw, false, blk, pw->cbuf, (unsigned int)nblk))
 		return BLK_STS_IOERR;
 	at = 0;
-	bio_for_each_segment(bv, bio, iter) {
+	u26_bio_for_each(bv, bio, iter) {
 		u8 *p = u26_bvec_map(&bv);
 
 		memcpy(p, pw->cbuf + at, bv.bv_len);
@@ -1226,11 +1276,11 @@ static blk_status_t pw_read_wait(struct pw_dev *pw, struct bio *bio, u64 blk, u6
 
 static blk_status_t pw_write(struct pw_dev *pw, struct bio *bio)
 {
-	u64 pos = (u64)bio->bi_iter.bi_sector << SECTOR_SHIFT;
-	struct bvec_iter iter;
+	u64 pos = (u64)u26_bio_sector(bio) << SECTOR_SHIFT;
+	u26_bio_iter iter;
 	struct bio_vec bv;
 
-	bio_for_each_segment(bv, bio, iter) {
+	u26_bio_for_each(bv, bio, iter) {
 		u8 *src = u26_bvec_map(&bv);
 		unsigned int done = 0;
 
@@ -1262,7 +1312,7 @@ static blk_status_t pw_write(struct pw_dev *pw, struct bio *bio)
 
 static void pw_handle(struct pw_dev *pw, struct bio *bio)
 {
-	u64 blk = bio->bi_iter.bi_sector / (PW_BS >> SECTOR_SHIFT);
+	u64 blk = u26_bio_sector(bio) / (PW_BS >> SECTOR_SHIFT);
 	u64 nblk = bio_sectors(bio) / (PW_BS >> SECTOR_SHIFT);
 	blk_status_t st = BLK_STS_OK;
 
@@ -1341,7 +1391,7 @@ static int pw_thread(void *arg)
 
 		mutex_lock(&pw->lock);
 		while ((bio = bio_list_pop(&retry))) {  /* reads that failed below */
-			u64 blk = bio->bi_iter.bi_sector / (PW_BS >> SECTOR_SHIFT);
+			u64 blk = u26_bio_sector(bio) / (PW_BS >> SECTOR_SHIFT);
 
 			u26_bio_end(bio, pw->failed ? BLK_STS_IOERR :
 					 pw_read_wait(pw, bio, blk, bio_sectors(bio) / (PW_BS >> SECTOR_SHIFT)));
@@ -1377,15 +1427,15 @@ static u26_submit_ret pw_submit_bio(struct bio *bio)
 }
 
 #ifdef U26_MAKE_REQUEST
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
-static blk_qc_t pw_make_request(struct request_queue *q, struct bio *bio) { return pw_submit_bio(bio); }
-#else
-static void pw_make_request(struct request_queue *q, struct bio *bio) { pw_submit_bio(bio); }
-#endif
+static U26_MKREQ_RET pw_make_request(struct request_queue *q, struct bio *bio)
+{
+	pw_submit_bio(bio);
+	return U26_MKREQ_DONE;
+}
 #endif
 
 /* last close (an unmount): everything to the disc */
-static void pw_release(U26_RELEASE_ARGS)
+static u26_release_ret pw_release(U26_RELEASE_ARGS)
 {
 	struct pw_dev *pw = disk->private_data;
 
@@ -1394,6 +1444,7 @@ static void pw_release(U26_RELEASE_ARGS)
 	if (pw_flush_all(pw))
 		pr_err("pktwrite: %s: some packets could not be written\n", pw->lower_name);
 	mutex_unlock(&pw->lock);
+	return U26_RELEASE_DONE;
 }
 
 static const struct block_device_operations pw_fops = {
@@ -1615,7 +1666,7 @@ static int pw_remove(int idx)
 
 /* ---------- /sys/class/pktwrite ---------- */
 
-static ssize_t add_store(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct class_attribute *a,
+static ssize_t add_store(U26_CLASS_CONST struct class *c U26_CLASS_ATTR_ARG,
 			 const char *buf, size_t count)
 {
 	char path[128];
@@ -1631,7 +1682,7 @@ static ssize_t add_store(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct
 	return err ? err : count;
 }
 
-static ssize_t remove_store(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct class_attribute *a,
+static ssize_t remove_store(U26_CLASS_CONST struct class *c U26_CLASS_ATTR_ARG,
 			    const char *buf, size_t count)
 {
 	int idx, err;
@@ -1644,7 +1695,7 @@ static ssize_t remove_store(U26_CLASS_CONST struct class *c, U26_CLASS_CONST str
 	return err ? err : count;
 }
 
-static ssize_t devices_show(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct class_attribute *a, char *buf)
+static ssize_t devices_show(U26_CLASS_CONST struct class *c U26_CLASS_ATTR_ARG, char *buf)
 {
 	int i, len = 0;
 
@@ -1665,7 +1716,7 @@ static ssize_t devices_show(U26_CLASS_CONST struct class *c, U26_CLASS_CONST str
 static CLASS_ATTR_WO(add);
 static CLASS_ATTR_WO(remove);
 /* everything udf26top shows, one line per device, as key=value */
-static ssize_t stats_show(U26_CLASS_CONST struct class *c, U26_CLASS_CONST struct class_attribute *a, char *buf)
+static ssize_t stats_show(U26_CLASS_CONST struct class *c U26_CLASS_ATTR_ARG, char *buf)
 {
 	int i, len = 0;
 

@@ -49,6 +49,17 @@ static int udf26_iterate(struct file *file, struct dir_context *ctx)
 	return 0;
 }
 
+#ifdef U26_READDIR
+static int udf26_readdir(struct file *file, void *to, filldir_t actor)
+{
+	struct dir_context ctx = { .actor = actor, .to = to, .pos = file->f_pos };
+	int err = udf26_iterate(file, &ctx);
+
+	file->f_pos = ctx.pos;
+	return err;
+}
+#endif
+
 /* name in contents d[0, n): its FID's offset (live entries only) */
 static int find_entry(const u8 *d, u32 n, const struct qstr *q, char *buf, u32 *off, struct u26_fid *out)
 {
@@ -69,7 +80,7 @@ static int find_entry(const u8 *d, u32 n, const struct qstr *q, char *buf, u32 *
 	return 0;
 }
 
-static struct dentry *udf26_lookup(struct inode *dir, struct dentry *de, unsigned int flags)
+static struct dentry *udf26_lookup(struct inode *dir, struct dentry *de, U26_LOOKUP_ARG)
 {
 	struct inode *in = NULL;
 	struct u26_fid f;
@@ -219,7 +230,7 @@ static int add_new(struct inode *dir, struct dentry *de, struct inode *in, u8 ch
 	return 0;
 }
 
-static int udf26_create(U26_IDMAP_ARG struct inode *dir, struct dentry *de, umode_t mode U26_CREATE_EXCL)
+static int udf26_create(U26_IDMAP_ARG struct inode *dir, struct dentry *de, u26_umode mode U26_CREATE_EXCL)
 {
 	struct inode *in = udf26_new_inode(dir, S_IFREG | (mode & 07777), U26_FT_FILE);
 
@@ -228,7 +239,7 @@ static int udf26_create(U26_IDMAP_ARG struct inode *dir, struct dentry *de, umod
 	return add_new(dir, de, in, 0);
 }
 
-static u26_mkdir_ret udf26_mkdir(U26_IDMAP_ARG struct inode *dir, struct dentry *de, umode_t mode)
+static u26_mkdir_ret udf26_mkdir(U26_IDMAP_ARG struct inode *dir, struct dentry *de, u26_umode mode)
 {
 	struct inode *in = udf26_new_inode(dir, S_IFDIR | (mode & 07777), U26_FT_DIR);
 	int err;
@@ -441,8 +452,12 @@ static int udf26_rename_alone(struct inode *old_dir, struct dentry *old_de, stru
 const struct file_operations udf26_dir_ops = {
 	.llseek         = generic_file_llseek,
 	.read           = generic_read_dir,
+#ifdef U26_READDIR
+	.readdir        = udf26_readdir,
+#else
 	.U26_ITERATE    = udf26_iterate,
-	.fsync          = udf26_fsync,
+#endif
+	.fsync          = U26_FSYNC,
 	.setlease       = generic_setlease,
 };
 
@@ -454,9 +469,14 @@ const struct inode_operations udf26_dir_iops = {
 	.link    = udf26_link,
 	.unlink  = udf26_unlink,
 	.rmdir   = udf26_rmdir,
+#ifdef U26_RENAME
 	.U26_RENAME = udf26_rename,
+#endif
 #ifdef U26_RENAME_ALONE
 	.rename  = udf26_rename_alone,
+#endif
+#ifdef U26_GETATTR
+	.getattr = udf26_getattr,
 #endif
 	.setattr = udf26_setattr,
 };

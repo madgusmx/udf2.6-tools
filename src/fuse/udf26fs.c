@@ -22,7 +22,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #pragma GCC diagnostic push
+#if defined(__clang__) || __GNUC__ * 100 + __GNUC_MINOR__ >= 408
 #pragma GCC diagnostic ignored "-Wpedantic"   /* stray semicolons in the libfuse headers */
+#endif
 #include <fuse_lowlevel.h>
 #pragma GCC diagnostic pop
 #include <limits.h>

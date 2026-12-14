@@ -33,13 +33,21 @@ add_repository() {
     list=/etc/apt/sources.list.d/cdrecord-net.sources
     mark=/var/lib/udf26/repository-added
     [ -e "$mark" ] && return 0
-    codename=$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}")
+    # (VERSION_CODENAME came with Debian 9; before, VERSION="8 (jessie)")
+    codename=$(. /etc/os-release 2>/dev/null; c=${VERSION#*\(}; echo "${VERSION_CODENAME:-${c%\)*}}")
     case "$codename" in
+        jessie) list=/etc/apt/sources.list.d/cdrecord-net.list ;;
         stretch|buster|bullseye|bookworm|trixie) ;;
         kali-rolling) codename=trixie ;;
         *) echo "udf26: no package repository for '${codename:-this system}' yet"; return 0 ;;
     esac
-    if [ ! -e "$list" ]; then
+    if [ ! -e "$list" ] && [ "$codename" = jessie ]; then
+        # its apt knows neither .sources files nor a key for one repository only
+        cp /usr/share/keyrings/cdrecord-net-archive-keyring.gpg /etc/apt/trusted.gpg.d/cdrecord-net.gpg
+        echo "# udf2.6-tools (cdrecord.net): updates of the udf26 package
+deb http://debian.cdrecord.net/ jessie main" > "$list"
+        echo "udf26: repository added ($list); updates come with apt-get upgrade"
+    elif [ ! -e "$list" ]; then
         cat > "$list" <<SRC
 # udf2.6-tools (cdrecord.net): updates of the udf26 package
 Types: deb

@@ -45,14 +45,19 @@ FUSE_PKG := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
 
 # Base compiler flags
-CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
+CFLAGS := -std=c11 -Wall -Wextra -pedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
 CFLAGS += $(INCLUDES)
 CFLAGS += -DUDF_VERSION='"$(VERSION)"'
 # libfuse's interface: that of 3.12, the one before (3.2 to 3.11), or that of 2
 CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) && echo 312 || { $(PKG_CONFIG) --atleast-version=3 $(FUSE_PKG) && echo 32 || echo 26; })
 
+# a <stdatomic.h> of our own for compilers without it (gcc before 4.9: Debian 7 and older)
+ifneq ($(shell echo '\#include <stdatomic.h>' | $(CC) -E -x c - >/dev/null 2>&1 && echo yes),yes)
+CFLAGS += -I$(INC_DIR)/compat
+endif
+
 # Linker flags
-LDFLAGS := $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread
+LDFLAGS := $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread -lrt      # (clock_gettime is in librt before glibc 2.17)
 
 # Extra flags from a packager (Debian: dpkg-buildflags, hardening)
 CFLAGS += $(EXTRA_CFLAGS)
@@ -143,13 +148,13 @@ tools: $(TOOL_BINS)
 $(BIN_DIR)/tools/fsck.udf26: $(TOOL_DIR)/fsck.udf26.c $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)/tools
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools
-	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) -pthread $(EXTRA_LDFLAGS) -o $@
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
 
 # mkudf26 (formatter) and udf-inspect (volume dump) link only the new core
 $(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS) | $(BIN_DIR)/tools
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools
-	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) -pthread $(EXTRA_LDFLAGS) -o $@
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
 
 # ============================================================================
 # Tests

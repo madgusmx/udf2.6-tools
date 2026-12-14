@@ -221,7 +221,6 @@ struct inode *udf26_new_inode(struct inode *dir, umode_t mode, u8 ftype)
 	struct udf26_sb_info *sbi = UDF26_SB(sb);
 	struct u26_node *dn = &UDF26_I(dir)->node, *n;
 	struct inode *in;
-	struct timespec64 now;
 	u32 lbn, got;
 	int err;
 
@@ -237,7 +236,7 @@ struct inode *udf26_new_inode(struct inode *dir, umode_t mode, u8 ftype)
 	}
 	n->f.cap = 8;
 	u26_init_owner(in, dir, mode);
-	now = simple_inode_init_ts(in);
+	simple_inode_init_ts(in);
 
 	mutex_lock(&sbi->lock);
 	err = u26_space_alloc(&sbi->rw.sp, sbi->fe_pref, dn->lbn, 1, &lbn, &got);
@@ -721,6 +720,13 @@ int udf26_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	return err;
 }
 
+#ifdef U26_FSYNC_DENTRY
+int udf26_fsync_old(struct file *file, struct dentry *de, int datasync)
+{
+	return udf26_fsync(file, 0, LLONG_MAX, datasync);
+}
+#endif
+
 /* A shared mapping that can be written: the pages go to blocks, so the
  * contents leave the entry now (unembed takes sbi->lock, as a page fault does). */
 static int udf26_mmap(struct file *file, struct vm_area_struct *vma)
@@ -740,19 +746,51 @@ static int udf26_mmap(struct file *file, struct vm_area_struct *vma)
 const struct file_operations udf26_file_ops = {
 	.llseek       = generic_file_llseek,
 #ifdef U26_SYNC_READ_WRITE
+#ifdef U26_AIO_READ_WRITE
+	.read         = do_sync_read,
+	.write        = do_sync_write,
+	.aio_read     = generic_file_aio_read,
+	.aio_write    = generic_file_aio_write,
+#else
 	.read         = new_sync_read,
 	.write        = new_sync_write,
 #endif
+#endif
+#ifndef U26_AIO_READ_WRITE
 	.read_iter    = generic_file_read_iter,
 	.write_iter   = generic_file_write_iter,
+#endif
 	.mmap         = udf26_mmap,
-	.fsync        = udf26_fsync,
+	.fsync        = U26_FSYNC,
 	.setlease     = generic_setlease,
 	.splice_read  = filemap_splice_read,
+#ifdef U26_AIO_READ_WRITE
+	.splice_write = generic_file_splice_write,
+#else
 	.splice_write = iter_file_splice_write,
+#endif
 };
 
+/*
+ * The times as they are kept, to the microsecond: these kernels do not round
+ * to a granularity finer than a tick, and a file would show other times after
+ * it is read again.
+ */
+#ifdef U26_GETATTR
+int udf26_getattr(struct vfsmount *mnt, struct dentry *de, struct kstat *st)
+{
+	generic_fillattr(d_inode(de), st);
+	st->atime.tv_nsec -= st->atime.tv_nsec % 1000;
+	st->mtime.tv_nsec -= st->mtime.tv_nsec % 1000;
+	st->ctime.tv_nsec -= st->ctime.tv_nsec % 1000;
+	return 0;
+}
+#endif
+
 const struct inode_operations udf26_file_iops = {
+#ifdef U26_GETATTR
+	.getattr = udf26_getattr,
+#endif
 	.setattr = udf26_setattr,
 };
 
@@ -777,6 +815,9 @@ const struct inode_operations udf26_symlink_iops = {
 #endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
 	.readlink = generic_readlink,   /* what readlink(2) does by itself later */
+#endif
+#ifdef U26_GETATTR
+	.getattr  = udf26_getattr,
 #endif
 	.setattr  = udf26_setattr,
 };

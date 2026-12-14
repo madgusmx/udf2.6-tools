@@ -47,6 +47,9 @@
 
 #define KEY_SPEC_PROCESS_KEYRING (-2)
 #define KEYCTL_INVALIDATE 21
+#define KEYCTL_REVOKE 3
+#define KEYCTL_SETPERM 5
+#define KEY_POS_VIEW_SEARCH_SETATTR 0x29000000
 
 /* what the module reads from the key (kernel/super.c, struct udf26_keyblob) */
 struct keyblob {
@@ -294,6 +297,11 @@ static int mount_one(const char *dev, const char *mnt, const char *opts, char *k
     snprintf(desc, sizeof(desc), "udf26:%s", l.uuid[0] ? l.uuid : "volume");
     udf_crypt_wipe(&l, sizeof(l));
     long key = syscall(SYS_add_key, "logon", desc, &kb, sizeof(kb), KEY_SPEC_PROCESS_KEYRING);
+    if (key < 0 && errno == ENODEV) {           /* before Linux 3.4: a user's key, made unreadable */
+        key = syscall(SYS_add_key, "user", desc, &kb, sizeof(kb), KEY_SPEC_PROCESS_KEYRING);
+        if (key >= 0)
+            syscall(SYS_keyctl, KEYCTL_SETPERM, key, KEY_POS_VIEW_SEARCH_SETATTR);
+    }
     udf_crypt_wipe(&kb, sizeof(kb));
     if (key < 0) {
         fprintf(stderr, "%s: cannot hand the key to the kernel: %s\n", prog, strerror(errno));
@@ -302,7 +310,8 @@ static int mount_one(const char *dev, const char *mnt, const char *opts, char *k
     snprintf(all, sizeof(all), "key=%s%s%s", desc, data[0] ? "," : "", data);
     int err = mount(dev, mnt, "udf26", flags, all);
     int e = errno;
-    syscall(SYS_keyctl, KEYCTL_INVALIDATE, key);
+    if (syscall(SYS_keyctl, KEYCTL_INVALIDATE, key) < 0)
+        syscall(SYS_keyctl, KEYCTL_REVOKE, key);        /* before 3.5 */
     if (err) {
         fprintf(stderr, "%s: cannot mount %s on %s: %s%s\n", prog, dev, mnt, strerror(e),
                 mount_hint(mnt));

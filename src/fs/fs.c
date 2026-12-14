@@ -920,7 +920,7 @@ int udf_fs_sync(udf_fs_t *fs)
 
 void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len)
 {
-    static _Atomic uint64_t total, avail;
+    static atomic_uint_fast64_t total, avail;
     if (len)
         buf[0] = 0;
     pthread_mutex_lock(&live_mu);
@@ -938,22 +938,22 @@ void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len)
 #define U(x) ((unsigned long long)(x))
 
     if (pthread_mutex_trylock(&v->fs_lock) == 0) {
-        total = v->phys_bm.nbits ? v->phys_bm.nbits : v->parts[v->pmaps[v->phys_pref].part].length;
-        avail = udf_vol_data_avail(v);
+        atomic_store(&total, v->phys_bm.nbits ? v->phys_bm.nbits : v->parts[v->pmaps[v->phys_pref].part].length);
+        atomic_store(&avail, udf_vol_data_avail(v));
         pthread_mutex_unlock(&v->fs_lock);
     }
     KV("label %s\nrw %d\nblock_size %u\ntotal_blocks %llu\nfree_blocks %llu\n", v->volume_id, fs->rw ? 1 : 0,
-       fs->bs, U(total), U(avail));
+       fs->bs, U(atomic_load(&total)), U(atomic_load(&avail)));
     KV("udf_rev %x\n", (unsigned)v->domain_rev);
     KV("medium %s\nwrite_once %d\nmedium_blocks %llu\n",
        d->have_mmc ? udf_mmc_profile_name(d->mmc.profile) : "image or disk", d->write_once ? 1 : 0, U(d->total_blocks));
     KV("absent %d\nabsences %llu\ncomebacks %llu\n", atomic_load(&d->absent) ? 1 : 0, U(atomic_load(&d->absences)),
        U(atomic_load(&d->comebacks)));
     KV("reads %llu\nwrites %llu\nblocks_read %llu\nblocks_written %llu\nns_read %llu\nns_write %llu\n",
-       U(d->reads), U(d->writes), U(d->blocks_read), U(d->blocks_written), U(d->ns_read), U(d->ns_write));
+       U(atomic_load(&d->reads)), U(atomic_load(&d->writes)), U(atomic_load(&d->blocks_read)), U(atomic_load(&d->blocks_written)), U(atomic_load(&d->ns_read)), U(atomic_load(&d->ns_write)));
     KV("syncs %llu\nns_sync %llu\nerrors %llu\nblocks_verified %llu\nverify_errors %llu\nblocks_filled %llu\n",
-       U(d->syncs), U(d->ns_sync), U(d->errors), U(d->blocks_verified), U(d->verify_errors), U(d->blocks_filled));
-    KV("zone_refusals %llu\nmax_xfer %u\n", U(d->zone_refusals), (unsigned)d->max_xfer);
+       U(atomic_load(&d->syncs)), U(atomic_load(&d->ns_sync)), U(atomic_load(&d->errors)), U(atomic_load(&d->blocks_verified)), U(atomic_load(&d->verify_errors)), U(atomic_load(&d->blocks_filled)));
+    KV("zone_refusals %llu\nmax_xfer %u\n", U(atomic_load(&d->zone_refusals)), (unsigned)atomic_load(&d->max_xfer));
     if (v->bc) {
         udf_bc_stats_t s;
         udf_bc_get_stats(v->bc, &s);

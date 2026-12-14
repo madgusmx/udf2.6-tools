@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh - udf2.6-tools from this disc, on Linux:   sudo sh install.sh
 #
-# Debian 9 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
+# Debian 8 and later, and what descends from them (Ubuntu 20.04 and later, Kali...):
 # the package, with apt, which brings what it needs from the network. Any
 # other system: how to build it from the source, also here.
 set -eu
@@ -31,6 +31,11 @@ fi
 # apt reads the package as another user, who may not reach a desktop's mount
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 chmod 755 "$tmp"; cp "$deb" "$tmp/"
-apt-get install -y "$tmp/$(basename "$deb")"
+if dpkg --compare-versions "$(dpkg-query -W -f '${Version}' apt)" ge 1.1; then
+    apt-get install -y "$tmp/$(basename "$deb")"
+else                                    # Debian 8: apt takes no files; what the package lacks, after it
+    dpkg --unpack "$tmp/$(basename "$deb")"
+    apt-get install -y -f
+fi
 echo
 echo "Ready:  mkudf26 /dev/sr0   udf26fs /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26top   (man udf26fs)"

@@ -401,7 +401,10 @@ static void read_kmsg(void)
         unsigned long long usec = 0;
         sscanf(rec, "%*u,%*u,%llu", &usec);
         struct timespec up;
-        clock_gettime(CLOCK_BOOTTIME, &up);
+#ifdef CLOCK_BOOTTIME
+        if (clock_gettime(CLOCK_BOOTTIME, &up) != 0)
+#endif
+            clock_gettime(CLOCK_MONOTONIC, &up);        /* (glibc before 2.14, Linux before 2.6.39) */
         double t = now_s() - ((double)up.tv_sec + up.tv_nsec / 1e9) + usec / 1e6;
         push_log(klog, klog_t, &nklog, msg, t);
     }

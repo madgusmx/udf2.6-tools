@@ -11,6 +11,7 @@
 #endif
 
 #include <errno.h>
+#include <stddef.h>     /* (sg.h uses size_t, and before glibc 2.14 does not say from where) */
 #include <scsi/sg.h>
 #include <string.h>
 #include <unistd.h>

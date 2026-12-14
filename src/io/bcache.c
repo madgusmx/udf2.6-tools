@@ -136,7 +136,7 @@ struct udf_bcache {
     size_t           runbuf_blocks;
 
     uint64_t         commits, commit_errors, blocks_committed, throttle_waits;
-    _Atomic uint64_t frozen_written;        /* blocks of the frozen epoch written so far */
+    atomic_uint_fast64_t frozen_written;        /* blocks of the frozen epoch written so far */
 };
 
 /* ------------------------------------------------------------------------- */

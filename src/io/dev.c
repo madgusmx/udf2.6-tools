@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <stddef.h>     /* (sg.h uses size_t, and before glibc 2.14 does not say from where) */
 #include <scsi/sg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1440,14 +1441,17 @@ int udf_dev_sync(udf_dev_t *dev)
 void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len)
 {
     uint64_t bs = dev->block_size;
+    udf_dev_t *d = (udf_dev_t *)(uintptr_t)dev;         /* (read only: atomic_load of a const is not in every compiler) */
+#define N(x) ((unsigned long long)atomic_load(&d->x))
     snprintf(buf, len,
              "reads %llu (%.1f MB, %.1f s), writes %llu (%.1f MB, %.1f s), syncs %llu (%.1f s), "
              "gap fill %.1f MB, verified %.1f MB (%llu wrong), errors %llu, max blocks/command %u",
-             (unsigned long long)dev->reads, (double)dev->blocks_read * bs / 1e6, dev->ns_read / 1e9,
-             (unsigned long long)dev->writes, (double)dev->blocks_written * bs / 1e6, dev->ns_write / 1e9,
-             (unsigned long long)dev->syncs, dev->ns_sync / 1e9, (double)dev->blocks_filled * bs / 1e6,
-             (double)dev->blocks_verified * bs / 1e6, (unsigned long long)dev->verify_errors,
-             (unsigned long long)dev->errors, (unsigned)dev->max_xfer);
+             N(reads), (double)N(blocks_read) * bs / 1e6, (double)N(ns_read) / 1e9,
+             N(writes), (double)N(blocks_written) * bs / 1e6, (double)N(ns_write) / 1e9,
+             N(syncs), (double)N(ns_sync) / 1e9, (double)N(blocks_filled) * bs / 1e6,
+             (double)N(blocks_verified) * bs / 1e6, N(verify_errors),
+             N(errors), (unsigned)atomic_load(&d->max_xfer));
+#undef N
 }
 
 void udf_dev_set_write_once(udf_dev_t *dev, uint64_t written, uint64_t total_blocks)

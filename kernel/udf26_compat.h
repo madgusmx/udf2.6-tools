@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * udf26_compat.h - one source for the kernels udf26 is built on: what moved
- * in the VFS and the block layer between Linux 3.16 (Debian 8) and the
+ * in the VFS and the block layer between Linux 3.2 (Debian 7) and the
  * current kernels is named once here.
  *
- * Supported: 3.16, and 4.9 or later without gaps (scripts/check-kernels.sh
+ * Supported: 3.2, 3.16, and 4.9 or later without gaps (scripts/check-kernels.sh
  * builds it against every version).
  */
 #ifndef UDF26_COMPAT_H
@@ -13,12 +13,19 @@
 #include <linux/version.h>
 #include <linux/fs.h>
 #include <linux/blkdev.h>
+#include <linux/bio.h>
+#include <linux/completion.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 16, 0)
-#error "udf26: Linux 3.16 or later is needed"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 32)
+#error "udf26: Linux 2.6.32 or later is needed"
+#endif
+
+/* 2.6 (up to 2.6.36): what came after it */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 37)
+#include "udf26_compat26.h"
 #endif
 
 /* ---- the VFS ---- */
@@ -38,8 +45,137 @@
 #define u26_current_time(in) current_time(in)
 #endif
 
-/* 4.9: one rename, with flags; rename2 before */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
+/* 3.19, and the stable series */
+#ifndef READ_ONCE
+#define READ_ONCE(x) ACCESS_ONCE(x)
+#define WRITE_ONCE(x, v) (ACCESS_ONCE(x) = (v))
+#endif
+
+/* 3.8 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
+#define PTR_ERR_OR_ZERO(p) (IS_ERR(p) ? PTR_ERR(p) : 0)
+#endif
+
+/* 3.9 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 9, 0)
+#define MODULE_ALIAS_FS(name) MODULE_ALIAS(name)
+static inline struct inode *file_inode(struct file *f) { return f->f_path.dentry->d_inode; }
+#define memalloc_noio_save() do { } while (0)                  /* its allocations say it themselves (U26_GFP_NOIO) */
+#define U26_GFP_NOIO GFP_NOIO
+#else
+#define U26_GFP_NOIO GFP_KERNEL
+#endif
+
+/* 3.5: owners have types, and user namespaces */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 5, 0)
+typedef uid_t kuid_t;
+typedef gid_t kgid_t;
+#define make_kuid(ns, uid) (uid)
+#define make_kgid(ns, gid) (gid)
+#define i_uid_read(in) ((in)->i_uid)
+#define i_gid_read(in) ((in)->i_gid)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 36)
+#define clear_inode(in) end_writeback(in)
+#endif
+#endif
+
+/* 3.4 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 4, 0)
+static inline struct dentry *u26_make_root(struct inode *root)
+{
+	struct dentry *d = root ? d_alloc_root(root) : NULL;
+
+	if (!d && root)
+		iput(root);
+	return d;
+}
+#define d_make_root(root) u26_make_root(root)
+/* no keys that cannot be read back: one of the user's, that udf26-unlock
+ * leaves without the right to read it */
+#define key_type_logon key_type_user
+#endif
+
+/* 3.3: what a mount shows is asked with its root */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 3, 0)
+#define U26_SHOW_ARG struct vfsmount *mnt
+#define U26_SHOW_ROOT() (mnt->mnt_root)
+typedef int u26_umode;
+#else
+#define U26_SHOW_ARG struct dentry *root
+#define U26_SHOW_ROOT() (root)
+typedef umode_t u26_umode;
+#endif
+
+/* 3.6: no nameidata in lookup and create */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 6, 0)
+#define U26_LOOKUP_ARG struct nameidata *nd
+#else
+#define U26_LOOKUP_ARG unsigned int flags
+#endif
+
+/* 3.7: the flags of a mount go to sget */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 7, 0)
+#define u26_sget_flags(type, test, set, flags, data) sget(type, test, set, data)
+#define U26_SGET_NO_FLAGS
+#else
+#define u26_sget_flags(type, test, set, flags, data) sget(type, test, set, flags, data)
+#endif
+
+/* 3.11: a directory is read into a context, that knows the position */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 11, 0)
+#define U26_READDIR
+struct dir_context {
+	filldir_t actor;
+	void *to;
+	loff_t pos;
+};
+static inline bool dir_emit(struct dir_context *ctx, const char *name, int len, u64 ino, unsigned type)
+{
+	return ctx->actor(ctx->to, name, len, ctx->pos, ino, type) == 0;
+}
+static inline bool dir_emit_dots(struct file *f, struct dir_context *ctx)
+{
+	struct dentry *de = f->f_path.dentry;
+
+	if (ctx->pos == 0) {
+		if (!dir_emit(ctx, ".", 1, de->d_inode->i_ino, DT_DIR))
+			return false;
+		ctx->pos = 1;
+	}
+	if (ctx->pos == 1) {
+		if (!dir_emit(ctx, "..", 2, parent_ino(de), DT_DIR))
+			return false;
+		ctx->pos = 2;
+	}
+	return true;
+}
+#endif
+
+/* 3.12: what is cut says only where */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 12, 0)
+#define truncate_pagecache(in, size) truncate_pagecache(in, (loff_t)-1, size)
+#endif
+
+/* 3.15 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 15, 0)
+#define truncate_inode_pages_final(m) truncate_inode_pages(m, 0)
+#include <linux/mm.h>
+#include <linux/vmalloc.h>
+#include <linux/slab.h>
+static inline void u26_kvfree(const void *p)
+{
+	if (is_vmalloc_addr(p))
+		vfree(p);
+	else
+		kfree(p);
+}
+#define kvfree(p) u26_kvfree(p)
+#endif
+
+/* 4.9: one rename, with flags; rename2 before (from 3.15 on) */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 15, 0)
+#define U26_RENAME_ALONE
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
 #define U26_RENAME rename2
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 18, 0)
 #define U26_RENAME_ALONE                        /* asked for even so, without flags */
@@ -72,6 +208,9 @@
 /* 4.1: a file operation only with iov_iter; before, read and write that make one */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 1, 0)
 #define U26_SYNC_READ_WRITE
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 16, 0)
+#define U26_AIO_READ_WRITE                      /* with lists of user buffers */
 #endif
 
 /* 4.0, and some stable ones */
@@ -123,7 +262,9 @@ typedef struct user_namespace u26_idmap;
 #define u26_block_write_begin(m, pos, len, flags, p, gb) block_write_begin(m, pos, len, p, gb)
 #else
 #define U26_WB_FLAGS unsigned int flags,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)
 #define u26_block_write_begin(m, pos, len, flags, p, gb) block_write_begin(m, pos, len, flags, p, gb)
+#endif
 #endif
 
 /* 5.11, and some 5.10.y (Kbuild looks) */
@@ -195,8 +336,12 @@ static inline void d_instantiate_new(struct dentry *de, struct inode *in)
 
 /* 4.11: the key's contents by this name, with its semaphore held */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 38)
+#define user_key_payload_locked(key) ((const struct user_key_payload *)(key)->payload.data)
+#else
 #define user_key_payload_locked(key) \
 	((const struct user_key_payload *)rcu_dereference_protected((key)->payload.rcudata, rwsem_is_locked(&(key)->sem)))
+#endif
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
 #define user_key_payload_locked(key) \
 	((const struct user_key_payload *)rcu_dereference_protected((key)->payload.rcu_data0, rwsem_is_locked(&(key)->sem)))
@@ -266,6 +411,10 @@ typedef int u26_mkdir_ret;
 #define U26_CREATE_EXCL
 #else
 #define U26_CREATE_EXCL , bool excl
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 6, 0)
+#undef U26_CREATE_EXCL
+#define U26_CREATE_EXCL , struct nameidata *nd
 #endif
 
 /* 6.17: write_begin takes the kiocb in place of the file */
@@ -342,7 +491,46 @@ static inline loff_t u26_bdev_bytes(struct block_device *b) { return i_size_read
 #define REQ_PREFLUSH REQ_FLUSH
 #define bio_op(bio) ((bio)->bi_rw & REQ_WRITE ? REQ_OP_WRITE : REQ_OP_READ)
 #define bio_set_op_attrs(bio, op, flags) ((bio)->bi_rw |= (op) | (flags))
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
 #define submit_bio_wait(bio) submit_bio_wait((int)(bio)->bi_rw, bio)
+#else
+struct u26_bio_wait {
+	struct completion done;
+	int err;
+};
+static inline void u26_bio_waited(struct bio *bio, int err)
+{
+	struct u26_bio_wait *w = bio->bi_private;
+
+	w->err = err;
+	complete(&w->done);
+}
+static inline int submit_bio_wait(struct bio *bio)
+{
+	struct u26_bio_wait w;
+
+	init_completion(&w.done);
+	w.err = 0;
+	bio->bi_private = &w;
+	bio->bi_end_io = u26_bio_waited;
+	submit_bio((int)bio->bi_rw, bio);
+	wait_for_completion(&w.done);
+	return w.err;
+}
+#endif
+#endif
+
+/* 3.14: what is left of a bio apart from its segments, which are not touched */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
+#define u26_bio_sector(bio) ((bio)->bi_iter.bi_sector)
+typedef struct bvec_iter u26_bio_iter;
+#define u26_bio_for_each(bv, bio, iter) bio_for_each_segment(bv, bio, iter)
+#else
+#define U26_OLD_BIO
+#define u26_bio_sector(bio) ((bio)->bi_sector)
+typedef int u26_bio_iter;
+#define u26_bio_for_each(bv, bio, iter) \
+	for (iter = (bio)->bi_idx; iter < (bio)->bi_vcnt && ((bv) = (bio)->bi_io_vec[iter], true); iter++)
 #endif
 
 /* 4.7: what its queue says of a write cache */
@@ -405,6 +593,9 @@ static inline void u26_bio_end(struct bio *bio, blk_status_t st) { bio_endio(bio
 #ifndef CLASS_ATTR_WO
 #define CLASS_ATTR_WO(name) struct class_attribute class_attr_##name = __ATTR_WO(name)
 #endif
+#ifndef CLASS_ATTR_RO
+#define CLASS_ATTR_RO(name) struct class_attribute class_attr_##name = __ATTR_RO(name)
+#endif
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
@@ -419,7 +610,7 @@ static inline void u26_bio_end(struct bio *bio, blk_status_t st) { bio_endio(bio
 #define u26_issue_flush(b) blkdev_issue_flush(b)
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 #define u26_issue_flush(b) blkdev_issue_flush(b, GFP_KERNEL)
-#else
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)
 #define u26_issue_flush(b) blkdev_issue_flush(b, GFP_KERNEL, NULL)
 #endif
 
@@ -466,7 +657,11 @@ static inline struct bio *u26_bio_alloc(struct block_device *bdev, unsigned shor
 }
 static inline struct bio *u26_bio_clone(struct block_device *bdev, struct bio *bio, gfp_t gfp, struct bio_set *bs)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
 	struct bio *c = bio_clone_fast(bio, gfp, bs);
+#else
+	struct bio *c = bio_clone(bio, gfp);    /* from a pool of the kernel's */
+#endif
 
 	if (c)
 		bio_set_dev(c, bdev);
@@ -683,12 +878,38 @@ static inline void u26_lower_close(u26_lower_t h, blk_mode_t mode, void *holder)
 #else
 #define U26_RELEASE_ARGS struct gendisk *disk, fmode_t mode_unused
 #endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 10, 0)
+typedef void u26_release_ret;
+#define U26_RELEASE_DONE
+#else
+typedef int u26_release_ret;
+#define U26_RELEASE_DONE 0
+#endif
 
 /* 6.4: class attributes take const pointers */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
 #define U26_CLASS_CONST const
 #else
 #define U26_CLASS_CONST
+#endif
+
+/* 3.2: the function that takes the bios of a disk returns nothing */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
+#define U26_MKREQ_RET blk_qc_t
+#define U26_MKREQ_DONE BLK_QC_T_NONE
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 2, 0)
+#define U26_MKREQ_RET void
+#define U26_MKREQ_DONE
+#else
+#define U26_MKREQ_RET int
+#define U26_MKREQ_DONE 0
+#endif
+
+/* 2.6.34: the functions of a class's file are told which file */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 34)
+#define U26_CLASS_ATTR_ARG , U26_CLASS_CONST struct class_attribute *a
+#else
+#define U26_CLASS_ATTR_ARG
 #endif
 
 #endif /* UDF26_COMPAT_H */

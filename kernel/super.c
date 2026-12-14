@@ -13,6 +13,8 @@
 #include <linux/key.h>
 #include <keys/user-type.h>
 #include <linux/module.h>
+#include <linux/mount.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
 #include <linux/writeback.h>
@@ -442,10 +444,17 @@ static void udf26_free_inode(struct inode *in)
 		kfree(u26_link(in));
 	kmem_cache_free(udf26_inode_cache, ui);
 }
-#ifndef U26_FREE_INODE
+#ifdef U26_NO_I_RCU
+#define udf26_destroy_inode udf26_free_inode
+#elif !defined(U26_FREE_INODE)
 static void udf26_free_rcu(struct rcu_head *h)
 {
-	udf26_free_inode(container_of(h, struct inode, i_rcu));
+	struct inode *in = container_of(h, struct inode, i_rcu);
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 3, 0)
+	INIT_LIST_HEAD(&in->i_dentry);  /* the same memory as i_rcu, and the next inode takes it as it is */
+#endif
+	udf26_free_inode(in);
 }
 static void udf26_destroy_inode(struct inode *in)
 {
@@ -609,32 +618,41 @@ static void udf26_put_super(struct super_block *sb)
 	sb->s_fs_info = NULL;
 }
 
+#ifndef U26_NO_SHOW_DEVNAME
 /*
  * On a packet device the mount shows its drive as "udf26:/dev/sr0", not as
  * "/dev/sr0": systemd ties a mount of a device path to that device and
  * unmounts it when the disc is taken out, while the packet layer is waiting
  * for that very disc to come back.
  */
-static int udf26_show_devname(struct seq_file *m, struct dentry *root)
+static int udf26_show_devname(struct seq_file *m, U26_SHOW_ARG)
 {
-	struct udf26_sb_info *sbi = UDF26_SB(root->d_sb);
+	struct super_block *sb = U26_SHOW_ROOT()->d_sb;
+	struct udf26_sb_info *sbi = UDF26_SB(sb);
 
 	if (!sbi || !sbi->source) {     /* a disk, a loop device: its node, as usual */
 		seq_puts(m, "/dev/");
-		seq_escape(m, root->d_sb->s_id, " \t\n\\");
+		seq_escape(m, sb->s_id, " \t\n\\");
 		return 0;
 	}
 	seq_puts(m, "udf26:");
 	seq_escape(m, sbi->source, " \t\n\\");
 	return 0;
 }
+#endif
 
 #ifdef U26_OLD_MOUNT
 static int udf26_remount_fs(struct super_block *sb, int *flags, char *data);
 #endif
 
+#ifdef U26_WRITE_INODE_WAIT
+static int udf26_write_inode_old(struct inode *in, int wait) { return udf26_write_inode(in, NULL); }
+#endif
+
 static const struct super_operations udf26_sops = {
+#ifndef U26_NO_SHOW_DEVNAME
 	.show_devname = udf26_show_devname,
+#endif
 	.alloc_inode = udf26_alloc_inode,
 #ifdef U26_FREE_INODE
 	.free_inode  = udf26_free_inode,
@@ -644,8 +662,16 @@ static const struct super_operations udf26_sops = {
 #ifdef U26_OLD_MOUNT
 	.remount_fs  = udf26_remount_fs,
 #endif
+#ifdef U26_WRITE_INODE_WAIT
+	.write_inode = udf26_write_inode_old,
+#else
 	.write_inode = udf26_write_inode,
+#endif
+#ifdef U26_DELETE_INODE
+	.delete_inode = udf26_evict_inode,      /* those without links; the others need nothing */
+#else
 	.evict_inode = udf26_evict_inode,
+#endif
 	.put_super   = udf26_put_super,
 	.sync_fs     = udf26_sync_fs,
 	.statfs      = udf26_statfs,
@@ -798,7 +824,7 @@ static int u26_set_bdev(struct super_block *s, struct fs_context *fc)
 #ifdef U26_OLD_MOUNT
 static int u26_test_data(struct super_block *s, void *fc) { return u26_test_bdev(s, fc); }
 static int u26_set_data(struct super_block *s, void *fc) { return u26_set_bdev(s, fc); }
-#define u26_sget(fc) sget((fc)->fs_type, u26_test_data, u26_set_data, (fc)->sb_flags, fc)
+#define u26_sget(fc) u26_sget_flags((fc)->fs_type, u26_test_data, u26_set_data, (fc)->sb_flags, fc)
 #else
 #define u26_sget(fc) sget_fc(fc, u26_test_bdev, u26_set_bdev)
 #endif
@@ -1042,6 +1068,19 @@ static struct dentry *udf26_mount(struct file_system_type *type, int flags, cons
 	err = udf26_get_tree(&fc);
 	return err ? ERR_PTR(err) : fc.root;
 }
+
+#ifdef U26_GET_SB
+static int udf26_get_sb(struct file_system_type *type, int flags, const char *dev, void *data, struct vfsmount *mnt)
+{
+	struct dentry *root = udf26_mount(type, flags, dev, data);
+
+	if (IS_ERR(root))
+		return PTR_ERR(root);
+	mnt->mnt_sb = root->d_sb;
+	mnt->mnt_root = root;
+	return 0;
+}
+#endif
 #else
 static int udf26_reconfigure(struct fs_context *fc)
 {
@@ -1066,7 +1105,11 @@ static struct file_system_type udf26_fs_type = {
 	.owner           = THIS_MODULE,
 	.name            = "udf26",
 #ifdef U26_OLD_MOUNT
+#ifdef U26_GET_SB
+	.get_sb          = udf26_get_sb,
+#else
 	.mount           = udf26_mount,
+#endif
 #else
 	.init_fs_context = udf26_init_fs_context,
 	.parameters      = udf26_params,

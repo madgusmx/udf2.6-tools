@@ -69,6 +69,16 @@ void udf26_node_from_vfs(struct inode *in);
 int  udf26_write_inode(struct inode *in, struct writeback_control *wbc);
 void udf26_evict_inode(struct inode *in);
 int  udf26_fsync(struct file *file, loff_t start, loff_t end, int datasync);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
+#define U26_GETATTR
+int  udf26_getattr(struct vfsmount *mnt, struct dentry *de, struct kstat *st);
+#endif
+#ifdef U26_FSYNC_DENTRY
+int  udf26_fsync_old(struct file *file, struct dentry *de, int datasync);
+#define U26_FSYNC udf26_fsync_old
+#else
+#define U26_FSYNC udf26_fsync
+#endif
 int  udf26_setattr(U26_IDMAP_ARG struct dentry *de, struct iattr *attr);
 extern const struct address_space_operations udf26_aops;
 extern const struct file_operations udf26_file_ops;

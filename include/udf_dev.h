@@ -62,7 +62,7 @@ typedef struct udf_dev {
     /* Optical drives: what the drive reported when opened */
     bool            have_mmc;       /* I/O goes through SG_IO READ/WRITE (10) */
     udf_mmc_info_t  mmc;
-    _Atomic uint32_t max_xfer;      /* blocks per SCSI command (halved when the drive refuses more) */
+    atomic_uint_fast32_t max_xfer;      /* blocks per SCSI command (halved when the drive refuses more) */
     uint8_t         last_sense[3];  /* key, ASC, ASCQ of the last failed command */
     bool            seq_grow;       /* written in order: quick-formatted DVD-RW */
     bool            write_once;     /* written in order, never rewritten: DVD±R, BD-R (or an image of one) */
@@ -121,7 +121,7 @@ typedef struct udf_dev {
     unsigned        sim_gone_s;     /* ... for this long (UDF_TEST_GONE=WRITES:SECONDS) */
     uint64_t        sim_gone_until; /* monotonic ns */
     bool            sim_gone_other; /* ... and comes back as another disc (UDF_TEST_GONE=W:S:other) */
-    _Atomic uint64_t nwa_jump;      /* write-once disc back: the drive recorded up to here before it went */
+    atomic_uint_fast64_t nwa_jump;      /* write-once disc back: the drive recorded up to here before it went */
 
     /* Statistics */
     atomic_uint_fast64_t reads, writes, blocks_read, blocks_written, errors, syncs;
