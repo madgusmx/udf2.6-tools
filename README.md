@@ -28,7 +28,7 @@ other UDF drivers.
 |--------|----------|
 | Windows 11, 10 and 7 (with [two updates](#windows-7-64-bit)), 64-bit | [udf26-latest-x64.exe](https://www.cdrecord.net/downloads/udf26-latest-x64.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x64.exe.sha256)); not signed, Windows warns |
 | Windows XP SP3 and 7, 32-bit | [udf26-latest-x86.exe](https://www.cdrecord.net/downloads/udf26-latest-x86.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x86.exe.sha256)): a native driver, new; disks, USB sticks and rewritable DVD and BD read and write, write-once discs read only; not signed |
-| Windows 98 and 95 | [udf26-latest-9x.exe](https://www.cdrecord.net/downloads/udf26-latest-9x.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-9x.exe.sha256)): a driver of their own, new; disks read and write, optical discs read only |
+| Windows 98 and 95 | [udf26-latest-9x.exe](https://www.cdrecord.net/downloads/udf26-latest-9x.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-9x.exe.sha256)): a driver of their own, new; disks read and write; optical discs read only until version 0.5.23, that writes the rewritable ones |
 | Debian 13 to 9 | the signed apt repository, below |
 | **All of them on one disc** | [udf26-latest.iso](https://www.cdrecord.net/downloads/udf26-latest.iso) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest.iso.sha256)), 12 MB: the installers above, the Debian package and the source |
 
@@ -69,9 +69,9 @@ Anywhere else, build from source (see [Building](#building)).
 |--------------|--------|:------:|:------:|:-------:|:------:|:----------:|--------|
 | Debian 13 trixie | 6.12 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Debian 12 bookworm | 6.1 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
-| Debian 11 bullseye | 5.10 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
-| Debian 10 buster | 4.19 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
-| Debian 9 stretch | 4.9 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs); with libfuse 2.9; 32-bit: from version 0.5.22 |
+| Debian 11 bullseye | 5.10 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB) |
+| Debian 10 buster | 4.19 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB) |
+| Debian 9 stretch | 4.9 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.9; 32-bit: from version 0.5.22 |
 | Linux 2.6, 2.4, 2.2 | | 🔜 | 🔜 | | 🔜 | | considered: module backports |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
@@ -81,8 +81,8 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows 7 | | ✅ | ✅ | ✅ | ✅ | 🔜 | tested on disks (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
 | Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, DVD+RW and BD-RE (VM, drives on USB; IDE not tested yet) |
 | Windows ME | | ➖ | ⬜ | ➖ | 🔨 | 🔜 | the driver of 98 and 95; not tried on ME |
-| Windows 98 | | ➖ | ✅ | ➖ | ✅ | 🔜 | own driver (a VxD), new: disks read and write, discs read; tested on images (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
-| Windows 95 | | ➖ | ✅ | ➖ | ✅ | 🔜 | own driver (a VxD), new: disks read and write, discs read; tested on images (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; tested with DVD+RW and BD-RE (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; tested with DVD+RW (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 
 ✅ tested · 🔨 builds, not run · 🔜 considered, not done yet · ⬜ not considered yet · ❌ not
 supported · ➖ does not exist (Debian 13 has no 32-bit kernel, Windows 11 no

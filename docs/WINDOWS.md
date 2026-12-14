@@ -111,9 +111,12 @@ Tested in VMs with Windows 98 SE and 95 OSR2, on disk and CD images:
 all of it on Linux; UDF 2.60, 2.50 and 2.01, blocks of 2048, 4096 and 512
 bytes), `tests/vm/t22_w9x_discs.sh` (discs changed while in use, CDFS among
 them) and `tests/vm/t23_w9x_shutdown.sh` (Windows shut down right after
-writing). Real discs, with `tests/vm/t24_w9x_optical.sh` (the host's drive
-plugged into the VM on an emulated SCSI controller): DVD+RW in an ASUS
-DRW-24F1ST, Windows 98. Installed by `setup.exe` from a disc, with a restart. After any
+writing). Real discs, with `tests/vm/t24_w9x_optical.sh` (the host's drive on
+an emulated SCSI controller of the VM), every file compared on Linux: DVD+RW in
+an ASUS DRW-24F1ST with Windows 98 and 95, BD-RE in a Panasonic UJ260 with
+Windows 98. 20 MB to a BD-RE at 2x: 10 s, verified. A DVD-RW formatted quickly
+is handled but not tested yet: the drive that had one answers a command of
+Windows with nothing, and that stops the emulated controller. Installed by `setup.exe` from a disc, with a restart. After any
 program called "setup", Windows 98 looks for system files older than its own
 and may list some: none is of this installer, that only adds `udf26.vxd`.
 Not tried: Windows ME, real machines.
