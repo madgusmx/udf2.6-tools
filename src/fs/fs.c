@@ -947,6 +947,10 @@ void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len)
     KV("udf_rev %x\n", (unsigned)v->domain_rev);
     KV("medium %s\nwrite_once %d\nmedium_blocks %llu\n",
        d->have_mmc ? udf_mmc_profile_name(d->mmc.profile) : "image or disk", d->write_once ? 1 : 0, U(d->total_blocks));
+    if (d->drive[0])
+        KV("drive %s\n", d->drive);
+    if (d->node[0])
+        KV("node %s\n", d->node);
     KV("absent %d\nabsences %llu\ncomebacks %llu\n", atomic_load(&d->absent) ? 1 : 0, U(atomic_load(&d->absences)),
        U(atomic_load(&d->comebacks)));
     KV("reads %llu\nwrites %llu\nblocks_read %llu\nblocks_written %llu\nns_read %llu\nns_write %llu\n",

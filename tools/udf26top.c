@@ -563,7 +563,8 @@ static double burst_eta(const src_t *s)
 /* The device under a source: /dev/srN for udf26fs, the lower device for the module. */
 static const char *src_dev(const src_t *s)
 {
-    return s->fuse ? get(s, "device") : get(s, "lower");
+    const char *now = get(s, "node");           /* the drive came back under another name */
+    return !s->fuse ? get(s, "lower") : now && *now ? now : get(s, "device");
 }
 
 static bool same_path(const char *a, const char *b)
@@ -601,7 +602,7 @@ static void drive_name(const src_t *s, char *out, size_t n)
     static const char *f[3] = { "vendor", "model", "rev" };
     snprintf(out, n, "%s", get(s, "drive"));
     const char *d = src_dev(s);
-    if (!d || !*d || !realpath(d, dev) || strncmp(dev, "/dev/", 5))
+    if (*out || !d || !*d || !realpath(d, dev) || strncmp(dev, "/dev/", 5))
         return;
     for (int i = 0; i < 3; i++) {
         v[i][0] = 0;
@@ -999,7 +1000,8 @@ static void draw(void)
         bool absent = s->fuse ? num(s, "absent") : !strcmp(get(s, "state"), "absent");
         bool failed = !s->fuse && !strcmp(get(s, "state"), "failed");
         if (s->fuse) {
-            kv_line(r++, c, w, "device", get(s, "device"), C_TEXT);
+            snprintf(e, sizeof(e), "%s", src_dev(s));
+            kv_line(r++, c, w, "device", e, C_TEXT);
             kv_line(r++, c, w, "medium", get(s, "medium"), C_TEXT);
             snprintf(e, sizeof(e), "'%s' %s", get(s, "label"), num(s, "rw") ? "read-write" : "read-only");
             kv_line(r++, c, w, "volume", e, num(s, "rw") ? C_OK : C_WARN);

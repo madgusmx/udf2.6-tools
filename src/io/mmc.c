@@ -125,6 +125,31 @@ const char *udf_mmc_profile_name(uint16_t p)
     }
 }
 
+void udf_mmc_drive_name(int fd, char *out, size_t n)
+{
+    static const struct { uint8_t at, len; } f[3] = { { 8, 8 }, { 16, 16 }, { 32, 4 } };
+    uint8_t cdb[6] = { 0x12, 0, 0, 0, 36, 0 }, r[36];
+    size_t o = 0;
+    memset(r, 0, sizeof(r));
+    out[0] = 0;
+    if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, sizeof(r), MMC_TIMEOUT, NULL))
+        return;
+    for (int i = 0; i < 3; i++)
+        for (unsigned k = 0; k < f[i].len; k++) {
+            uint8_t c = r[f[i].at + k];
+            bool blank = c <= ' ' || c > '~';
+            if (blank || !k) {                      /* one space between words, none at the ends */
+                if (o && out[o - 1] != ' ' && o + 1 < n)
+                    out[o++] = ' ';
+            }
+            if (!blank && o + 1 < n)
+                out[o++] = (char)c;
+        }
+    while (o && out[o - 1] == ' ')
+        o--;
+    out[o] = 0;
+}
+
 /* GET CONFIGURATION, one feature (RT = 2): is it current? */
 static bool feature_current(int fd, uint16_t feature)
 {

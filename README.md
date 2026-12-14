@@ -248,10 +248,11 @@ Slimtype (USB), most of them handed to a virtual machine:
 
 ✅ passed with a real disc · 🔜 not tried yet, or not finished: nothing is claimed about it.
 
-A worn DVD-RW may be worth a full format (`udf-drive --format-full`, or
-`dvd+rw-format -force=full`; up to an hour): one that gave read errors at its
-beginning, where every quick format writes, took 429 MB afterwards that read
-back right. Do not keep anything important on it.
+A worn DVD-RW may recover when its bad stretch is written again: try a full
+format (`udf-drive --format-full`, or `dvd+rw-format -force=full`; up to an
+hour), then `mkudf26`. One that gave read errors near its beginning was read
+there again after a full format, not even finished, a new file system and some
+hundreds of MB written. Do not keep anything important on such a disc.
 
 Damaged areas: `mkudf26` tests the surface of a rewritable disc and sets
 damaged stretches aside; a write that fails is verified, moved elsewhere and

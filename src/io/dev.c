@@ -347,6 +347,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
                 return err;
             }
         }
+        udf_mmc_drive_name(fd, dev->drive, sizeof(dev->drive));
         dev->write_unit = m->write_unit ? m->write_unit : 1;
         dev->align_shift = (dev->write_unit - m->align_base % dev->write_unit) % dev->write_unit;
         /* Size: what the drive can read, or for a DVD-RW in restricted
@@ -1142,6 +1143,9 @@ static int try_reopen(udf_dev_t *dev)
         }
         dup2(fd, dev->fd);
         close(fd);
+        snprintf(dev->node, sizeof(dev->node), "%s", i >= 0 ? p : "");
+        if (dev->kind == UDF_DEV_OPTICAL)
+            udf_mmc_drive_name(dev->fd, dev->drive, sizeof(dev->drive));
         if (i >= 0)
             fprintf(stderr, "udf: the disc is now in %s\n", p);
         return 0;

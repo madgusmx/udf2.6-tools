@@ -97,6 +97,9 @@ int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf
 /* Fill *info for the medium in the drive. Returns 0 or a negative errno. */
 int udf_mmc_probe(int fd, udf_mmc_info_t *info);
 
+/* "HL-DT-ST BD-RE BP40N GP01": the drive, as it names itself ("" if it does not). */
+void udf_mmc_drive_name(int fd, char *out, size_t n);
+
 /* Name of a profile, e.g. "BD-RE" ("unknown" if not known). */
 const char *udf_mmc_profile_name(uint16_t profile);
 

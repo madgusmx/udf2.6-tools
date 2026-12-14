@@ -106,6 +106,8 @@ typedef struct udf_dev {
      * waited for, at its path or in another drive, recognized by the
      * fingerprint of its primary volume descriptor; then work goes on. */
     char           *path;           /* as opened */
+    char            node[24];       /* where the disc is now, when it came back elsewhere ("": at path) */
+    char            drive[48];      /* optical: the drive, as it names itself */
     pthread_mutex_t absent_mu;
     bool            absent_mu_ok;
     atomic_bool     absent;         /* released, waiting for the medium */
