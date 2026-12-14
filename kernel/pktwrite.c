@@ -507,6 +507,58 @@ static int pw_cd_fixed_packets(struct pw_dev *pw, u8 *buf)
 	return pw_mmc(pw, sel, sizeof(sel), true, buf, 8 + plen);
 }
 
+/*
+ * The optical drives: those of the SCSI layer (srN: SATA, USB and, since 2007
+ * or so, IDE too) and, before Linux 5.14, those of the old IDE layer (hdX, by
+ * ide-cd), whose numbers they share with the hard disks on those cables.
+ * Both take the same commands the same way.
+ */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
+#define PW_IDE
+#define PW_IDE_UNITS 20                 /* ten cables, two drives in each */
+static const u8 pw_ide_majors[PW_IDE_UNITS / 2] = {
+	IDE0_MAJOR, IDE1_MAJOR, IDE2_MAJOR, IDE3_MAJOR, IDE4_MAJOR,
+	IDE5_MAJOR, IDE6_MAJOR, IDE7_MAJOR, IDE8_MAJOR, IDE9_MAJOR
+};
+#else
+#define PW_IDE_UNITS 0
+#endif
+
+/* the number may be an optical drive's: pw_optical() says, once open */
+static bool pw_optical_number(dev_t d)
+{
+#ifdef PW_IDE
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(pw_ide_majors); i++)
+		if (MAJOR(d) == pw_ide_majors[i])
+			return MINOR(d) % 64 == 0;      /* (not a partition) */
+#endif
+	return MAJOR(d) == SCSI_CDROM_MAJOR;
+}
+
+static bool pw_optical(struct block_device *bdev)
+{
+	if (MAJOR(bdev->bd_dev) == SCSI_CDROM_MAJOR)
+		return true;
+#ifdef PW_IDE
+	return pw_optical_number(bdev->bd_dev) && (bdev->bd_disk->flags & GENHD_FL_CD);
+#else
+	return false;
+#endif
+}
+
+/* every place an optical drive can be in: srN, then hdX */
+#define PW_DRIVES (32 + PW_IDE_UNITS)
+static dev_t pw_drive_number(int i)
+{
+#ifdef PW_IDE
+	if (i >= 32)
+		return MKDEV(pw_ide_majors[(i - 32) / 2], (i - 32) % 2 * 64);
+#endif
+	return MKDEV(SCSI_CDROM_MAJOR, i);
+}
+
 int udf26_pkt_profile(struct block_device *bdev)
 {
 	u8 cfg[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };            /* GET CONFIGURATION */
@@ -514,7 +566,7 @@ int udf26_pkt_profile(struct block_device *bdev)
 	u8 *buf;
 	int r;
 
-	if (MAJOR(bdev->bd_dev) != SCSI_CDROM_MAJOR)
+	if (!pw_optical(bdev))
 		return -ENOTTY;
 	pw = kzalloc(sizeof(*pw), GFP_KERNEL);
 	buf = kzalloc(8, GFP_KERNEL);
@@ -817,7 +869,7 @@ static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev,
 
 	for (again = 0; again < 2; again++) {
 		f = u26_lower_open(path, dev, mode, pw);
-		if (IS_ERR(f) || MAJOR(u26_lower_bdev(f)->bd_dev) != SCSI_CDROM_MAJOR)
+		if (IS_ERR(f) || !pw_optical(u26_lower_bdev(f)))
 			return f;
 		pw->lower = u26_lower_bdev(f);
 		for (i = 0; i < 60; i++) {      /* becoming ready: up to 30 s */
@@ -832,6 +884,10 @@ static u26_lower_t pw_open_lower(struct pw_dev *pw, const char *path, dev_t dev,
 		    (u64)(be32_at(r) + 1ULL) * (PW_BS >> SECTOR_SHIFT) > bdev_nr_sectors(pw->lower) && !again) {
 			pr_info("pktwrite: %s: the cdrom layer has %llu blocks, the disc %u: reading its size again\n",
 				u26_bdev_name(pw->lower, name), (unsigned long long)bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT), be32_at(r) + 1);
+#ifdef PW_IDE
+			if (MAJOR(pw->lower->bd_dev) != SCSI_CDROM_MAJOR)
+				set_capacity(pw->lower->bd_disk, (sector_t)(be32_at(r) + 1ULL) * (PW_BS >> SECTOR_SHIFT));
+#endif
 			u26_force_media_change(pw->lower->bd_disk);
 			kfree(r);
 			pw->lower = saved;
@@ -891,18 +947,18 @@ static int pw_reopen(struct pw_dev *pw)
 
 	if (!b)
 		return -ENOMEM;
-	for (i = -1; i < 32; i++) {
+	for (i = -1; i < PW_DRIVES; i++) {
 		u26_lower_t f;
 		struct block_device *bdev;
 		unsigned int packet = pw->packet, offset = pw->offset;
 
 		if (i >= 0 && (pw->plain || !pw->ident))
 			break;                  /* another drive: optical, with a fingerprint */
-		f = pw_open_lower(pw, i < 0 ? pw->path : NULL, MKDEV(SCSI_CDROM_MAJOR, i < 0 ? 0 : i), mode);
+		f = pw_open_lower(pw, i < 0 ? pw->path : NULL, i < 0 ? 0 : pw_drive_number(i), mode);
 		if (IS_ERR(f))
 			continue;
 		bdev = u26_lower_bdev(f);
-		if ((!pw->plain && MAJOR(bdev->bd_dev) != SCSI_CDROM_MAJOR) ||
+		if ((!pw->plain && !pw_optical(bdev)) ||
 		    (pw->ident && (pw_read_block(pw, bdev, pw->ident_lba, b) || memcmp(b, pw->ident, PW_BS)))) {
 			u26_lower_close(f, mode, pw);
 			continue;
@@ -1667,9 +1723,10 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 	pw->lower = u26_lower_bdev(pw->lower_file);
 	u26_bdev_name(pw->lower, pw->lower_name);
 	err = -ENOTTY;
-	if (MAJOR(pw->lower->bd_dev) != SCSI_CDROM_MAJOR) {
+	if (!pw_optical(pw->lower)) {
 		if (!crypt) {
-			pr_err("pktwrite: %s is not an optical drive (sr)\n", pw->lower_name);
+			if (!automatic)
+				pr_err("pktwrite: %s is not an optical drive\n", pw->lower_name);
 			goto fail;
 		}
 		if (bdev_logical_block_size(pw->lower) > PW_BS) {
@@ -1979,7 +2036,7 @@ int udf26_pkt_attach(const char *path, dev_t *devt, const struct udf26_crypt *cr
 	dev_t d = 0;
 	int err;
 
-	if (u26_lookup_bdev(path, &d) || (!crypt && MAJOR(d) != SCSI_CDROM_MAJOR))
+	if (u26_lookup_bdev(path, &d) || (!crypt && !pw_optical_number(d)))
 		return -ENODEV;
 	pw_reap_now();
 	mutex_lock(&pw_ctl);

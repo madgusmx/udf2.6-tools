@@ -913,8 +913,11 @@ static inline void u26_lower_close(u26_lower_t h, blk_mode_t mode, void *holder)
 /* 6.6: disk_force_media_change takes only the disk; before 5.15 there is none:
  * the SCSI device says so at the next look (sr_check_events) */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
-#define u26_force_media_change(disk) \
-	do { ((struct scsi_device *)(disk)->queue->queuedata)->changed = 1; } while (0)
+#include <linux/major.h>
+#define u26_force_media_change(disk) do { \
+	if ((disk)->major == SCSI_CDROM_MAJOR) \
+		((struct scsi_device *)(disk)->queue->queuedata)->changed = 1; \
+} while (0)
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
 #define u26_force_media_change(disk) disk_force_media_change(disk, DISK_EVENT_MEDIA_CHANGE)
 #else

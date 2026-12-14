@@ -180,14 +180,39 @@ static unsigned read_uint(const char *path)
 static unsigned win_xfer_kb;          /* the adapter's, from udf_win_classify */
 static unsigned hw_sectors_kb(dev_t rdev) { (void)rdev; return win_xfer_kb; }
 #else
+/* The kernel's name of the optical drive with this number: "srN", or "hdX" of
+ * the IDE layer Linux had before 5.14 (ide-cd; the hard disks on those cables
+ * share the numbers: /proc/ide says what each one is). False: none. */
+static bool optical_name(dev_t rdev, char name[16])
+{
+    static const unsigned char ide[] = { 3, 22, 33, 34, 56, 57, 88, 89, 90, 91 };
+    if (major(rdev) == SCSI_MAJOR_CDROM) {
+        snprintf(name, 16, "sr%u", (unsigned)minor(rdev));
+        return true;
+    }
+    for (unsigned i = 0; i < sizeof(ide); i++) {
+        if (major(rdev) != ide[i] || minor(rdev) % 64 || minor(rdev) > 64)
+            continue;
+        char p[32], media[16] = "";
+        snprintf(name, 16, "hd%c", (char)('a' + 2 * i + minor(rdev) / 64));
+        snprintf(p, sizeof(p), "/proc/ide/%s/media", name);
+        FILE *f = fopen(p, "r");
+        bool cd = f && fgets(media, sizeof(media), f) && !strncmp(media, "cdrom", 5);
+        if (f)
+            fclose(f);
+        return cd;
+    }
+    return false;
+}
+
 static unsigned hw_sectors_kb(dev_t rdev)
 {
-    char p[512];
+    char p[512], name[16];
     if (major(rdev) != SCSI_MAJOR_SG) {
         snprintf(p, sizeof(p), "/sys/dev/block/%u:%u/queue/max_hw_sectors_kb", major(rdev), minor(rdev));
         unsigned v = read_uint(p);
-        if (!v && major(rdev) == SCSI_MAJOR_CDROM) {        /* Linux before 2.6.27 has no /sys/dev */
-            snprintf(p, sizeof(p), "/sys/block/sr%u/queue/max_hw_sectors_kb", minor(rdev));
+        if (!v && optical_name(rdev, name)) {        /* Linux before 2.6.27 has no /sys/dev */
+            snprintf(p, sizeof(p), "/sys/block/%s/queue/max_hw_sectors_kb", name);
             v = read_uint(p);
         }
         return v;
@@ -262,7 +287,8 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
     }
 #else
     if (S_ISBLK(st.st_mode)) {
-        if (major(st.st_rdev) == SCSI_MAJOR_CDROM) {
+        char drive[16];
+        if (optical_name(st.st_rdev, drive)) {
             dev->kind = UDF_DEV_OPTICAL;            /* size from the drive, below */
         } else if (ioctl(fd, BLKGETSIZE64, &bytes) < 0) {
             int err = -errno;
@@ -1023,13 +1049,16 @@ static int try_reopen(udf_dev_t *dev)
 {
     if (dev->sim_gone_s && mono_ns() < dev->sim_gone_until)
         return -ENODEV;
-    char cand[24];
-    for (int i = -1; i < 64; i++) {
+    char cand[24], drive[16];
+    for (int i = -1; i < 84; i++) {
         const char *p = dev->path;
         if (i >= 0) {
             if (dev->kind != UDF_DEV_OPTICAL)
                 break;
-            snprintf(cand, sizeof(cand), i < 32 ? "/dev/sr%d" : "/dev/scd%d", i % 32);  /* (scdN: before 2010) */
+            if (i < 64)
+                snprintf(cand, sizeof(cand), i < 32 ? "/dev/sr%d" : "/dev/scd%d", i % 32);  /* (scdN: before 2010) */
+            else
+                snprintf(cand, sizeof(cand), "/dev/hd%c", 'a' + i - 64);                    /* (ide-cd) */
             p = cand;
         }
         int fd = open(p, (dev->read_only || dev->kind == UDF_DEV_OPTICAL ? O_RDONLY : O_RDWR) |
@@ -1042,7 +1071,7 @@ static int try_reopen(udf_dev_t *dev)
         if (ok && dev->kind == UDF_DEV_OPTICAL) {
             wait_ready(fd, 60);
             memset(&m, 0, sizeof(m));
-            ok = S_ISBLK(st.st_mode) && major(st.st_rdev) == SCSI_MAJOR_CDROM &&
+            ok = S_ISBLK(st.st_mode) && optical_name(st.st_rdev, drive) &&
                  udf_mmc_probe(fd, &m) == 0 && m.profile != MMC_PROF_NONE;
         }
         if (ok && i >= 0 && !dev->have_ident)
@@ -1796,15 +1825,12 @@ int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_param
 /* ---- the kernel's view of an optical disc after it changed ---- */
 
 #ifndef _WIN32
-/* "srN", the kernel's name of an optical drive, whatever its node is called
- * (/dev/scdN in systems of before 2010). False: PATH is none. */
+/* The kernel's name of an optical drive (srN, hdX), whatever its node is
+ * called (/dev/scdN in systems of before 2010). False: PATH is none. */
 static bool sr_of(const char *path, char *name)
 {
     struct stat st;
-    if (stat(path, &st) < 0 || !S_ISBLK(st.st_mode) || major(st.st_rdev) != SCSI_MAJOR_CDROM)
-        return false;
-    snprintf(name, 16, "sr%u", minor(st.st_rdev));
-    return true;
+    return stat(path, &st) == 0 && S_ISBLK(st.st_mode) && optical_name(st.st_rdev, name);
 }
 #endif
 

@@ -369,6 +369,20 @@ static const char *mount_hint(const char *mnt)
     return " (see dmesg)";
 }
 
+/* mount(2); what cannot be written (a CD-ROM, a finished disc, a disk with its
+ * write protection on) is mounted read-only, as mount(8) does by itself */
+static int mount_rw_or_ro(const char *dev, const char *mnt, unsigned long flags, const char *data)
+{
+    if (mount(dev, mnt, "udf26", flags, data) == 0)
+        return 0;
+    if ((errno != EROFS && errno != EACCES) || (flags & MS_RDONLY))
+        return -1;
+    if (mount(dev, mnt, "udf26", flags | MS_RDONLY, data))
+        return -1;
+    fprintf(stderr, "%s: %s cannot be written: mounted read-only\n", prog, dev);
+    return 0;
+}
+
 static int mount_one(const char *dev, const char *mnt, const char *opts, char *keyfile, int helper)
 {
     unsigned long flags = 0;
@@ -380,7 +394,7 @@ static int mount_one(const char *dev, const char *mnt, const char *opts, char *k
             fprintf(stderr, "%s: %s is not encrypted (mount it with mount -t udf26)\n", prog, dev);
             return 1;
         }
-        if (mount(dev, mnt, "udf26", flags, data[0] ? data : NULL)) {
+        if (mount_rw_or_ro(dev, mnt, flags, data[0] ? data : NULL)) {
             int e = errno;
             fprintf(stderr, "%s: cannot mount %s on %s: %s%s\n", prog, dev, mnt, strerror(e),
                     mount_hint(mnt));
@@ -438,7 +452,7 @@ static int mount_one(const char *dev, const char *mnt, const char *opts, char *k
     }
     if (!nokeys)
         snprintf(all, sizeof(all), "key=%s%s%s", desc, data[0] ? "," : "", data);
-    int err = mount(dev, mnt, "udf26", flags, all);
+    int err = mount_rw_or_ro(dev, mnt, flags, all);
     int e = errno;
     if (nokeys)
         udf_crypt_wipe(all, sizeof(all));

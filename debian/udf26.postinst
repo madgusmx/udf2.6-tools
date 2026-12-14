@@ -20,9 +20,20 @@ build_programs() {
         exit 1
     fi
     mkdir -p /usr/lib/udf26/bin
-    for p in udf26fs tools/mkudf26 tools/udf-drive tools/udf-inspect tools/udf26-unlock tools/udf26top tools/fsck.udf26; do
+    for p in tools/mkudf26 tools/udf-drive tools/udf-inspect tools/udf26-unlock tools/udf26top tools/fsck.udf26; do
         install -m 755 -s "$work/bin/$p" /usr/lib/udf26/bin/
     done
+    if [ -x "$work/bin/udf26fs" ]; then
+        install -m 755 -s "$work/bin/udf26fs" /usr/lib/udf26/bin/
+    else                                # Debian 3.1: its libfuse is older than udf26fs takes
+        cat > /usr/lib/udf26/bin/udf26fs <<'NOFUSE'
+#!/bin/sh
+echo "udf26fs: this system's libfuse is older than 2.5; use the kernel module instead:" >&2
+echo "  mount -t udf26 /dev/DRIVE /mnt        (an image: mount -t udf26 -o loop FILE /mnt)" >&2
+exit 1
+NOFUSE
+        chmod 755 /usr/lib/udf26/bin/udf26fs
+    fi
     rm -rf "$work/obj"
     echo "udf26: programs built: udf26fs, mkudf26, udf-drive, udf-inspect, udf26-unlock (mount.udf26), udf26top, fsck.udf26"
 }
@@ -37,10 +48,10 @@ add_repository() {
     [ -e "$mark" ] && return 0
     # (VERSION_CODENAME came with Debian 9; before, VERSION="8 (jessie)")
     codename=$([ -r /etc/os-release ] && . /etc/os-release; c=${VERSION#*\(}; echo "${VERSION_CODENAME:-${c%\)*}}")
-    [ -n "$codename" ] || case $(cat /etc/debian_version 2>/dev/null) in 6.*) codename=squeeze ;; 5.*) codename=lenny ;; 4.*) codename=etch ;; esac     # (no os-release)
+    [ -n "$codename" ] || case $(cat /etc/debian_version 2>/dev/null) in 6.*) codename=squeeze ;; 5.*) codename=lenny ;; 4.*) codename=etch ;; 3.1*) codename=sarge ;; esac     # (no os-release)
     old=0
     case "$codename" in
-        jessie|wheezy|squeeze|lenny|etch) old=1; list=/etc/apt/sources.list.d/cdrecord-net.list ;;
+        jessie|wheezy|squeeze|lenny|etch|sarge) old=1; list=/etc/apt/sources.list.d/cdrecord-net.list ;;
         stretch|buster|bullseye|bookworm|trixie) ;;
         kali-rolling) codename=trixie ;;
         *) echo "udf26: no package repository for '${codename:-this system}' yet"; return 0 ;;
