@@ -37,10 +37,18 @@ static inline uint64_t udf_atomic8(volatile void *vp, int store, uint64_t add, u
     __sync_lock_release(&udf_atomic8_lock);
     return was;
 }
+#if __GNUC__ == 3 && __GNUC_MINOR__ < 1                          /* (SuSE 8.0) */
+#define UDF_A8V(p, yes, no) (sizeof((p)->v) == 8 ? yes : no)
+#define UDF_A8(p, yes, no) ((__typeof__((p)->v))UDF_A8V(p, yes, no))
+#else
 #define UDF_A8(p, yes, no) __builtin_choose_expr(sizeof((p)->v) == 8, yes, no)
+#endif
 #else
 #define UDF_A8(p, yes, no) (no)
 #define udf_atomic8(p, store, add, x) 0
+#endif
+#ifndef UDF_A8V
+#define UDF_A8V UDF_A8
 #endif
 #define UDF_AP(p) ((volatile void *)(uintptr_t)&(p)->v)         /* (also from what is const here) */
 #define UDF_AT(p) __typeof__(&(p)->v)
@@ -52,7 +60,7 @@ static inline uint64_t udf_atomic8(volatile void *vp, int store, uint64_t add, u
 #define atomic_fetch_sub(p, n) \
     UDF_A8(p, udf_atomic8(UDF_AP(p), 0, -(uint64_t)(n), 0), __sync_fetch_and_sub(&(p)->v, (n)))
 #define atomic_store(p, x) \
-    UDF_A8(p, (void)udf_atomic8(UDF_AP(p), 1, 0, (uint64_t)(x)), (void)udf_xchg(p, x))
+    UDF_A8V(p, (void)udf_atomic8(UDF_AP(p), 1, 0, (uint64_t)(x)), (void)udf_xchg(p, x))
 /* (__sync_lock_test_and_set is an exchange on x86; a barrier before it makes it one everywhere) */
 #define udf_xchg(p, x) (__sync_synchronize(), __sync_lock_test_and_set(&(p)->v, (x)))
 #define atomic_fetch_add_explicit(p, n, order) atomic_fetch_add(p, n)

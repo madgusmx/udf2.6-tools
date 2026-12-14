@@ -710,13 +710,17 @@ static int flush(struct pkt *p)
 		if (step == 1)
 			b = NULL;
 		if (!check(p, no, a, b, (packets - ++seen) * p->plen * SECT)) {
+			int n = 4;                      /* a worn spot often takes the data at the second or third */
+
 			again++;
-			err = put(p, no) || record(p) || !check(p, no, a, b, 0);
+			do {
+				err = put(p, no) || record(p) || !check(p, no, a, b, 0);
+			} while (err && --n && !p->gone);
 		}
 		at = no + step;
 	}
 	if (again)
-		printk(KERN_NOTICE "udf26: %u of %u packets were written twice\n", again, packets);
+		printk(KERN_NOTICE "udf26: %u of %u packets were written again\n", again, packets);
 	if (err) {
 		printk(KERN_ERR "udf26: the disc could not be written (sense %x)\n", p->sense);
 		if (p->gone || ++p->failed >= 3) {      /* not for ever: what could not be written is lost */

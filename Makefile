@@ -11,6 +11,10 @@ VERSION := 0.5.22
 
 # Compiler and tools
 CC := gcc
+# (SuSE 8.0 and 7.3: their gcc is 2.95, too old for C99, with a gcc 3.0 in the package gcc30)
+ifneq ($(filter 2.%,$(shell $(CC) -dumpversion 2>/dev/null)),)
+CC := $(firstword $(wildcard /opt/experimental/bin/gcc /usr/bin/gcc-3.0 /usr/bin/gcc30) gcc)
+endif
 AR := ar
 LD := $(CC)
 INSTALL := install
@@ -33,7 +37,7 @@ MANDIR := $(PREFIX)/share/man
 DOCDIR := $(PREFIX)/share/doc/$(PROJECT_NAME)
 
 # pkg-config for FUSE
-PKG_CONFIG ?= pkg-config
+PKG_CONFIG ?= $(shell command -v pkg-config >/dev/null 2>&1 && echo pkg-config || echo false)
 # libfuse 3, or 2 (2.5 on) where there is no other (Debian 9 and older)
 FUSE_PKG := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 

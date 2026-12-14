@@ -1443,27 +1443,31 @@ static int pw_verify_packet(struct pw_dev *pw, struct pw_packet *p)
 	return 0;
 }
 
-/* A packet that failed to write or to verify: written once more, then
- * verified. -ENOMEDIUM: the disc went away meanwhile (the packet is kept). */
+#define PW_REWRITES 4           /* a worn spot of a disc often takes the data at the second or third */
+
+/* A packet that failed to write or to verify: written again, PW_REWRITES
+ * times at most, each time verified. -ENOMEDIUM: the disc went away meanwhile (the packet is kept). */
 static int pw_retry_packet(struct pw_dev *pw, struct pw_packet *p)
 {
-	int err;
+	int err, n = 0;
 
-	pw->rewrites++;
-	err = pw_write_pages(pw, p);
-	pw->need_sync = true;
-	if (!err && pkt_verify && !pw->no_verify) {
-		err = pw_sync_lower(pw);
-		if (!err)
-			err = pw_verify_packet(pw, p);
-		if (err > 0)
-			err = 0;
-	}
-	if (err && pw_gone(pw))
-		return -ENOMEDIUM;
+	do {
+		pw->rewrites++;
+		err = pw_write_pages(pw, p);
+		pw->need_sync = true;
+		if (!err && pkt_verify && !pw->no_verify) {
+			err = pw_sync_lower(pw);
+			if (!err)
+				err = pw_verify_packet(pw, p);
+			if (err > 0)
+				err = 0;
+		}
+		if (err && pw_gone(pw))
+			return -ENOMEDIUM;
+	} while (err && ++n < PW_REWRITES);
 	if (err) {
-		pr_err("pktwrite: %s: the packet at block %llu could not be written (twice): its data is lost\n",
-		       pw->lower_name, p->lba);
+		pr_err("pktwrite: %s: the packet at block %llu could not be written (%d times): its data is lost\n",
+		       pw->lower_name, p->lba, n + 1);
 		pw->error = -EIO;
 	} else {
 		pr_info("pktwrite: %s: the packet at block %llu was written again and is good\n",
