@@ -68,7 +68,7 @@ Anywhere else, build from source (see [Building](#building)).
 | System | Kernel | 64-bit | 32-bit | udf26fs | Module | Real discs | Status |
 |--------------|--------|:------:|:------:|:-------:|:------:|:----------:|--------|
 | Debian 13 trixie | 6.12 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
-| Debian 12 bookworm | 6.1 | ✅ | ✅ | ✅ | ✅ | 🔜 | ready, tested on images (VMs) |
+| Debian 12 bookworm | 6.1 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB) |
 | Debian 11 bullseye | 5.10 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB) |
 | Debian 10 buster | 4.19 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB) |
 | Debian 9 stretch | 4.9 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.9; 32-bit: from version 0.5.22 |

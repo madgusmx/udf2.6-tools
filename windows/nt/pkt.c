@@ -287,6 +287,18 @@ static NTSTATUS cd_packets(struct vcb *v, u8 *b)
 	return scsi(v, set, 10, 2, b, 8 + n, 30, &sense);
 }
 
+/* The sector after the last one of the volume's partitions */
+static u64 volume_end(struct vcb *v)
+{
+	u64 end = 0;
+	int i;
+
+	for (i = 0; i < v->vol.npmaps; i++)
+		if ((u64)v->vol.pmaps[i].start + v->vol.pmaps[i].length > end)
+			end = (u64)v->vol.pmaps[i].start + v->vol.pmaps[i].length;
+	return end * (v->vol.bs / v->sector);
+}
+
 /* What is in the drive, and how it is written: v->plen, v->pskew. */
 static NTSTATUS probe(struct vcb *v, u8 *b)
 {
@@ -310,8 +322,9 @@ static NTSTATUS probe(struct vcb *v, u8 *b)
 	      fixed ? "fixed " : "", size, start, left);
 	switch (v->profile) {
 	case 0x13:                                      /* DVD-RW, restricted overwrite */
-		if (left)
-			return STATUS_NOT_SUPPORTED;    /* quick format: written in order up to its end */
+		/* quick format: written in order up to its end; closed, it ends where it was written */
+		if (left || size < volume_end(v))
+			return STATUS_NOT_SUPPORTED;
 		v->plen = fixed && size ? size : 16;
 		break;
 	case 0x0A:                                      /* CD-RW */
