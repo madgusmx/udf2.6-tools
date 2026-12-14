@@ -61,6 +61,15 @@
 #include "udf_crypt.h"
 #include "udf_dev.h"
 
+#ifndef SYS_add_key             /* (headers before Linux 2.6.10; the kernel says ENOSYS) */
+#ifdef __x86_64__
+#define SYS_add_key 248
+#define SYS_keyctl  250
+#else
+#define SYS_add_key 286
+#define SYS_keyctl  288
+#endif
+#endif
 #define KEY_SPEC_PROCESS_KEYRING (-2)
 #define KEYCTL_INVALIDATE 21
 #define KEYCTL_REVOKE 3
@@ -415,15 +424,25 @@ static int mount_one(const char *dev, const char *mnt, const char *opts, char *k
         if (key >= 0)
             syscall(SYS_keyctl, KEYCTL_SETPERM, key, KEY_POS_VIEW_SEARCH_SETATTR);
     }
+    int nokeys = key < 0 && errno == ENOSYS;    /* before Linux 2.6.10: in the call itself */
+    if (nokeys) {
+        int n = snprintf(all, sizeof(all), "key=hex:");
+        for (size_t i = 0; i < sizeof(kb); i++)
+            n += snprintf(all + n, sizeof(all) - n, "%02x", ((unsigned char *)&kb)[i]);
+        snprintf(all + n, sizeof(all) - n, "%s%s", data[0] ? "," : "", data);
+    }
     udf_crypt_wipe(&kb, sizeof(kb));
-    if (key < 0) {
+    if (key < 0 && !nokeys) {
         fprintf(stderr, "%s: cannot hand the key to the kernel: %s\n", prog, strerror(errno));
         return 32;
     }
-    snprintf(all, sizeof(all), "key=%s%s%s", desc, data[0] ? "," : "", data);
+    if (!nokeys)
+        snprintf(all, sizeof(all), "key=%s%s%s", desc, data[0] ? "," : "", data);
     int err = mount(dev, mnt, "udf26", flags, all);
     int e = errno;
-    if (syscall(SYS_keyctl, KEYCTL_INVALIDATE, key) < 0)
+    if (nokeys)
+        udf_crypt_wipe(all, sizeof(all));
+    else if (syscall(SYS_keyctl, KEYCTL_INVALIDATE, key) < 0)
         syscall(SYS_keyctl, KEYCTL_REVOKE, key);        /* before 3.5 */
     if (err) {
         fprintf(stderr, "%s: cannot mount %s on %s: %s%s\n", prog, dev, mnt, strerror(e),

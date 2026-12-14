@@ -105,12 +105,12 @@ void udf26_set_ops(struct inode *in)
 	case U26_FT_DIR:
 	case U26_FT_STREAMDIR:
 		in->i_op = U26_OPS(&udf26_dir_iops);
-		in->i_fop = &udf26_dir_ops;
-		in->i_mapping->a_ops = &udf26_aops;
+		in->i_fop = U26_FOPS(&udf26_dir_ops);
+		in->i_mapping->a_ops = U26_FOPS(&udf26_aops);
 		break;
 	case U26_FT_SYMLINK:
 		in->i_op = U26_OPS(&udf26_symlink_iops);
-		in->i_mapping->a_ops = &udf26_aops;
+		in->i_mapping->a_ops = U26_FOPS(&udf26_aops);
 		break;
 	case U26_FT_BLOCKDEV:
 	case U26_FT_CHARDEV:
@@ -119,8 +119,8 @@ void udf26_set_ops(struct inode *in)
 		break;
 	default:
 		in->i_op = U26_OPS(&udf26_file_iops);
-		in->i_fop = &udf26_file_ops;
-		in->i_mapping->a_ops = &udf26_aops;
+		in->i_fop = U26_FOPS(&udf26_file_ops);
+		in->i_mapping->a_ops = U26_FOPS(&udf26_aops);
 		break;
 	}
 }
@@ -626,6 +626,7 @@ static int udf26_prepare_write(struct file *file, struct page *page, unsigned in
 
 	if (UDF26_I(in)->node.readonly)
 		return -EOPNOTSUPP;
+#ifndef U26_UNEMBED_FIRST
 	if (READ_ONCE(UDF26_I(in)->node.inicb)) {
 		unlock_page(page);              /* the contents go out through page 0, which may be this one */
 		err = unembed(in);
@@ -634,6 +635,7 @@ static int udf26_prepare_write(struct file *file, struct page *page, unsigned in
 		lock_page(page);
 		return err;
 	}
+#endif
 	err = block_prepare_write(page, from, to, udf26_get_block);
 	if (err) {                              /* (the caller cuts the pages past the size) */
 		mutex_lock(&sbi->lock);
@@ -694,7 +696,8 @@ const struct address_space_operations udf26_aops = {
 	.set_page_dirty      = __set_page_dirty_buffers,
 	.invalidatepage      = block_invalidatepage,
 #endif
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
+#if defined(U26_NO_MIGRATEPAGE)
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
 	.migrate_folio       = buffer_migrate_folio,
 #else
 	.migratepage         = buffer_migrate_page,
@@ -793,14 +796,29 @@ static int udf26_mmap(struct file *file, struct vm_area_struct *vma)
 	return generic_file_mmap(file, vma);
 }
 
+#ifdef U26_UNEMBED_FIRST
+/* before 2.6.16: a page cannot be let go once it is given to be written */
+static ssize_t udf26_write(struct file *file, const char __user *buf, size_t n, loff_t *pos)
+{
+	int err = UDF26_I(file_inode(file))->node.readonly ? -EOPNOTSUPP : unembed(file_inode(file));
+
+	return err ? err : generic_file_write(file, buf, n, pos);
+}
+#endif
+
 const struct file_operations udf26_file_ops = {
 	.llseek       = generic_file_llseek,
 #ifdef U26_SYNC_READ_WRITE
 #ifdef U26_AIO_READ_WRITE
+#ifdef U26_UNEMBED_FIRST
+	.read         = generic_file_read,
+	.write        = udf26_write,
+#else
 	.read         = do_sync_read,
 	.write        = do_sync_write,
 	.aio_read     = generic_file_aio_read,
 	.aio_write    = generic_file_aio_write,
+#endif
 #else
 	.read         = new_sync_read,
 	.write        = new_sync_write,
@@ -818,11 +836,13 @@ const struct file_operations udf26_file_ops = {
 #ifdef U26_SENDFILE
 	.sendfile     = generic_file_sendfile,      /* what a loop device reads with */
 #endif
+#ifndef U26_NO_SPLICE
 	.splice_read  = filemap_splice_read,
 #ifdef U26_AIO_READ_WRITE
 	.splice_write = generic_file_splice_write,
 #else
 	.splice_write = iter_file_splice_write,
+#endif
 #endif
 };
 
@@ -851,7 +871,12 @@ const struct inode_operations udf26_file_iops = {
 
 /* 4.5: get_link; from 4.2 on what is followed is returned, before put in the nameidata */
 #ifdef U26_FOLLOW_LINK
-#ifdef U26_NO_I_LINK
+#ifdef U26_FOLLOW_LINK_INT
+static int udf26_follow_link(struct dentry *de, struct nameidata *nd)
+{
+	return nd_set_link(nd, u26_link(d_inode(de))), 0;
+}
+#elif defined(U26_NO_I_LINK)
 static void *udf26_follow_link(struct dentry *de, struct nameidata *nd)
 {
 	nd_set_link(nd, u26_link(d_inode(de)));

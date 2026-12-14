@@ -46,9 +46,10 @@ INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
 
 # Base compiler flags (gcc before 4.7, Debian 6 and older: no C11; what is used of it is in gnu99 there)
 STD := $(shell echo 'int x;' | $(CC) -std=c11 -fsyntax-only -x c - >/dev/null 2>&1 && echo c11 || echo gnu99)
-CFLAGS := -std=$(STD) -Wall -Wextra -pedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
+WEXTRA := $(shell echo 'int x;' | $(CC) -Wextra -fsyntax-only -x c - >/dev/null 2>&1 && echo -Wextra)      # (gcc 3.4)
+CFLAGS := -std=$(STD) -Wall $(WEXTRA) -pedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
 ifeq ($(STD),gnu99)
-CFLAGS += -Wno-missing-field-initializers -Wno-unused-value      # (those compilers warn of {0}, of named members and of an atomic_fetch_sub alone)
+CFLAGS += $(shell echo 'int x;' | $(CC) -Wno-missing-field-initializers -fsyntax-only -x c - >/dev/null 2>&1 && echo -Wno-missing-field-initializers) -Wno-unused-value      # (those compilers warn of {0}, of named members and of an atomic_fetch_sub alone)
 endif
 CFLAGS += $(INCLUDES)
 CFLAGS += -DUDF_VERSION='"$(VERSION)"'
@@ -63,7 +64,7 @@ endif
 
 # and accept4, pipe2, SOCK_CLOEXEC for glibc before 2.10 (Debian 5 and older)
 ifeq ($(shell printf '$(HASH)include <sys/socket.h>\nint x = SOCK_CLOEXEC;\n' | $(CC) -D_GNU_SOURCE -fsyntax-only -x c - >/dev/null 2>&1 && echo yes),)
-CFLAGS += -include $(INC_DIR)/compat/oldlibc.h
+CFLAGS += -include $(INC_DIR)/compat/oldlibc.h $(shell grep -qs pthread_condattr_setclock /usr/include/pthread.h /usr/include/nptl/pthread.h || echo -DUDF_NO_CONDCLOCK)
 endif
 
 # glibc before 2.4 on i386 (Debian 4) compiles for the threads of Linux 2.4 unless told
@@ -79,25 +80,26 @@ LDFLAGS := $(NPTL) $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread -lrt     
 CFLAGS += $(EXTRA_CFLAGS)
 LDFLAGS += $(EXTRA_LDFLAGS)
 
-# Debug vs Release
+# Debug vs Release (make 3.80, of Debian 3.1, knows no "else ifdef")
 ifdef DEBUG
     CFLAGS += -g -O0 -DDEBUG -fsanitize=address -fsanitize=undefined
     LDFLAGS += -fsanitize=address -fsanitize=undefined
-else ifdef RELEASE
+else
+ifdef RELEASE
     CFLAGS += -O3 -march=native -DNDEBUG
-else ifdef PACKAGE
+else
+ifdef PACKAGE
     # packages run on other machines: no -march=native
     CFLAGS += -O2 -g -DNDEBUG
 else
     # Default: debug
     CFLAGS += -g -O0 -DDEBUG
 endif
+endif
+endif
 
 # Verbose output
-ifdef VERBOSE
-    Q :=
-    ECHO := @true
-else ifdef V
+ifneq ($(VERBOSE)$(V),)
     Q :=
     ECHO := @true
 else
@@ -134,7 +136,13 @@ TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/tests/%,$(TEST_SRCS))
 .PHONY: all clean distclean install uninstall test tools help
 
 # Default target: the driver (udf26fs) and the tools (mkudf26, udf-inspect)
+# udf26fs takes libfuse 2.5 at least; without it (Debian 3.1), the tools, and
+# the kernel module for what udf26fs does
+ifeq ($(shell $(PKG_CONFIG) --atleast-version=3.2 fuse3 2>/dev/null && echo y || { $(PKG_CONFIG) --atleast-version=2.5 fuse 2>/dev/null && echo y; }),y)
 all: $(UDF26FS) tools
+else
+all: tools
+endif
 
 # The FUSE driver
 $(UDF26FS): $(OBJ_DIR)/fuse/udf26fs.o $(OBJ_DIR)/fuse/mon.o $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)

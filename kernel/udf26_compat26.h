@@ -21,6 +21,10 @@
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 18)
+#include "udf26_compat8.h"
+#endif
+
 /*
  * Before 2.6.26 (Debian 4 and openSUSE 10.2: 2.6.18; openSUSE 10.3: 2.6.22)
  */
@@ -242,7 +246,11 @@ static inline int sync_filesystem(struct super_block *sb) { return 0; }         
 #define blk_queue_physical_block_size(q, n) do { } while (0)
 #define blk_queue_io_min(q, n) do { } while (0)
 #define blk_queue_io_opt(q, n) do { } while (0)
+#ifdef U26_OLD_REQUEST
+#define queue_max_hw_sectors(q) ((q)->max_sectors)
+#else
 #define queue_max_hw_sectors(q) ((q)->max_hw_sectors)
+#endif
 struct queue_limits { unsigned int logical_block_size, physical_block_size, io_min, io_opt, max_hw_sectors; };
 /* 2.6.30 */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 25)
@@ -272,7 +280,11 @@ static inline void u26_truncate_pagecache(struct inode *in, loff_t old, loff_t s
 
 static inline void set_nlink(struct inode *in, unsigned int n) { in->i_nlink = n; }
 static inline void ihold(struct inode *in) { atomic_inc(&in->i_count); }
+#ifdef U26_WRITE_INODE_VOID
+static inline int sync_inode_metadata(struct inode *in, int wait) { write_inode_now(in, wait); return 0; }
+#else
 static inline int sync_inode_metadata(struct inode *in, int wait) { return write_inode_now(in, wait); }
+#endif
 static inline void inode_init_owner(struct inode *in, const struct inode *dir, int mode)
 {
 	in->i_uid = current_fsuid();
@@ -326,10 +338,16 @@ static inline void setattr_copy(struct inode *in, const struct iattr *a)
 static inline struct dentry *mount_bdev(struct file_system_type *type, int flags, const char *dev, void *data,
 					int (*fill)(struct super_block *, void *, int))
 {
+#ifdef U26_OLD_GET_SB
+	struct super_block *sb = get_sb_bdev(type, flags, dev, data, fill);
+
+	return IS_ERR(sb) ? ERR_PTR(PTR_ERR(sb)) : dget(sb->s_root);
+#else
 	struct vfsmount m = { .mnt_sb = NULL };
 	int err = get_sb_bdev(type, flags, dev, data, fill, &m);
 
 	return err ? ERR_PTR(err) : m.mnt_root;
+#endif
 }
 
 /* ---- block devices ---- */
@@ -396,8 +414,15 @@ static inline void u26_blkdev_put(struct block_device *b, fmode_t mode)
 #define REQ_WRITE (1 << BIO_RW)
 #define REQ_FLUSH (1 << BIO_RW_BARRIER)
 #define REQ_FUA   (1 << BIO_RW_BARRIER)
+#ifndef blk_queue_flush
 #define blk_queue_flush(q, flags) blk_queue_ordered(q, (flags) ? QUEUE_ORDERED_DRAIN : QUEUE_ORDERED_NONE, NULL)
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 24)
+int udf26_issue_flush(struct block_device *b);  /* (asked of a function of the queue, not with an empty bio) */
+#define u26_issue_flush(b) udf26_issue_flush(b)
+#else
 #define u26_issue_flush(b) blkdev_issue_flush(b, NULL)
+#endif
 
 /* 2.6.34: both limits, what the hardware takes and what is sent */
 #define blk_queue_max_hw_sectors(q, n) blk_queue_max_sectors(q, n)

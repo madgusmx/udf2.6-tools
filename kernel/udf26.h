@@ -7,10 +7,12 @@
 #define UDF26_H
 
 #include <linux/fs.h>
-#include <linux/mutex.h>
 #include <linux/types.h>
 #include "udf26_core.h"
 #include "udf26_compat.h"
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 16)
+#include <linux/mutex.h>
+#endif
 
 #define UDF26_MAGIC         0x15013346u     /* s_magic: the in-tree udf's value (same format) */
 

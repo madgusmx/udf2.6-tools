@@ -143,10 +143,18 @@ struct udf_bcache {
 /* helpers                                                                   */
 /* ------------------------------------------------------------------------- */
 
+/* the clock of the timed waits: one nobody sets, if the threads can wait by it
+ * (not before glibc 2.3.3: Debian 3.1) */
+#ifdef UDF_NO_CONDCLOCK
+#define BC_CLOCK CLOCK_REALTIME
+#else
+#define BC_CLOCK CLOCK_MONOTONIC
+#endif
+
 static uint64_t now_ms(void)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(BC_CLOCK, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
@@ -1527,7 +1535,9 @@ int udf_bc_create(udf_dev_t *dev, const udf_bc_config_t *cfg, udf_bcache_t **out
 
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
-    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+#ifndef UDF_NO_CONDCLOCK
+    pthread_condattr_setclock(&ca, BC_CLOCK);
+#endif
     pthread_mutex_init(&bc->mu, NULL);
     pthread_cond_init(&bc->writer_cv, &ca);
     pthread_cond_init(&bc->done_cv, &ca);

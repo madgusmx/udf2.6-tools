@@ -12,9 +12,9 @@ ccflags-y += $(if $(shell grep -s setattr_prepare $(srctree)/include/linux/fs.h)
 ccflags-y += $(if $(shell grep -s 'struct inode .d_inode.const' $(srctree)/include/linux/dcache.h),-DU26_HAVE_D_INODE)
 ccflags-y += $(if $(shell grep -s strscpy $(srctree)/include/linux/string.h),-DU26_HAVE_STRSCPY)
 # kernels before 5.18 are C89, and so is this, but for declarations among the code
-ccflags-y += -Wno-declaration-after-statement
+ccflags-y += $(call cc-option,-Wno-declaration-after-statement)
 # before 2.6.24 that had another name
 ifeq ($(shell grep -ls ccflags-y $(srctree)/scripts/Makefile.lib $(srctree)/scripts/Makefile.build),)
 EXTRA_CFLAGS += $(ccflags-y)
 endif
-CFLAGS_udf26_core.o := -std=gnu89 -Wdeclaration-after-statement
+CFLAGS_udf26_core.o := -std=gnu89 $(call cc-option,-Wdeclaration-after-statement)

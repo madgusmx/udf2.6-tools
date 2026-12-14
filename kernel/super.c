@@ -10,8 +10,6 @@
 #include <linux/backing-dev.h>
 #include <linux/buffer_head.h>
 #include <linux/cdrom.h>
-#include <linux/key.h>
-#include <keys/user-type.h>
 #include <linux/module.h>
 #include <linux/mount.h>
 #include <linux/seq_file.h>
@@ -20,6 +18,10 @@
 #include <linux/writeback.h>
 #include "udf26.h"
 #include "pktwrite.h"
+#ifndef U26_NO_KEYS
+#include <linux/key.h>
+#include <keys/user-type.h>
+#endif
 
 /*
  * The mount API of 5.1 is complete for this driver in 5.10. Before, the file
@@ -400,9 +402,14 @@ static int find_anchor(struct super_block *sb, u32 *ml, u32 *mn, u32 *rl, u32 *r
 	return -EINVAL;
 }
 
+#ifdef U26_OLD_GET_SB
+static int udf26_statfs(struct super_block *sb, struct kstatfs *st)
+{
+#else
 static int udf26_statfs(struct dentry *d, struct kstatfs *st)
 {
 	struct super_block *sb = d->d_sb;
+#endif
 	struct udf26_sb_info *sbi = UDF26_SB(sb);
 
 	st->f_type = UDF26_MAGIC;
@@ -646,7 +653,11 @@ static int udf26_remount_fs(struct super_block *sb, int *flags, char *data);
 #endif
 
 #ifdef U26_WRITE_INODE_WAIT
+#ifdef U26_WRITE_INODE_VOID
+static void udf26_write_inode_old(struct inode *in, int wait) { udf26_write_inode(in, NULL); }
+#else
 static int udf26_write_inode_old(struct inode *in, int wait) { return udf26_write_inode(in, NULL); }
+#endif
 #endif
 
 static const struct super_operations udf26_sops = {
@@ -701,7 +712,9 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 	sbi->io = (struct u26_io){ sb, io_read, io_write, io_alloc, io_free };
 	sb->s_magic = UDF26_MAGIC;
 	sb->s_op = U26_OPS(&udf26_sops);
+#ifndef U26_NO_TIME_GRAN
 	sb->s_time_gran = 1000;
+#endif
 	sbi->uid = current_fsuid();
 	sbi->gid = current_fsgid();
 
@@ -931,10 +944,45 @@ struct udf26_keyblob {
 	u8     key[64];
 };
 
+static int key_from_blob(const struct udf26_keyblob *kb, struct udf26_crypt *c)
+{
+	if (memcmp(kb->magic, "UDF26KEY", 8) || le32_to_cpu(kb->version) != 1 ||
+	    le32_to_cpu(kb->key_size) > sizeof(c->key))
+		return -EINVAL;
+	memcpy(c->key, kb->key, sizeof(c->key));
+	c->key_size = le32_to_cpu(kb->key_size);
+	c->sector_size = le32_to_cpu(kb->sector_size);
+	c->data_offset = le64_to_cpu(kb->data_offset);
+	c->data_size = le64_to_cpu(kb->data_size);
+	c->iv_tweak = le64_to_cpu(kb->iv_tweak);
+	return 0;
+}
+
+#ifdef U26_NO_KEYS
+/* Before 2.6.10 the kernel keeps no keys: udf26-unlock gives the same bytes in
+ * the call itself, key=hex:DIGITS, which nothing shows afterwards. */
+static int udf26_load_key(struct fs_context *fc, const char *desc, struct udf26_crypt *c)
+{
+	struct udf26_keyblob kb;
+	unsigned int i;
+	int err = -EINVAL;
+
+	if (!strncmp(desc, "hex:", 4) && strlen(desc += 4) == 2 * sizeof(kb)) {
+		for (i = 0; i < sizeof(kb); i++) {
+			char two[3] = { desc[2 * i], desc[2 * i + 1], 0 };
+
+			((u8 *)&kb)[i] = simple_strtoul(two, NULL, 16);
+		}
+		memset((char *)desc, 0, 2 * sizeof(kb));        /* (the copy made of the options) */
+		err = key_from_blob(&kb, c);
+		memzero_explicit(&kb, sizeof(kb));
+	}
+	return err ? invalfc(fc, "not a udf26 volume key (udf26-unlock gives it)") : 0;
+}
+#else
 static int udf26_load_key(struct fs_context *fc, const char *desc, struct udf26_crypt *c)
 {
 	const struct user_key_payload *up;
-	const struct udf26_keyblob *kb;
 	struct key *key;
 	int err = -EINVAL;
 
@@ -943,25 +991,15 @@ static int udf26_load_key(struct fs_context *fc, const char *desc, struct udf26_
 		return invalfc(fc, "no key '%s' (made by udf26-unlock): %ld", desc, PTR_ERR(key));
 	down_read(&key->sem);
 	up = user_key_payload_locked(key);
-	if (up && up->datalen == sizeof(*kb)) {
-		kb = (const struct udf26_keyblob *)up->data;
-		if (!memcmp(kb->magic, "UDF26KEY", 8) && le32_to_cpu(kb->version) == 1 &&
-		    le32_to_cpu(kb->key_size) <= sizeof(c->key)) {
-			memcpy(c->key, kb->key, sizeof(c->key));
-			c->key_size = le32_to_cpu(kb->key_size);
-			c->sector_size = le32_to_cpu(kb->sector_size);
-			c->data_offset = le64_to_cpu(kb->data_offset);
-			c->data_size = le64_to_cpu(kb->data_size);
-			c->iv_tweak = le64_to_cpu(kb->iv_tweak);
-			err = 0;
-		}
-	}
+	if (up && up->datalen == sizeof(struct udf26_keyblob))
+		err = key_from_blob((const struct udf26_keyblob *)up->data, c);
 	up_read(&key->sem);
 	key_put(key);
 	if (err)
 		return invalfc(fc, "key '%s' is not a udf26 volume key", desc);
 	return 0;
 }
+#endif
 
 #ifdef U26_OLD_MOUNT
 static int u26_fill_old(struct super_block *sb, void *data, int silent)
@@ -1080,7 +1118,19 @@ static struct dentry *udf26_mount(struct file_system_type *type, int flags, cons
 	return err ? ERR_PTR(err) : fc.root;
 }
 
-#ifdef U26_GET_SB
+#if defined(U26_OLD_GET_SB)
+static struct super_block *udf26_get_sb(struct file_system_type *type, int flags, const char *dev, void *data)
+{
+	struct dentry *root = udf26_mount(type, flags, dev, data);
+	struct super_block *sb;
+
+	if (IS_ERR(root))
+		return ERR_PTR(PTR_ERR(root));
+	sb = root->d_sb;
+	dput(root);                     /* (the caller takes one of its own) */
+	return sb;
+}
+#elif defined(U26_GET_SB)
 static int udf26_get_sb(struct file_system_type *type, int flags, const char *dev, void *data, struct vfsmount *mnt)
 {
 	struct dentry *root = udf26_mount(type, flags, dev, data);

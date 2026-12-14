@@ -51,7 +51,6 @@
 #include <linux/kthread.h>
 #include <linux/rbtree.h>
 #include <linux/slab.h>
-#include <linux/mutex.h>
 #include <linux/highmem.h>
 #include <linux/workqueue.h>
 #include <linux/major.h>
@@ -71,7 +70,11 @@
 #else
 #include <linux/crypto.h>
 #endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 9)
 #include <linux/scatterlist.h>
+#else
+#include <asm/scatterlist.h>
+#endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
 #include <linux/bvec.h>
 #endif
@@ -82,6 +85,9 @@
 #include <asm/unaligned.h>
 #endif
 #include "udf26_compat.h"
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 16)
+#include <linux/mutex.h>
+#endif
 
 /* 4.20: ciphers that never finish later have a type of their own; before,
  * one is asked for with the mask */
@@ -331,7 +337,9 @@ static struct request *u26_scsi_request(struct request_queue *q, bool out, const
 #endif
 		memcpy(rq->cmd, cdb, len);
 		rq->cmd_len = len;
+#ifndef U26_OLD_REQUEST
 		rq->retries = 1;
+#endif
 		rq->sense = sbuf;
 	}
 	return rq;
@@ -391,6 +399,8 @@ static int u26_scsi_execute(struct request *rq, const u8 **sense)
 	blk_execute_rq(rq, false);
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
 	blk_execute_rq(NULL, rq, 0);
+#elif defined(U26_OLD_REQUEST)
+	blk_execute_rq(rq->q, rq->rq_disk, rq);
 #else
 	blk_execute_rq(rq->q, NULL, rq, 0);
 #endif
@@ -424,6 +434,9 @@ static int pw_mmc_t(struct pw_dev *pw, const u8 *cdb, unsigned int cdb_len, bool
 	if (IS_ERR(rq))
 		return PTR_ERR(rq);
 	rq->timeout = timeout;
+#ifdef U26_OLD_REQUEST
+	rq->rq_disk = pw->lower->bd_disk;       /* (its driver prepares the command) */
+#endif
 	if (len)
 		err = u26_rq_map_kern(rq, buf, len, U26_GFP_NOIO);
 	if (!err) {
@@ -1550,6 +1563,41 @@ static const struct block_device_operations pw_fops = {
 	.release        = pw_release,
 };
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 24)
+static u26_end_io_ret pw_flushed(struct bio *bio U26_END_IO_ARG)
+{
+	struct u26_bio_wait *w = bio->bi_private;
+
+	w->err = bio_err;
+	complete(&w->done);
+	U26_END_IO_DONE;
+}
+
+/* The block layer sends no empty bio there, and asks the queue of a disk of
+ * its own for a function: ours goes straight to the thread. */
+int udf26_issue_flush(struct block_device *b)
+{
+	struct u26_bio_wait w;
+	struct bio *bio;
+
+	if (b->bd_disk->fops != (void *)&pw_fops)
+		return blkdev_issue_flush(b, NULL);
+	bio = bio_alloc(GFP_KERNEL, 1);
+	if (!bio)
+		return -ENOMEM;
+	init_completion(&w.done);
+	w.err = 0;
+	bio->bi_bdev = b;
+	bio->bi_rw = WRITE | REQ_FLUSH;
+	bio->bi_private = &w;
+	bio->bi_end_io = pw_flushed;
+	pw_submit_bio(bio);
+	wait_for_completion(&w.done);
+	bio_put(bio);
+	return w.err;
+}
+#endif
+
 /* ---------- devices ---------- */
 
 static void pw_free(struct pw_dev *pw)
@@ -1858,7 +1906,12 @@ static struct class pw_class = {
 };
 #define pw_class_register() class_register(&pw_class)
 #else
-static struct class pw_class = { .name = "pktwrite", .owner = THIS_MODULE };
+static struct class pw_class = {
+	.name = "pktwrite",
+#ifndef U26_NO_CLASS_OWNER
+	.owner = THIS_MODULE,
+#endif
+};
 static int pw_class_register(void)
 {
 	int err = class_register(&pw_class);

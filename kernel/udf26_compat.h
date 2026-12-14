@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * udf26_compat.h - one source for the kernels udf26 is built on: what moved
- * in the VFS and the block layer between Linux 2.6.18 (Debian 4) and the
+ * in the VFS and the block layer between Linux 2.6.8 (Debian 3.1) and the
  * current kernels is named once here; of 2.6, in udf26_compat26.h.
  *
- * Supported: 2.6.18 or later. Run on 2.6.18, 2.6.26, 2.6.32, 3.2, 3.16 (Debian
- * 4 to 8) and later ones; scripts/check-kernels.sh builds it against every
+ * Supported: 2.6.8 or later. Run on 2.6.8, 2.6.18, 2.6.26, 2.6.32, 3.2, 3.16
+ * (Debian 3.1 to 8) and later ones; scripts/check-kernels.sh builds it against every
  * version since 4.9.
  */
 #ifndef UDF26_COMPAT_H
@@ -20,8 +20,8 @@
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 18)
-#error "udf26: Linux 2.6.18 or later is needed"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 8)
+#error "udf26: Linux 2.6.8 or later is needed"
 #endif
 
 /* 2.6 (up to 2.6.36): what came after it */
@@ -33,6 +33,9 @@
 
 #ifndef U26_OPS
 #define U26_OPS(p) (p)
+#endif
+#ifndef U26_FOPS
+#define U26_FOPS(p) (p)
 #endif
 
 /* 3.17: times good after 2038 on 32 bits too */
@@ -707,6 +710,7 @@ static inline struct bio *u26_bio_alloc(struct block_device *bdev, unsigned shor
 	}
 	return bio;
 }
+struct bio_set;
 static inline struct bio *u26_bio_clone(struct block_device *bdev, struct bio *bio, gfp_t gfp, struct bio_set *bs)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)

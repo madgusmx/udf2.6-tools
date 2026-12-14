@@ -5,6 +5,7 @@
 #ifndef UDF_COMPAT_OLDLIBC_H
 #define UDF_COMPAT_OLDLIBC_H
 
+#include "gcc3.h"
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -36,6 +37,12 @@ static inline int udf_pipe2(int p[2])
 #endif
 #ifndef F_DUPFD_CLOEXEC
 #define F_DUPFD_CLOEXEC F_DUPFD
+#endif
+
+/* glibc before 2.4: errors of the kernel's keys */
+#include <errno.h>
+#ifndef ENOKEY
+#define ENOKEY 126
 #endif
 
 #endif
