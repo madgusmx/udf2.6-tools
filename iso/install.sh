@@ -71,7 +71,7 @@ else                                    # Debian 8 and older: apt takes no files
     dpkg --unpack "$tmp/$(basename "$deb")"
     apt-get install -y -f
 fi
-dpkg-query -W -f '${Status}\n' udf26 2>/dev/null | grep -q ' installed$' ||
+dpkg -s udf26 2>/dev/null | grep -q '^Status: .* installed$' ||
     from_source "apt did not install the package: it found no way to bring what it needs."
 echo
 echo "Ready:  mkudf26 /dev/sr0   udf26fs /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26top   (man udf26fs)"

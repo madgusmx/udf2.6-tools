@@ -61,7 +61,7 @@ sudo sh -c 'wget -qO /usr/share/keyrings/cdrecord-net-archive-keyring.gpg http:/
 The package builds the programs and, with DKMS, the kernel module for the
 running kernel (it needs that kernel's headers: `sudo apt-get install
 linux-headers-$(uname -r)`); later versions come with `apt upgrade`.
-Debian 8 to 4 (from version 0.5.23): the package from the ISO, with `install.sh`; it
+Debian 8 to 3.1 (from version 0.5.23): the package from the ISO, with `install.sh`; it
 adds the repository in the format their apt knows.
 SuSE 9.1 and later, openSUSE 10 (from version 0.5.23): `install.sh` of the ISO builds
 the programs and the module, without a network, with the `gcc`, `make` and
@@ -82,7 +82,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Debian 6 squeeze | 2.6.32 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.8 |
 | Debian 5 lenny | 2.6.26 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.7 |
 | Debian 4 etch | 2.6.18 | ✅ | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.5 |
-| Debian 3.1 sarge | 2.6.8 | ➖ | 🔜 | 🔜 | 🔜 | 🔜 | considered |
+| Debian 3.1 sarge | 2.6.8 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its libfuse (2.2) is too old: the module |
 | openSUSE 10.3 | 2.6.22 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.7; built by `install.sh` |
 | openSUSE 10.2 | 2.6.18 | 🔜 | ✅ | ✅ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); with libfuse 2.6; built by `install.sh` |
 | SuSE 9.3 | 2.6.11 | 🔜 | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); its kernel has no FUSE: the module; built by `install.sh` |
