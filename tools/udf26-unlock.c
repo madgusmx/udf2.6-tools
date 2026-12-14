@@ -369,6 +369,32 @@ static const char *mount_hint(const char *mnt)
     return " (see dmesg)";
 }
 
+/* Linux 2.4: an optical drive can only be opened to read, also by mount(2):
+ * the module is told by an option that it may write, and does it by commands */
+static int mount_24(const char *dev, const char *mnt, unsigned long flags, const char *data)
+{
+    struct utsname u;
+    struct mntent *m;
+    char all[1100];
+    int ro = 1;
+    FILE *f;
+
+    if (uname(&u) || strncmp(u.release, "2.4.", 4))
+        return 1;
+    snprintf(all, sizeof(all), "%s%swrite", data ? data : "", data && *data ? "," : "");
+    if (mount(dev, mnt, "udf26", flags | MS_RDONLY, all))
+        return -1;
+    f = setmntent("/proc/mounts", "r");
+    while (f && (m = getmntent(f)))
+        if (!strcmp(m->mnt_dir, mnt))
+            ro = !hasmntopt(m, "rw");
+    if (f)
+        endmntent(f);
+    if (ro)
+        fprintf(stderr, "%s: %s cannot be written: mounted read-only\n", prog, dev);
+    return 0;
+}
+
 /* mount(2); what cannot be written (a CD-ROM, a finished disc, a disk with its
  * write protection on) is mounted read-only, as mount(8) does by itself */
 static int mount_rw_or_ro(const char *dev, const char *mnt, unsigned long flags, const char *data)
@@ -377,6 +403,9 @@ static int mount_rw_or_ro(const char *dev, const char *mnt, unsigned long flags,
         return 0;
     if ((errno != EROFS && errno != EACCES) || (flags & MS_RDONLY))
         return -1;
+    int r = mount_24(dev, mnt, flags, data);
+    if (r <= 0)
+        return r;
     if (mount(dev, mnt, "udf26", flags | MS_RDONLY, data))
         return -1;
     fprintf(stderr, "%s: %s cannot be written: mounted read-only\n", prog, dev);
