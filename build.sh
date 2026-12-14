@@ -29,7 +29,9 @@ rc=0
 fail() { echo "  FAIL  $*"; rc=1; }
 
 if [ "$MODE" != check ]; then
-    for c in gcc make pkg-config; do command -v $c >/dev/null || { echo "missing: $c (apt-get install build-essential pkg-config)"; exit 1; }; done
+    # (Linux 2.4 has no FUSE, and SuSE 8.0 no pkg-config to ask about it)
+    case $(uname -r) in 2.4.*) NEED="gcc make" ;; *) NEED="gcc make pkg-config" ;; esac
+    for c in $NEED; do command -v $c >/dev/null || { echo "missing: $c (apt-get install build-essential pkg-config)"; exit 1; }; done
     pkg-config --atleast-version=3.2 fuse3 2>/dev/null || pkg-config --atleast-version=2.5 fuse 2>/dev/null ||
         case $(pkg-config --modversion fuse 2>/dev/null) in
         2.[0-4]*) echo "libfuse $(pkg-config --modversion fuse) is older than udf26fs takes (2.5): only the tools; mount with the kernel module" ;;
