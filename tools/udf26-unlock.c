@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <limits.h>
 #include <linux/version.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 5, 68)
 #include <linux/loop.h>
@@ -445,7 +446,7 @@ static int mount_24(const char *dev, const char *mnt, unsigned long flags, const
 
 /* mount(2); what cannot be written (a CD-ROM, a finished disc, a disk with its
  * write protection on) is mounted read-only, as mount(8) does by itself */
-static int mount_rw_or_ro(const char *dev, const char *mnt, unsigned long flags, const char *data)
+static int mount_once(const char *dev, const char *mnt, unsigned long flags, const char *data)
 {
     if (mount(dev, mnt, "udf26", flags, data) == 0)
         return 0;
@@ -458,6 +459,25 @@ static int mount_rw_or_ro(const char *dev, const char *mnt, unsigned long flags,
         return -1;
     fprintf(stderr, "%s: %s cannot be written: mounted read-only\n", prog, dev);
     return 0;
+}
+
+/* The same, when something else has the device for a moment: the desktop of
+ * SuSE 9.x mounts every disc by itself (subfs: let go of here), and a volume
+ * just unmounted may take a little to close */
+static int mount_rw_or_ro(const char *dev, const char *mnt, unsigned long flags, const char *data)
+{
+    char where[PATH_MAX + 64];
+    int i, r, e;
+
+    for (i = 0; ; i++) {
+        r = mount_once(dev, mnt, flags, data);
+        e = errno;
+        if (r == 0 || e != EBUSY || i == 5 || udf_dev_mounted_on(dev, 1, where, sizeof(where)))
+            break;
+        sleep(1);
+    }
+    errno = e;
+    return r;
 }
 
 static int mount_one(const char *dev, const char *mnt, const char *opts, char *keyfile, int helper)
