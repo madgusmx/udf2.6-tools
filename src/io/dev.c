@@ -536,7 +536,9 @@ struct per_thread {
     char name[PATH_MAX];        /* what udf_dev_sr_name gave */
 };
 #ifndef UDF_NO_TLS
-static __thread struct per_thread this_thread = { .bad_lba = UINT64_MAX };
+static __thread struct per_thread per_thread_data = { .bad_lba = UINT64_MAX };
+/* (a function, never inlined: gcc 3.3 breaks down on the address of a field of it) */
+static __attribute__((noinline)) struct per_thread *per_thread(void) { return &per_thread_data; }
 #else   /* the C library of Linux 2.4 sets up no __thread variables: a program that has one crashes */
 static pthread_key_t per_thread_key;
 static void per_thread_init(void)
@@ -556,8 +558,8 @@ static struct per_thread *per_thread(void)
     }
     return t;
 }
-#define this_thread (*per_thread())
 #endif
+#define this_thread (*per_thread())
 #define tls_fua      this_thread.fua
 #define tls_rescue   this_thread.rescue
 #define tls_patient  this_thread.patient
