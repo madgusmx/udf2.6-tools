@@ -87,7 +87,7 @@ Anywhere else, build from source (see [Building](#building)).
 | openSUSE 10.2 | 2.6.18 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.6; built by `install.sh` |
 | SuSE 9.3 | 2.6.11 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; BD-RE, drive on USB); its kernel has no FUSE: the module; built by `install.sh` |
 | SuSE 9.1 | 2.6.4 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its kernel has no FUSE: the module; built by `install.sh` |
-| SuSE 9.0 | 2.4.21 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW and BD-RE, drives on USB); a module of its own for Linux 2.4; no FUSE; built by `install.sh` |
+| SuSE 9.0 | 2.4.21 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, DVD+RW and BD-RE, drives on USB); a module of its own for Linux 2.4; no FUSE; built by `install.sh` |
 | SuSE 8.2 | 2.4.20 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW and BD-RE, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh` |
 | SuSE 8.1 | 2.4.19 | ➖ | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); the module for Linux 2.4; no FUSE; built by `install.sh` |
 | SuSE 8.0 | 2.4.18 | ➖ | ✅ | ➖ | ✅ | 🔜 | from version 0.5.23; tested on disks (VMs); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
@@ -211,6 +211,7 @@ Panasonic UJ260 (USB).
 | DVD-RW   | ASUS   | drive's    | pass   | quick format; grows as written; `-o close` / reopen |
 | DVD-R    | ASUS   | drive's    | pass   | VAT, two sessions; border ≈56 MB, then ≈12 MB |
 | DVD-R    | Slimtype | 3x       | pass   | VAT, two sessions, close |
+| DVD+R    | Slimtype | 3x       | pass   | VAT, two sessions, close |
 | DVD+RW   | ASUS   | 6x         | pass   | disc offered only 6x/8x |
 | DVD+R    | UJ260  | 2.4x       | pass   | VAT, two sessions, close |
 | DVD-RAM  | ASUS   | 2x         | pass   | also reads a volume written by another system |
@@ -234,7 +235,7 @@ Slimtype (USB), most of them handed to a virtual machine:
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 9.3 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 9.1 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 9.0 (Linux 2.4) | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
+| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 |
 | SuSE 8.2 (Linux 2.4) | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 |
 | SuSE 8.1 and 8.0 (Linux 2.4) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
