@@ -28,6 +28,11 @@
 #include <unistd.h>
 
 #include "udf_dev.h"
+
+#ifndef _WIN32
+#undef BLKGETSIZE64             /* (the header of Linux 2.4 uses a type that only the kernel knows) */
+#define BLKGETSIZE64 _IOR(0x12, 114, size_t)
+#endif
 #ifdef _WIN32
 #include "../win/udf_win.h"
 #endif

@@ -16,6 +16,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#ifndef _WIN32
+#include <linux/cdrom.h>
+#endif
 
 #include "udf_mmc.h"
 
@@ -25,6 +28,35 @@ static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 
 #ifndef _WIN32            /* Windows: SPTI, in src/win/spti.c */
+/* Linux 2.4: SG_IO is for /dev/sgN only; what a drive's own node takes is the
+ * CDROM_SEND_PACKET of the cdrom layer (IDE and SCSI drives alike). */
+static int packet_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len, unsigned timeout_ms,
+                      uint8_t sense[3])
+{
+    union { struct request_sense rs; uint8_t b[64]; } sb;
+    struct cdrom_generic_command c;
+
+    memset(&c, 0, sizeof(c));
+    memset(&sb, 0, sizeof(sb));
+    if (cdb_len > sizeof(c.cmd))
+        return -ENOTTY;
+    memcpy(c.cmd, cdb, cdb_len);
+    c.buffer = buf;
+    c.buflen = (unsigned)len;
+    c.data_direction = dir == 1 ? CGC_DATA_READ : dir == 2 ? CGC_DATA_WRITE : CGC_DATA_NONE;
+    c.sense = &sb.rs;
+    c.quiet = 1;
+    c.timeout = (int)((uint64_t)timeout_ms * sysconf(_SC_CLK_TCK) / 1000);
+    if (ioctl(fd, CDROM_SEND_PACKET, &c) >= 0)
+        return 0;
+    if (errno != EIO && errno != EINVAL && errno != ENOMEDIUM && errno != EBUSY)
+        return -errno;
+    if (sense) {
+        sense[0] = sb.b[2] & 0x0F; sense[1] = sb.b[12]; sense[2] = sb.b[13];
+    }
+    return -EIO;
+}
+
 int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf,
                 size_t len, unsigned timeout_ms, uint8_t sense[3])
 {
@@ -43,8 +75,14 @@ int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf
     io.mx_sb_len = sizeof(sb);
     io.timeout = timeout_ms;
 
-    if (ioctl(fd, SG_IO, &io) < 0)
-        return -errno;
+    if (ioctl(fd, SG_IO, &io) < 0) {
+        int err = errno;
+        if (err == ENOTTY || err == EINVAL || err == ENOSYS) {
+            int r = packet_cmd(fd, cdb, cdb_len, dir, buf, len, timeout_ms, sense);
+            return r == -ENOTTY || r == -ENOSYS ? -err : r;
+        }
+        return -err;
+    }
     if ((io.info & SG_INFO_OK_MASK) == SG_INFO_OK)
         return 0;
     /* the host lost the device (a USB drive unplugged): DID_NO_CONNECT,
