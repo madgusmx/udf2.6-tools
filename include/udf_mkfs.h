@@ -46,7 +46,7 @@ typedef struct udf_mkfs_opts {
     uint32_t    meta_blocks;    /* 2.50+: metadata partition size; 0 = automatic */
     uint32_t    uid, gid;       /* owner of the root directory; UINT32_MAX = unspecified */
     bool        dry_run;        /* compute the layout, write nothing */
-    bool        write_once;     /* write-once medium (BD-R, DVD±R): virtual partition + VAT */
+    bool        write_once;     /* write-once medium (BD-R, DVD-R, DVD+R): virtual partition + VAT */
     bool        sparable;       /* sparable partition (CD-RW, DVD-RW in packets): spare packets */
     uint32_t    spare_blocks;   /* sparable: spare area size; 0 = 1024 blocks (32 packets) */
 } udf_mkfs_opts_t;

@@ -112,7 +112,7 @@ static int close_or_reopen(const char *path, bool do_close)
     udf_mmc_info_t m;
     int err = udf_mmc_probe(fd, &m);
     if (!err && m.write_once && do_close) {
-        /* DVD±R, BD-R: close the open track and the session */
+        /* DVD-R, DVD+R, BD-R: close the open track and the session */
         if (!m.nwa_valid || m.next_writable == m.track_start) {
             printf("%s: nothing to close (the open track is empty)\n", path);
             close(fd);

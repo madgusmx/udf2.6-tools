@@ -585,7 +585,7 @@ static void usage(void)
            "options:\n"
            "  -o ro            mount read-only\n"
            "  -o force         mount read-write even if the volume was not closed cleanly\n"
-           "  -o close         DVD-RW, BD-R, DVD±R: close the session at unmount so that other systems read it\n"
+           "  -o close         DVD-RW, BD-R, DVD-R, DVD+R: close the session at unmount so that other systems read it\n"
            "  -o noverify      do not read writes back to check them (default: checked on optical discs)\n"
            "  -o verify        read writes back to check them on any medium\n"
            "  -o verify=onerror  only after a write fails (new, good media: faster; a bad write\n"

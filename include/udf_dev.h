@@ -65,7 +65,7 @@ typedef struct udf_dev {
     atomic_uint_fast32_t max_xfer;      /* blocks per SCSI command (halved when the drive refuses more) */
     uint8_t         last_sense[3];  /* key, ASC, ASCQ of the last failed command */
     bool            seq_grow;       /* written in order: quick-formatted DVD-RW */
-    bool            write_once;     /* written in order, never rewritten: DVD±R, BD-R (or an image of one) */
+    bool            write_once;     /* written in order, never rewritten: DVD-R, DVD+R, BD-R (or an image of one) */
     uint64_t        last_recorded;  /* write-once disc: last readable recorded block + 1; 0 = unknown */
     uint64_t        session_start;  /* write-once disc: first block of the open session */
     atomic_uint_fast64_t seq_end;   /* first block never written (seq_grow) */

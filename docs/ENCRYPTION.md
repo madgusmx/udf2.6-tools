@@ -90,7 +90,7 @@ layer under UDF, step 2).
 - The volume key stays in the memory of the process using it, never on disk;
   key files are read whole, as `cryptsetup --key-file`.
 
-- Write-once discs (BD-R, DVD±R) and their images: `mkudf26 -w --encrypt`;
+- Write-once discs (BD-R, DVD-R, DVD+R) and their images: `mkudf26 -w --encrypt`;
   the 16 MiB before the encrypted area are written in one ordered pass
   (header, key slot, zeros), then the volume with its VAT inside the
   encrypted area; udf26fs appends sessions as on a plain disc. Tested on

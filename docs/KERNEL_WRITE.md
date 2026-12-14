@@ -77,7 +77,7 @@ our userspace volume layer), and later in the 2.4/2.6 modules.
    such a disc sets the packet device up by itself and removes it at
    unmount; `/sys/class/pktwrite/add` and `remove` do it by hand. On a
    CD-RW it selects fixed-packet recording (mode page 05h) first.
-4. **Write-once (DVD±R, BD-R, VAT) and damaged zones** in the kernel: later.
+4. **Write-once (DVD-R, DVD+R, BD-R, VAT) and damaged zones** in the kernel: later.
    Neither is needed to share discs with Windows; both are delicate.
 
 Not in the module: speed limiting, formatting, closing sessions. Those stay

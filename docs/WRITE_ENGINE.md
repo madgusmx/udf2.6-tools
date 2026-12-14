@@ -33,7 +33,7 @@ The old driver wrote 2 KiB sectors one at a time (`lseek` + `write`) from severa
 | Dirty volume | 256 MiB | 256 MiB | keep the drive streaming during big copies |
 | `fsync` / `syncfs` / unmount | immediate | immediate | explicit durability requests |
 
-Append-only media (DVD±R, BD-R) stream file data to the Next Writable Address continuously, but write a new VAT (the checkpoint that makes the data visible) at most every **5 minutes** or on `fsync`/unmount, because every VAT costs space that can never be reclaimed.
+Append-only media (DVD-R, DVD+R, BD-R) stream file data to the Next Writable Address continuously, but write a new VAT (the checkpoint that makes the data visible) at most every **5 minutes** or on `fsync`/unmount, because every VAT costs space that can never be reclaimed.
 
 ### Non-blocking guarantee (epochs + copy-on-write)
 
@@ -106,7 +106,7 @@ wear, `fsck.udf26`.
 | F2 | bitmap-based allocator; bitmap, LVID and mirror write-back | `udfinfo` and the kernel see a consistent volume |
 | F3 | FUSE operations on the in-RAM model | multi-GB rsync, unmount, remount, `diff -r`, cross-check with the kernel driver |
 | F4 | rewritable optical: profiles, alignment, SYNCHRONIZE CACHE | real DVD-RW (RO) and BD-RE; sustained throughput |
-| F5 | append-only: VAT read/write; DVD±R, BD-R | successive checkpoints readable on Linux and Windows |
+| F5 | append-only: VAT read/write; DVD-R, DVD+R, BD-R | successive checkpoints readable on Linux and Windows |
 | F6 | damaged zones ([DAMAGED_ZONES.md](DAMAGED_ZONES.md)) | fault injection in the device layer; a disc scratched on purpose |
 | F7 | kernel module, distributed with DKMS from our own apt repository: the volume layer, allocator and write engine in kernel C (on the page cache); packet writing for optical media derived from the last `pktcdvd` (Linux 6.4, GPL-2.0, copyrights kept) with BD-RE and no spare area; `udf26fs` remains the reference implementation and test oracle | the same batteries as F3–F6 against the module, on a matrix of kernels in VMs (Debian 12/13, backports, mainline), with real drives passed through; signed for Secure Boot (MOK) |
 

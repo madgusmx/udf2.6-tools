@@ -169,7 +169,7 @@ real discs):
   change is appended after what is already recorded, and each commit ends
   with a new VAT, so each commit leaves a consistent volume; changed data
   of recorded files is copied (nothing recorded is ever rewritten)
-- `mkudf26` formats a blank BD-R/DVD±R this way by itself (`--write-once`
+- `mkudf26` formats a blank BD-R, DVD-R or DVD+R this way by itself (`--write-once`
   for an image); volumes made by `mkudffs --media-type=bdr` work too
 - while its session is open only `udf26fs` reads the disc; `udf26fs -o close`
   (or `udf-drive --close`) closes the session at unmount, and the Linux
