@@ -6,6 +6,7 @@
 #define UDF_COMPAT_OLDLIBC_H
 
 #include <fcntl.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -27,5 +28,14 @@ static inline int udf_pipe2(int p[2])
     return 0;
 }
 #define pipe2(p, flags) udf_pipe2(p)
+
+/* glibc before 2.7 (Debian 4) */
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#define mkostemp(name, flags) udf_cloexec(mkstemp(name))
+#endif
+#ifndef F_DUPFD_CLOEXEC
+#define F_DUPFD_CLOEXEC F_DUPFD
+#endif
 
 #endif

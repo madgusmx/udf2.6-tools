@@ -29,9 +29,12 @@ int udf26_ext_room(struct udf26_inode_info *ui, u32 more)
 	if (f->n + more <= f->cap)
 		return 0;
 	cap = max_t(u32, f->cap * 2, f->n + more + 8);
-	n = krealloc_array(f->ext, cap, sizeof(*n), GFP_NOFS);
+	n = kcalloc(cap, sizeof(*n), GFP_NOFS);
 	if (!n)
 		return -ENOMEM;
+	if (f->n)
+		memcpy(n, f->ext, f->n * sizeof(*n));
+	kfree(f->ext);
 	f->ext = n;
 	f->cap = cap;
 	return 0;
@@ -101,12 +104,12 @@ void udf26_set_ops(struct inode *in)
 	switch (UDF26_I(in)->node.ftype) {
 	case U26_FT_DIR:
 	case U26_FT_STREAMDIR:
-		in->i_op = &udf26_dir_iops;
+		in->i_op = U26_OPS(&udf26_dir_iops);
 		in->i_fop = &udf26_dir_ops;
 		in->i_mapping->a_ops = &udf26_aops;
 		break;
 	case U26_FT_SYMLINK:
-		in->i_op = &udf26_symlink_iops;
+		in->i_op = U26_OPS(&udf26_symlink_iops);
 		in->i_mapping->a_ops = &udf26_aops;
 		break;
 	case U26_FT_BLOCKDEV:
@@ -115,7 +118,7 @@ void udf26_set_ops(struct inode *in)
 	case U26_FT_SOCKET:
 		break;
 	default:
-		in->i_op = &udf26_file_iops;
+		in->i_op = U26_OPS(&udf26_file_iops);
 		in->i_fop = &udf26_file_ops;
 		in->i_mapping->a_ops = &udf26_aops;
 		break;
@@ -570,8 +573,15 @@ static void udf26_readahead(struct readahead_control *rac)
 #else
 static int udf26_readpages(struct file *file, struct address_space *m, struct list_head *pages, unsigned int n)
 {
-	if (UDF26_I(m->host)->node.inicb)
-		return 0;                   /* readpage copies it */
+	if (UDF26_I(m->host)->node.inicb) {     /* readpage copies it */
+		while (!list_empty(pages)) {    /* (old kernels panic if they get them back) */
+			struct page *page = list_entry(pages->next, struct page, lru);
+
+			list_del(&page->lru);
+			put_page(page);
+		}
+		return 0;
+	}
 	return mpage_readpages(m, pages, n, udf26_get_block);
 }
 #endif
@@ -591,6 +601,7 @@ static int udf26_writepage(struct page *page, struct writeback_control *wbc)
 }
 #endif
 
+#ifndef U26_PREPARE_WRITE
 /* blocks allocated for a write that failed, past the size: given back */
 static void write_failed(struct inode *in, loff_t to)
 {
@@ -603,7 +614,35 @@ static void write_failed(struct inode *in, loff_t to)
 	u26_file_truncate(&UDF26_I(in)->node.f, &sbi->rw.sp, in->i_sb->s_blocksize, in->i_size);
 	mutex_unlock(&sbi->lock);
 }
+#endif
 
+#ifdef U26_PREPARE_WRITE
+/* before 2.6.24: the page is there, locked */
+static int udf26_prepare_write(struct file *file, struct page *page, unsigned int from, unsigned int to)
+{
+	struct inode *in = page->mapping->host;
+	struct udf26_sb_info *sbi = UDF26_SB(in->i_sb);
+	int err;
+
+	if (UDF26_I(in)->node.readonly)
+		return -EOPNOTSUPP;
+	if (READ_ONCE(UDF26_I(in)->node.inicb)) {
+		unlock_page(page);              /* the contents go out through page 0, which may be this one */
+		err = unembed(in);
+		if (!err)
+			return AOP_TRUNCATED_PAGE;      /* "ask again" */
+		lock_page(page);
+		return err;
+	}
+	err = block_prepare_write(page, from, to, udf26_get_block);
+	if (err) {                              /* (the caller cuts the pages past the size) */
+		mutex_lock(&sbi->lock);
+		u26_file_truncate(&UDF26_I(in)->node.f, &sbi->rw.sp, in->i_sb->s_blocksize, in->i_size);
+		mutex_unlock(&sbi->lock);
+	}
+	return err;
+}
+#else
 static int udf26_write_begin(u26_wbfile *file, struct address_space *mapping, loff_t pos, unsigned len,
 			     U26_WB_FLAGS u26_wbpage **foliop, void **fsdata)
 {
@@ -619,6 +658,7 @@ static int udf26_write_begin(u26_wbfile *file, struct address_space *mapping, lo
 		write_failed(in, pos + len);
 	return err;
 }
+#endif
 
 static sector_t udf26_bmap(struct address_space *m, sector_t block)
 {
@@ -640,8 +680,13 @@ const struct address_space_operations udf26_aops = {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
 	.writepage           = udf26_writepage,
 #endif
+#ifndef U26_PREPARE_WRITE
 	.write_begin         = udf26_write_begin,
 	.write_end           = generic_write_end,
+#else
+	.prepare_write       = udf26_prepare_write,
+	.commit_write        = generic_commit_write,
+#endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)
 	.dirty_folio         = block_dirty_folio,
 	.invalidate_folio    = block_invalidate_folio,
@@ -661,6 +706,9 @@ const struct address_space_operations udf26_aops = {
 	.error_remove_folio  = generic_error_remove_folio,
 #elif !defined(U26_NO_ERROR_REMOVE_PAGE)
 	.error_remove_page   = generic_error_remove_page,
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 39)
+	.sync_page           = block_sync_page,     /* who waits for a page starts what the queue holds back */
 #endif
 	.bmap                = udf26_bmap,
 };
@@ -764,7 +812,12 @@ const struct file_operations udf26_file_ops = {
 #endif
 	.mmap         = udf26_mmap,
 	.fsync        = U26_FSYNC,
+#ifndef U26_NO_SETLEASE
 	.setlease     = generic_setlease,
+#endif
+#ifdef U26_SENDFILE
+	.sendfile     = generic_file_sendfile,      /* what a loop device reads with */
+#endif
 	.splice_read  = filemap_splice_read,
 #ifdef U26_AIO_READ_WRITE
 	.splice_write = generic_file_splice_write,

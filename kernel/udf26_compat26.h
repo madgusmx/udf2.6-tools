@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * udf26_compat26.h - the rest of udf26_compat.h, for Linux 2.6: what is not
- * in 2.6.32 (Debian 6) of what the glue asks. Included by udf26_compat.h
+ * in 2.6.18 (Debian 4) to 2.6.36 of what the glue asks. Included by udf26_compat.h
  * after the kernel's own headers.
  */
 #ifndef UDF26_COMPAT26_H
@@ -16,6 +16,97 @@
 #include <linux/pagemap.h>
 #include <linux/writeback.h>
 #include <linux/rcupdate.h>
+#include <linux/namei.h>
+#include <linux/slab.h>
+#include <linux/vmalloc.h>
+#include <linux/workqueue.h>
+
+/*
+ * Before 2.6.26 (Debian 4 and openSUSE 10.2: 2.6.18; openSUSE 10.3: 2.6.22)
+ */
+#ifndef DIV_ROUND_UP
+#define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+#endif
+#ifndef ACCESS_ONCE
+#define ACCESS_ONCE(x) (*(volatile __typeof__(x) *)&(x))
+#endif
+#ifndef pr_err
+#define pr_err(fmt, ...) printk(KERN_ERR fmt, ## __VA_ARGS__)
+#define pr_warning(fmt, ...) printk(KERN_WARNING fmt, ## __VA_ARGS__)
+#define pr_notice(fmt, ...) printk(KERN_NOTICE fmt, ## __VA_ARGS__)
+#endif
+#ifndef __printf
+#define __printf(a, b) __attribute__((format(printf, a, b)))
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 19)
+typedef _Bool bool;
+enum { false = 0, true = 1 };
+static inline void inc_nlink(struct inode *in) { in->i_nlink++; }
+static inline void drop_nlink(struct inode *in) { in->i_nlink--; }
+static inline void clear_nlink(struct inode *in) { in->i_nlink = 0; }
+#define U26_OPS(p) ((void *)(p))                /* an inode's are not const */
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 20)
+struct delayed_work { struct work_struct work; };       /* (all have a timer) */
+#define DECLARE_DELAYED_WORK(n, f) \
+	struct delayed_work n = { .work = __WORK_INITIALIZER((n).work, (void (*)(void *))(f), NULL) }
+static inline int u26_schedule_delayed(struct delayed_work *w, unsigned long t) { return schedule_delayed_work(&w->work, t); }
+static inline int u26_cancel_delayed(struct delayed_work *w) { return cancel_delayed_work(&w->work); }
+#define schedule_delayed_work(w, t) u26_schedule_delayed(w, t)
+#define cancel_delayed_work(w) u26_cancel_delayed(w)
+#define delayed_work_pending(w) test_bit(0, &(w)->work.pending)
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 23)
+/* (it may put itself back while it is waited for) */
+static inline int cancel_delayed_work_sync(struct delayed_work *w)
+{
+	int was = 0;
+
+	do {
+		was |= cancel_delayed_work(w);
+		flush_scheduled_work();
+	} while (delayed_work_pending(w));
+	return was;
+}
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 24)
+#define U26_PREPARE_WRITE                       /* a page is given, locked, not asked for */
+#define U26_SENDFILE
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 23)
+#define U26_NO_SETLEASE
+#define kmem_cache_create(name, size, align, flags, ctor) kmem_cache_create(name, size, align, flags, ctor, NULL)
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 25)
+#define U26_ND_DENTRY(nd) ((nd).dentry)
+#define U26_ND_PUT(nd) path_release(&(nd))
+static inline void iget_failed(struct inode *in)
+{
+	make_bad_inode(in);
+	remove_inode_hash(in);                  /* looked for again, not found bad */
+	unlock_new_inode(in);
+	iput(in);
+}
+#ifndef ERR_CAST
+#define ERR_CAST(p) ((void *)(p))
+#endif
+static inline int is_vmalloc_addr(const void *p)
+{
+	return (unsigned long)p >= VMALLOC_START && (unsigned long)p < VMALLOC_END;
+}
+static inline int strict_strtol(const char *s, unsigned int base, long *n)
+{
+	char *end;
+
+	*n = simple_strtol(s, &end, base);
+	if (end != s && *end == '\n')
+		end++;
+	return end == s || *end ? -EINVAL : 0;
+}
+#else
+#define U26_ND_DENTRY(nd) ((nd).path.dentry)
+#define U26_ND_PUT(nd) path_put(&(nd).path)
+#endif
 
 #ifndef SIZE_MAX
 #define SIZE_MAX (~(size_t)0)
@@ -74,13 +165,23 @@ typedef unsigned int fmode_t;
 /* a new inode, not seen by anybody yet: nobody else can have its number */
 static inline int insert_inode_locked(struct inode *in)
 {
+#ifdef I_SYNC
 	in->i_state |= I_LOCK | I_NEW;
+#else
+	/* One bit for "new" and "being written" there, and an inode marked
+	 * dirty under it is never put in the list of those to write. */
+#define U26_NEW_UNLOCKED
+#endif
 	insert_inode_hash(in);
 	return 0;
 }
 #endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 27)
-#define U26_CTOR_CACHE                          /* a slab constructor is told the slab */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 24)  /* a slab constructor is told the slab */
+#define U26_CTOR_CACHE struct kmem_cache *cache, void *p
+#else
+#define U26_CTOR_CACHE void *p, struct kmem_cache *cache, unsigned long flags
+#endif
 #define U26_NO_PARTIALLY_UPTODATE
 #endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 29)
@@ -144,22 +245,14 @@ static inline int sync_filesystem(struct super_block *sb) { return 0; }         
 #define queue_max_hw_sectors(q) ((q)->max_hw_sectors)
 struct queue_limits { unsigned int logical_block_size, physical_block_size, io_min, io_opt, max_hw_sectors; };
 /* 2.6.30 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 25)
 #define dev_set_uevent_suppress(dev, v) ((dev)->uevent_suppress = (v))
-static inline void kzfree(const void *p)
-{
-	if (p)
-		memset((void *)p, 0, ksize(p));
-	kfree(p);
-}
+#else
+#define dev_set_uevent_suppress(dev, v) do { } while (0)        /* (a disk was no device yet) */
+#endif
 #endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 32)
 #define U26_NO_S_BDI
-static inline void flush_delayed_work(struct delayed_work *w)
-{
-	if (cancel_delayed_work_sync(w))
-		schedule_delayed_work(w, 0);
-	flush_scheduled_work();
-}
 #define U26_NO_ERROR_REMOVE_PAGE
 static inline void u26_truncate_pagecache(struct inode *in, loff_t old, loff_t size)
 {
@@ -243,27 +336,34 @@ static inline struct dentry *mount_bdev(struct file_system_type *type, int flags
 
 /* 2.6.38: held exclusively with a flag of the mode; before, by other functions */
 #ifdef U26_OLD_BDEV_OPEN
-static inline struct block_device *blkdev_get_by_path(const char *path, fmode_t mode, void *holder)
-{
-	return open_bdev_excl(path, mode & FMODE_WRITE ? 0 : MS_RDONLY, holder);
-}
+static inline int u26_lookup_bdev(const char *path, dev_t *dev);
+/* (by number: open_by_devnum and open_bdev_excl do not pass on O_NONBLOCK, and
+ * without it the cdrom layer opens no DVD-RW for writing) */
 static inline struct block_device *blkdev_get_by_dev(dev_t dev, fmode_t mode, void *holder)
 {
-	struct block_device *b = open_by_devnum(dev, mode & (FMODE_READ | FMODE_WRITE));
-	int err;
+	struct block_device *b = bdget(dev);
+	int err = b ? blkdev_get(b, mode & (FMODE_READ | FMODE_WRITE), mode & FMODE_NDELAY ? O_NONBLOCK : 0) : -ENOMEM;
 
-	if (!IS_ERR(b) && (mode & FMODE_EXCL) && (err = bd_claim(b, holder))) {
+	if (err)                                /* (it gave the reference back) */
+		return ERR_PTR(err);
+	if ((mode & FMODE_EXCL) && (err = bd_claim(b, holder))) {
 		blkdev_put(b);
 		return ERR_PTR(err);
 	}
 	return b;
 }
+static inline struct block_device *blkdev_get_by_path(const char *path, fmode_t mode, void *holder)
+{
+	dev_t dev = 0;
+	int err = u26_lookup_bdev(path, &dev);
+
+	return err ? ERR_PTR(err) : blkdev_get_by_dev(dev, mode, holder);
+}
 static inline void u26_blkdev_put(struct block_device *b, fmode_t mode)
 {
 	if (mode & FMODE_EXCL)
-		close_bdev_excl(b);
-	else
-		blkdev_put(b);
+		bd_release(b);
+	blkdev_put(b);
 }
 #else
 static inline struct block_device *blkdev_get_by_path(const char *path, fmode_t mode, void *holder)

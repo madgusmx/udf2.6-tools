@@ -11,7 +11,7 @@
  * Part of the UDF FUSE driver. License: GPL-3.0.
  */
 
-#ifndef FUSE_USE_VERSION            /* the Makefile says: 32 before libfuse 3.12, 26 with libfuse 2 */
+#ifndef FUSE_USE_VERSION            /* the Makefile says: 32 before libfuse 3.12, 26 with libfuse 2, 25 with its 2.5 */
 #define FUSE_USE_VERSION 312
 #endif
 
@@ -50,6 +50,11 @@
 #define UDF_VERSION "0.4.0"
 #endif
 #define UDF26FS_VERSION UDF_VERSION
+#if FUSE_USE_VERSION < 26
+#define SUBTYPE ""              /* the mount is of type "fuse" */
+#else
+#define SUBTYPE "subtype=udf26,"
+#endif
 #define TIMEOUT 3600.0          /* we are the only writer: the kernel may cache long */
 #define MAX_IO  (1u << 20)
 
@@ -102,6 +107,9 @@ static udf_fs_ctx_t req_ctx(fuse_req_t req)
 
 static bool g_sync_read;            /* -o sync_read: one read of a file at a time from the kernel */
 
+#if FUSE_USE_VERSION < 26
+static void op_init(void *userdata) { (void)userdata; }     /* nothing to choose */
+#else
 static void op_init(void *userdata, struct fuse_conn_info *conn)
 {
     (void)userdata;
@@ -124,6 +132,7 @@ static void op_init(void *userdata, struct fuse_conn_info *conn)
         conn->want |= FUSE_CAP_ASYNC_READ;
 #endif
 }
+#endif
 
 static void op_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
 {
@@ -434,10 +443,16 @@ static void op_fsyncdir(fuse_req_t req, fuse_ino_t ino, int datasync, struct fus
     op_fsync(req, ino, datasync, fi);
 }
 
+#if FUSE_USE_VERSION < 26
+static void op_statfs(fuse_req_t req)
+#else
 static void op_statfs(fuse_req_t req, fuse_ino_t ino)
+#endif
 {
-    udf_mon_op(MON_STATFS);
+#if FUSE_USE_VERSION >= 26
     (void)ino;
+#endif
+    udf_mon_op(MON_STATFS);
     struct statvfs sv;
     int err = udf_fs_statfs(g_fs, &sv);
     if (err)
@@ -634,7 +649,7 @@ int main(int argc, char **argv)
         fuse_opt_add_arg(&args, "-d");
     }
     char fsname[PATH_MAX + 16];
-    snprintf(fsname, sizeof(fsname), "-ofsname=udf26:%s,subtype=udf26,default_permissions", o.device);
+    snprintf(fsname, sizeof(fsname), "-ofsname=udf26:%s," SUBTYPE "default_permissions", o.device);
     fuse_opt_add_arg(&args, fsname);
     /* Mounted by root (sudo udf26fs ...): everyone may enter, as with any
      * disk (the kernel still checks each file's permissions), and files

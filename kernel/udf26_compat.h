@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * udf26_compat.h - one source for the kernels udf26 is built on: what moved
- * in the VFS and the block layer between Linux 3.2 (Debian 7) and the
- * current kernels is named once here.
+ * in the VFS and the block layer between Linux 2.6.18 (Debian 4) and the
+ * current kernels is named once here; of 2.6, in udf26_compat26.h.
  *
- * Supported: 3.2, 3.16, and 4.9 or later without gaps (scripts/check-kernels.sh
- * builds it against every version).
+ * Supported: 2.6.18 or later. Run on 2.6.18, 2.6.26, 2.6.32, 3.2, 3.16 (Debian
+ * 4 to 8) and later ones; scripts/check-kernels.sh builds it against every
+ * version since 4.9.
  */
 #ifndef UDF26_COMPAT_H
 #define UDF26_COMPAT_H
@@ -19,8 +20,8 @@
 #include <linux/filelock.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 26)
-#error "udf26: Linux 2.6.26 or later is needed"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 18)
+#error "udf26: Linux 2.6.18 or later is needed"
 #endif
 
 /* 2.6 (up to 2.6.36): what came after it */
@@ -29,6 +30,10 @@
 #endif
 
 /* ---- the VFS ---- */
+
+#ifndef U26_OPS
+#define U26_OPS(p) (p)
+#endif
 
 /* 3.17: times good after 2038 on 32 bits too */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 17, 0)
@@ -59,7 +64,7 @@
 /* 3.9 */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 9, 0)
 #define MODULE_ALIAS_FS(name) MODULE_ALIAS(name)
-static inline struct inode *file_inode(struct file *f) { return f->f_path.dentry->d_inode; }
+static inline struct inode *file_inode(struct file *f) { return f->f_dentry->d_inode; }
 #define memalloc_noio_save() do { } while (0)                  /* its allocations say it themselves (U26_GFP_NOIO) */
 #define U26_GFP_NOIO GFP_NOIO
 #else
@@ -135,7 +140,7 @@ static inline bool dir_emit(struct dir_context *ctx, const char *name, int len, 
 }
 static inline bool dir_emit_dots(struct file *f, struct dir_context *ctx)
 {
-	struct dentry *de = f->f_path.dentry;
+	struct dentry *de = f->f_dentry;
 
 	if (ctx->pos == 0) {
 		if (!dir_emit(ctx, ".", 1, de->d_inode->i_ino, DT_DIR))
@@ -165,7 +170,7 @@ static inline bool dir_emit_dots(struct file *f, struct dir_context *ctx)
 static inline void u26_kvfree(const void *p)
 {
 	if (is_vmalloc_addr(p))
-		vfree(p);
+		vfree((void *)p);               /* (not const before 2.6.27) */
 	else
 		kfree(p);
 }
@@ -267,15 +272,6 @@ typedef struct user_namespace u26_idmap;
 #endif
 #endif
 
-/* 5.11, and some 5.10.y (Kbuild looks) */
-#ifndef U26_HAVE_KREALLOC_ARRAY
-#include <linux/slab.h>
-static inline void *krealloc_array(void *p, size_t n, size_t size, gfp_t gfp)
-{
-	return size && n > SIZE_MAX / size ? NULL : krealloc(p, n * size, gfp);
-}
-#endif
-
 /* 4.3, and the stable series (Kbuild looks); what does not fit is cut */
 #ifndef U26_HAVE_STRSCPY
 #include <linux/string.h>
@@ -307,14 +303,26 @@ static inline void *kvmalloc_array(size_t n, size_t size, gfp_t gfp)
 {
 	return size && n > SIZE_MAX / size ? NULL : kvmalloc(n * size, gfp);
 }
-#define kvzalloc(size, gfp) kvmalloc(size, (gfp) | __GFP_ZERO)
+static inline void *kvzalloc(size_t size, gfp_t gfp)     /* (2.6.18 knows no __GFP_ZERO for kmalloc) */
+{
+	void *p = kvmalloc(size, gfp);
+
+	if (p)
+		memset(p, 0, size);
+	return p;
+}
 #endif
 
 /* 4.19: an inode being made that will not be */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
+#ifndef U26_NEW_UNLOCKED
+#define u26_unlock_made(in) unlock_new_inode(in)
+#else
+#define u26_unlock_made(in) do { } while (0)
+#endif
 static inline void u26_discard_new_inode(struct inode *in)
 {
-	unlock_new_inode(in);
+	u26_unlock_made(in);
 	iput(in);
 }
 #define discard_new_inode(in) u26_discard_new_inode(in)
@@ -324,7 +332,7 @@ static inline void u26_discard_new_inode(struct inode *in)
 #ifndef U26_HAVE_D_INSTANTIATE_NEW
 static inline void d_instantiate_new(struct dentry *de, struct inode *in)
 {
-	unlock_new_inode(in);
+	u26_unlock_made(in);
 	d_instantiate(de, in);
 }
 #endif
@@ -457,7 +465,6 @@ typedef struct file u26_wbfile;
 #endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
 #define submit_bio_noacct(bio) generic_make_request(bio)
-#define kfree_sensitive(p) kzfree(p)
 #endif
 
 /* 5.16: sizes of block devices (the sectors: 5.11) */
@@ -485,6 +492,24 @@ static inline loff_t u26_bdev_bytes(struct block_device *b) { return i_size_read
 #define clean_bdev_aliases(b, block, n) unmap_underlying_metadata(b, block)     /* n is 1 here */
 #endif
 
+/* the end of a bio: up to 4.2 its result is an argument; before 2.6.24 it may
+ * be told of a part of it, and bi_size is what is missing */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 24)
+typedef void u26_end_io_ret;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+#define U26_END_IO_ARG
+#else
+#define U26_END_IO_ARG , int bio_err
+#endif
+#define U26_END_IO_PART(bio) do { } while (0)
+#define U26_END_IO_DONE return
+#else
+typedef int u26_end_io_ret;
+#define U26_END_IO_ARG , unsigned int bio_part, int bio_err
+#define U26_END_IO_PART(bio) do { if ((bio)->bi_size) return 1; } while (0)
+#define U26_END_IO_DONE return 0
+#endif
+
 /* 4.8: the operation of a bio apart from its flags; before, reading or
  * writing is one of them, and given again when sent */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
@@ -502,12 +527,14 @@ struct u26_bio_wait {
 	struct completion done;
 	int err;
 };
-static inline void u26_bio_waited(struct bio *bio, int err)
+static inline u26_end_io_ret u26_bio_waited(struct bio *bio U26_END_IO_ARG)
 {
 	struct u26_bio_wait *w = bio->bi_private;
 
-	w->err = err;
+	U26_END_IO_PART(bio);
+	w->err = bio_err;
 	complete(&w->done);
+	U26_END_IO_DONE;
 }
 static inline int submit_bio_wait(struct bio *bio)
 {
@@ -570,7 +597,6 @@ typedef int blk_status_t;
 #endif
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
-#define U26_END_IO_ARG
 #define u26_end_io_status(bio) ((bio)->bi_status)
 static inline void u26_bio_end(struct bio *bio, blk_status_t st)
 {
@@ -578,9 +604,12 @@ static inline void u26_bio_end(struct bio *bio, blk_status_t st)
 	bio_endio(bio);
 }
 #else
-#define U26_END_IO_ARG , int bio_err
 #define u26_end_io_status(bio) (bio_err)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 24)
 static inline void u26_bio_end(struct bio *bio, blk_status_t st) { bio_endio(bio, st); }
+#else
+static inline void u26_bio_end(struct bio *bio, blk_status_t st) { bio_endio(bio, bio->bi_size, st); }
+#endif
 #endif
 
 /* 4.18: pages put in a bio that was made with room for them */
@@ -636,11 +665,11 @@ static inline int u26_lookup_bdev(const char *path, dev_t *dev)
 
 	if (err)
 		return err;
-	if (S_ISBLK(nd.path.dentry->d_inode->i_mode))
-		*dev = nd.path.dentry->d_inode->i_rdev;
+	if (S_ISBLK(U26_ND_DENTRY(nd)->d_inode->i_mode))
+		*dev = U26_ND_DENTRY(nd)->d_inode->i_rdev;
 	else
 		err = -ENOTBLK;
-	path_put(&nd.path);
+	U26_ND_PUT(nd);
 	return err;
 #else
 	struct block_device *b = lookup_bdev(path);

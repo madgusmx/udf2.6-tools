@@ -34,7 +34,7 @@ DOCDIR := $(PREFIX)/share/doc/$(PROJECT_NAME)
 
 # pkg-config for FUSE
 PKG_CONFIG ?= pkg-config
-# libfuse 3, or 2 (2.7 on) where there is no other (Debian 9 and older)
+# libfuse 3, or 2 (2.5 on) where there is no other (Debian 9 and older)
 FUSE_PKG := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 
 # ============================================================================
@@ -48,12 +48,12 @@ INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
 STD := $(shell echo 'int x;' | $(CC) -std=c11 -fsyntax-only -x c - >/dev/null 2>&1 && echo c11 || echo gnu99)
 CFLAGS := -std=$(STD) -Wall -Wextra -pedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
 ifeq ($(STD),gnu99)
-CFLAGS += -Wno-missing-field-initializers      # (those compilers warn of {0} and of named members)
+CFLAGS += -Wno-missing-field-initializers -Wno-unused-value      # (those compilers warn of {0}, of named members and of an atomic_fetch_sub alone)
 endif
 CFLAGS += $(INCLUDES)
 CFLAGS += -DUDF_VERSION='"$(VERSION)"'
-# libfuse's interface: that of 3.12, the one before (3.2 to 3.11), or that of 2
-CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) && echo 312 || { $(PKG_CONFIG) --atleast-version=3 $(FUSE_PKG) && echo 32 || echo 26; })
+# libfuse's interface: that of 3.12, the one before (3.2 to 3.11), that of 2, or of its 2.5
+CFLAGS += -DFUSE_USE_VERSION=$(shell $(PKG_CONFIG) --atleast-version=3.12 $(FUSE_PKG) && echo 312 || { $(PKG_CONFIG) --atleast-version=3 $(FUSE_PKG) && echo 32 || { $(PKG_CONFIG) --atleast-version=2.6 $(FUSE_PKG) && echo 26 || echo 25; }; })
 
 HASH := \#
 # a <stdatomic.h> of our own for compilers without it (gcc before 4.9: Debian 7 and older)
@@ -66,8 +66,14 @@ ifeq ($(shell printf '$(HASH)include <sys/socket.h>\nint x = SOCK_CLOEXEC;\n' | 
 CFLAGS += -include $(INC_DIR)/compat/oldlibc.h
 endif
 
+# glibc before 2.4 on i386 (Debian 4) compiles for the threads of Linux 2.4 unless told
+ifneq ($(wildcard /usr/include/nptl/pthread.h),)
+CFLAGS += -I/usr/include/nptl
+NPTL := -L/usr/lib/nptl
+endif
+
 # Linker flags
-LDFLAGS := $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread -lrt      # (clock_gettime is in librt before glibc 2.17)
+LDFLAGS := $(NPTL) $(shell $(PKG_CONFIG) --libs $(FUSE_PKG)) -lpthread -lrt      # (clock_gettime is in librt before glibc 2.17)
 
 # Extra flags from a packager (Debian: dpkg-buildflags, hardening)
 CFLAGS += $(EXTRA_CFLAGS)
@@ -158,13 +164,13 @@ tools: $(TOOL_BINS)
 $(BIN_DIR)/tools/fsck.udf26: $(TOOL_DIR)/fsck.udf26.c $(FS_OBJS) $(CORE_OBJS) | $(BIN_DIR)/tools
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools
-	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
 
 # mkudf26 (formatter) and udf-inspect (volume dump) link only the new core
 $(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS) | $(BIN_DIR)/tools
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools
-	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
 
 # ============================================================================
 # Tests

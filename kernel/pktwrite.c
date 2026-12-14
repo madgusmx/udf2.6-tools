@@ -85,7 +85,79 @@
 
 /* 4.20: ciphers that never finish later have a type of their own; before,
  * one is asked for with the mask */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 24)
+/*
+ * No XTS there: made here of the AES of the kernel, block by block.
+ */
+#define U26_OWN_XTS
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 19)
+#define u26_aes crypto_tfm
+#define u26_aes_alloc() (crypto_alloc_tfm("aes", 0) ?: (struct crypto_tfm *)ERR_PTR(-ENOENT))
+#define u26_aes_free(t) crypto_free_tfm(t)
+#define u26_aes_enc(t, d, s) (t)->__crt_alg->cra_cipher.cia_encrypt(t, d, s)
+#define u26_aes_dec(t, d, s) (t)->__crt_alg->cra_cipher.cia_decrypt(t, d, s)
+#else
+#define u26_aes crypto_cipher
+#define u26_aes_alloc() crypto_alloc_cipher("aes", 0, CRYPTO_ALG_ASYNC)
+#define u26_aes_free(t) crypto_free_cipher(t)
+#define u26_aes_enc(t, d, s) crypto_cipher_encrypt_one(t, d, s)
+#define u26_aes_dec(t, d, s) crypto_cipher_decrypt_one(t, d, s)
+#endif
+struct crypto_sync_skcipher { struct u26_aes *data, *tweak; };
+static void crypto_free_sync_skcipher(struct crypto_sync_skcipher *x)
+{
+	if (!IS_ERR(x->data))
+		u26_aes_free(x->data);
+	if (!IS_ERR(x->tweak))
+		u26_aes_free(x->tweak);
+	kfree(x);
+}
+static struct crypto_sync_skcipher *crypto_alloc_sync_skcipher(const char *name, u32 type, u32 mask)
+{
+	struct crypto_sync_skcipher *x = kmalloc(sizeof(*x), GFP_KERNEL);
+	int err;
+
+	if (!x)
+		return ERR_PTR(-ENOMEM);
+	x->data = u26_aes_alloc();
+	x->tweak = u26_aes_alloc();
+	err = IS_ERR(x->data) ? PTR_ERR(x->data) : IS_ERR(x->tweak) ? PTR_ERR(x->tweak) : 0;
+	if (err) {
+		crypto_free_sync_skcipher(x);
+		return ERR_PTR(err);
+	}
+	return x;
+}
+static int crypto_sync_skcipher_setkey(struct crypto_sync_skcipher *x, const u8 *key, unsigned int len)
+{
+	return crypto_cipher_setkey(x->data, key, len / 2) ?: crypto_cipher_setkey(x->tweak, key + len / 2, len / 2);
+}
+static void u26_xts(struct crypto_sync_skcipher *x, bool enc, u8 *p, unsigned int len, const u8 *iv)
+{
+	__le64 t[2] __attribute__((aligned(16))), b[2] __attribute__((aligned(16)));
+	u64 lo, hi;
+
+	u26_aes_enc(x->tweak, (u8 *)t, iv);
+	for (; len; len -= 16, p += 16) {
+		memcpy(b, p, 16);
+		b[0] ^= t[0];
+		b[1] ^= t[1];
+		if (enc)
+			u26_aes_enc(x->data, (u8 *)b, (u8 *)b);
+		else
+			u26_aes_dec(x->data, (u8 *)b, (u8 *)b);
+		b[0] ^= t[0];
+		b[1] ^= t[1];
+		memcpy(p, b, 16);
+		lo = le64_to_cpu(t[0]);         /* the next tweak: twice this one, in GF(2^128) */
+		hi = le64_to_cpu(t[1]);
+		t[0] = cpu_to_le64(lo << 1 ^ (hi >> 63 ? 0x87 : 0));
+		t[1] = cpu_to_le64(hi << 1 | lo >> 63);
+	}
+	memzero_explicit(b, sizeof(b));
+	memzero_explicit(t, sizeof(t));
+}
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0)
 /* up to 4.2 those are the blkciphers, without a request */
 #define crypto_sync_skcipher crypto_blkcipher
 #define crypto_alloc_sync_skcipher(name, type, mask) crypto_alloc_blkcipher(name, type, (mask) | CRYPTO_ALG_ASYNC)
@@ -114,6 +186,10 @@ static __printf(3, 4) int sysfs_emit_at(char *buf, int at, const char *fmt, ...)
 	return len;
 }
 #define sysfs_emit(buf, fmt, ...) sysfs_emit_at(buf, 0, fmt, ## __VA_ARGS__)
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 26)
+static inline u16 get_unaligned_le16(const void *p) { return le16_to_cpu(get_unaligned((const __le16 *)p)); }
+static inline u32 get_unaligned_le32(const void *p) { return le32_to_cpu(get_unaligned((const __le32 *)p)); }
 #endif
 #include "udf26_port.h"
 #include "pktwrite.h"
@@ -213,6 +289,10 @@ static struct bio_set pw_bs_mem;
 #define pw_bs (&pw_bs_mem)
 static int pw_bs_init(void) { return bioset_init(pw_bs, BIO_POOL_SIZE, 0, 0); }
 static void pw_bs_exit(void) { bioset_exit(pw_bs); }
+#elif defined(U26_OLD_BIO)
+#define pw_bs NULL                              /* (bio_clone has its own) */
+static int pw_bs_init(void) { return 0; }
+static void pw_bs_exit(void) { }
 #else
 static struct bio_set *pw_bs;
 static int pw_bs_init(void)
@@ -243,7 +323,11 @@ static struct request *u26_scsi_request(struct request_queue *q, bool out, const
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
 		blk_rq_set_block_pc(rq);
 #else
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 19)
 		rq->cmd_type = REQ_TYPE_BLOCK_PC;
+#else
+		rq->flags |= REQ_BLOCK_PC;
+#endif
 #endif
 		memcpy(rq->cmd, cdb, len);
 		rq->cmd_len = len;
@@ -1085,11 +1169,13 @@ static int pw_crypt(struct pw_dev *pw, bool enc, u64 blk, u8 *buf, unsigned int 
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
 	SYNC_SKCIPHER_REQUEST_ON_STACK(req, pw->tfm);
-#else
+#elif !defined(U26_OWN_XTS)
 	struct blkcipher_desc desc = { .tfm = pw->tfm };
 #endif
 	unsigned int off, len = nblocks * PW_BS;
+#ifndef U26_OWN_XTS
 	struct scatterlist sg;
+#endif
 	int err = 0;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
@@ -1097,10 +1183,13 @@ static int pw_crypt(struct pw_dev *pw, bool enc, u64 blk, u8 *buf, unsigned int 
 	skcipher_request_set_callback(req, 0, NULL, NULL);
 #endif
 	for (off = 0; off < len && !err; off += pw->cunit) {
-		u8 iv[16] = { 0 };
+		u8 iv[16] __attribute__((aligned(16))) = { 0 };
 		__le64 sec = cpu_to_le64(blk * (PW_BS >> SECTOR_SHIFT) + (off >> SECTOR_SHIFT) + pw->ctweak);
 
 		memcpy(iv, &sec, sizeof(sec));
+#ifdef U26_OWN_XTS
+		u26_xts(pw->tfm, enc, buf + off, pw->cunit, iv);
+#else
 		sg_init_one(&sg, buf + off, pw->cunit);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
 		skcipher_request_set_crypt(req, &sg, &sg, pw->cunit, iv);
@@ -1109,6 +1198,7 @@ static int pw_crypt(struct pw_dev *pw, bool enc, u64 blk, u8 *buf, unsigned int 
 		desc.info = iv;
 		err = enc ? crypto_blkcipher_encrypt_iv(&desc, &sg, &sg, pw->cunit)
 			  : crypto_blkcipher_decrypt_iv(&desc, &sg, &sg, pw->cunit);
+#endif
 #endif
 	}
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 6, 0)
@@ -1238,12 +1328,13 @@ static blk_status_t pw_read_crypt(struct pw_dev *pw, struct bio *bio, u64 blk, u
 
 /* ---------- requests ---------- */
 
-static void pw_read_done(struct bio *clone U26_END_IO_ARG)
+static u26_end_io_ret pw_read_done(struct bio *clone U26_END_IO_ARG)
 {
 	struct bio *orig = clone->bi_private;
 	struct pw_dev *pw = u26_bio_disk(orig)->private_data;
 	unsigned long flags;
 
+	U26_END_IO_PART(clone);
 	if (u26_end_io_status(clone) && !READ_ONCE(pw->failed)) {
 		/* the disc may have gone: tried again by the thread, which waits */
 		spin_lock_irqsave(&pw->qlock, flags);
@@ -1256,6 +1347,7 @@ static void pw_read_done(struct bio *clone U26_END_IO_ARG)
 	bio_put(clone);
 	if (atomic_dec_and_test(&pw->reads))
 		wake_up(&pw->rwait);
+	U26_END_IO_DONE;
 }
 
 /* A read done here, waiting for a disc that went away (two minutes) */
@@ -1468,7 +1560,9 @@ static void pw_free(struct pw_dev *pw)
 		if (pw->scratch[i])
 			__free_page(pw->scratch[i]);
 	kvfree(pw->vbuf);
-	kfree_sensitive(pw->cbuf);
+	if (pw->cbuf)
+		memzero_explicit(pw->cbuf, PW_READ_BLOCKS * PW_BS);
+	kfree(pw->cbuf);
 	kfree(pw->ident);
 	if (pw->tfm)
 		crypto_free_sync_skcipher(pw->tfm);
@@ -1809,6 +1903,19 @@ static void pw_reap(struct work_struct *w)
 	}
 }
 
+/* the packet devices of unmounts that are done, gone before this returns */
+static void pw_reap_now(void)
+{
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 32)
+	/* Here, not waiting for the work queue: removing a disk waits for that
+	 * same queue there, and the two would wait for each other. */
+	cancel_delayed_work(&pw_reaper);
+	pw_reap(NULL);
+#else
+	flush_delayed_work(&pw_reaper);
+#endif
+}
+
 int udf26_pkt_attach(const char *path, dev_t *devt, const struct udf26_crypt *crypt, bool ro)
 {
 	dev_t d = 0;
@@ -1816,7 +1923,7 @@ int udf26_pkt_attach(const char *path, dev_t *devt, const struct udf26_crypt *cr
 
 	if (u26_lookup_bdev(path, &d) || (!crypt && MAJOR(d) != SCSI_CDROM_MAJOR))
 		return -ENODEV;
-	flush_delayed_work(&pw_reaper);         /* the last unmount's packet device, gone */
+	pw_reap_now();
 	mutex_lock(&pw_ctl);
 	err = pw_add(path, 0, true, crypt, ro, devt);
 	mutex_unlock(&pw_ctl);
@@ -1835,8 +1942,15 @@ bool udf26_pkt_detach(dev_t devt)
 		if (pw_devs[i] && pw_devs[i]->automatic && disk_devt(pw_devs[i]->disk) == devt)
 			ours = pw_devs[i]->detaching = true;
 	mutex_unlock(&pw_ctl);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 32)
+	/* The device is closed already there: at once, as umount(8) detaches
+	 * the loop device below when this returns. */
+	if (ours)
+		pw_reap_now();
+#else
 	if (ours)
 		schedule_delayed_work(&pw_reaper, 0);
+#endif
 	return ours;
 }
 
@@ -1863,12 +1977,12 @@ void udf26_pkt_exit(void)
 {
 	int i;
 
-	cancel_delayed_work_sync(&pw_reaper);
 	mutex_lock(&pw_ctl);
 	for (i = 0; i < PW_MAX_DEVS; i++)
 		if (pw_devs[i])
 			pw_remove(i);
 	mutex_unlock(&pw_ctl);
+	cancel_delayed_work_sync(&pw_reaper);   /* (after: it has nothing left to remove, see pw_reap_now) */
 	class_unregister(&pw_class);
 	unregister_blkdev(pw_major, "pktwrite");
 	pw_bs_exit();

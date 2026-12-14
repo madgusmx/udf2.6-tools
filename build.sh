@@ -30,8 +30,8 @@ fail() { echo "  FAIL  $*"; rc=1; }
 
 if [ "$MODE" != check ]; then
     for c in gcc make pkg-config; do command -v $c >/dev/null || { echo "missing: $c (apt-get install build-essential pkg-config)"; exit 1; }; done
-    pkg-config --atleast-version=3.2 fuse3 || pkg-config --atleast-version=2.7 fuse ||
-        { echo "missing: libfuse 3.2 or later, or 2.7 (apt-get install libfuse3-dev, or libfuse-dev)"; exit 1; }
+    pkg-config --atleast-version=3.2 fuse3 || pkg-config --atleast-version=2.5 fuse ||
+        { echo "missing: libfuse 3.2 or later, or 2.5 (apt-get install libfuse3-dev, or libfuse-dev)"; exit 1; }
     [ "$MODE" = clean ] && rm -rf "$OBJ" "$BIN"
     out=$(make -j"$(nproc)" all 2>&1); mrc=$?
     echo "$out" | grep -E "^  (CC|LD) " | sed 's/^/  /' | head -40

@@ -458,7 +458,9 @@ const struct file_operations udf26_dir_ops = {
 	.U26_ITERATE    = udf26_iterate,
 #endif
 	.fsync          = U26_FSYNC,
+#ifndef U26_NO_SETLEASE
 	.setlease       = generic_setlease,
+#endif
 };
 
 const struct inode_operations udf26_dir_iops = {

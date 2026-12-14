@@ -700,7 +700,7 @@ static int udf26_fill_super(struct super_block *sb, struct fs_context *fc)
 	mutex_init(&sbi->lock);
 	sbi->io = (struct u26_io){ sb, io_read, io_write, io_alloc, io_free };
 	sb->s_magic = UDF26_MAGIC;
-	sb->s_op = &udf26_sops;
+	sb->s_op = U26_OPS(&udf26_sops);
 	sb->s_time_gran = 1000;
 	sbi->uid = current_fsuid();
 	sbi->gid = current_fsgid();
@@ -872,6 +872,9 @@ static struct super_block *u26_sget_dev(struct fs_context *fc, dev_t dev)
 	}
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0) && !defined(U26_NO_S_MODE)
 	s->s_mode = mode;               /* kill_block_super puts it with this */
+#endif
+#ifdef U26_SGET_NO_FLAGS
+	s->s_flags = fc->sb_flags;
 #endif
 	u26_bdev_name(bdev, s->s_id);
 	sb_set_blocksize(s, block_size(bdev));
@@ -1128,7 +1131,7 @@ static struct file_system_type udf26_fs_type = {
 MODULE_ALIAS_FS("udf26");
 
 #ifdef U26_CTOR_CACHE
-static void init_once(struct kmem_cache *cache, void *p)
+static void init_once(U26_CTOR_CACHE)
 #else
 static void init_once(void *p)
 #endif

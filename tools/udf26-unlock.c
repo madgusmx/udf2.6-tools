@@ -28,6 +28,9 @@
 #include <fcntl.h>
 #include <libgen.h>
 #include <linux/loop.h>
+#ifndef LO_FLAGS_AUTOCLEAR           /* Linux 2.6.25 */
+#define LO_FLAGS_AUTOCLEAR 4
+#endif
 #include <mntent.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -207,6 +210,8 @@ static int loop_attach(const char *file, int ro, char *out, size_t size, int *ke
     li.lo_flags = LO_FLAGS_AUTOCLEAR | (ro ? LO_FLAGS_READ_ONLY : 0);
     snprintf((char *)li.lo_file_name, sizeof(li.lo_file_name), "%s", file);
     ioctl(lfd, LOOP_SET_STATUS64, &li);
+    if (ioctl(lfd, LOOP_GET_STATUS64, &li) == 0 && !(li.lo_flags & LO_FLAGS_AUTOCLEAR))
+        snprintf(loop_to_detach, sizeof(loop_to_detach), "%s", out);
     close(fd);
     *keep = lfd;
     return 0;
@@ -249,6 +254,43 @@ static void usage(FILE *f)
 
 static const char *prog = "udf26-unlock";
 
+/*
+ * mount(8) of before 2007 does not say that the loop device it runs us with
+ * is its own (-o loop): it is if neither its command line nor /etc/fstab
+ * names the device.
+ */
+static int loop_of_mount(const char *dev)
+{
+    char path[64], line[4096], *p;
+    size_t n;
+    FILE *f;
+
+    if (strncmp(dev, "/dev/loop", 9))
+        return 0;
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)getppid());
+    f = fopen(path, "r");
+    if (!f)
+        return 0;
+    n = fread(line, 1, sizeof(line) - 1, f);
+    fclose(f);
+    line[n] = 0;
+    p = strrchr(line, '/');
+    if (strcmp(p ? p + 1 : line, "mount"))
+        return 0;
+    for (p = line; p < line + n; p += strlen(p) + 1)
+        if (!strcmp(p, dev))
+            return 0;
+    f = fopen("/etc/fstab", "r");
+    while (f && fgets(line, sizeof(line), f))
+        if (!strncmp(line, dev, strlen(dev)) && strchr(" \t", line[strlen(dev)])) {
+            fclose(f);
+            return 0;
+        }
+    if (f)
+        fclose(f);
+    return 1;
+}
+
 static int mount_one(const char *dev, const char *mnt, const char *opts, char *keyfile, int helper);
 
 static int mount_it(const char *dev, const char *mnt, const char *opts, char *keyfile, int helper)
@@ -279,6 +321,8 @@ static int mount_it(const char *dev, const char *mnt, const char *opts, char *ke
         }
         dev = loopdev;
     }
+    if (helper && !mounts_loop[0] && keep < 0 && loop_of_mount(dev))
+        snprintf(mounts_loop, sizeof(mounts_loop), "%s", dev);
     r = mount_one(dev, mnt, opts, keyfile, helper);
     if (r == 0 && (keep >= 0 || mounts_loop[0]))
         loop_autoclear(keep >= 0 ? loopdev : mounts_loop);
