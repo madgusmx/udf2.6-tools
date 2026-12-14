@@ -19,6 +19,8 @@ from_source() {
     kdir=/lib/modules/$(uname -r)/build
     missing=
     for c in gcc make; do command -v $c >/dev/null 2>&1 || missing="$missing $c"; done
+    # SuSE 8.0: the module with its gcc 2.95, the programs with the 3.0 of another package
+    case $(gcc -dumpversion 2>/dev/null) in 2.*) [ -x /opt/experimental/bin/gcc ] || missing="$missing gcc30" ;; esac
     [ -e /usr/include/stdio.h ] || missing="$missing glibc-devel"
     [ -e "$kdir/Makefile" ] || missing="$missing kernel-source"
     if [ -n "$missing" ]; then

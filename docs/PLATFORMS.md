@@ -2,9 +2,9 @@
 
 | Platform | State |
 |----------|-------|
-| Linux (FUSE: udf26fs, tools) | done; Debian packages (Debian 3.1 to 13); SuSE 9.1 and later from the source |
-| Linux kernel module (udf26) | Linux 4.9 to 7.4 ([KERNELS.md](KERNELS.md)); 3.x, 2.6, 2.4 backports planned |
-| Windows | next: a driver with the same LUKS2-compatible encryption |
+| Linux (FUSE: udf26fs, tools) | done; Debian packages (Debian 3.1 to 13); SuSE 8.0 and later from the source |
+| Linux kernel module (udf26) | Linux 2.6.4 to 7.4 ([KERNELS.md](KERNELS.md)), and a module of its own for 2.4 (`kernel/linux24/`, 2.4.18 to 2.4.21); 2.2 planned |
+| Windows | done ([WINDOWS.md](WINDOWS.md)): WinFsp on 64-bit, own drivers on 32-bit XP to 10 and on 95/98 |
 | Android | to study |
 
 ## Android (to study)
