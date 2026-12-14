@@ -36,7 +36,7 @@ add_repository() {
     mark=/var/lib/udf26/repository-added
     [ -e "$mark" ] && return 0
     # (VERSION_CODENAME came with Debian 9; before, VERSION="8 (jessie)")
-    codename=$(. /etc/os-release 2>/dev/null; c=${VERSION#*\(}; echo "${VERSION_CODENAME:-${c%\)*}}")
+    codename=$([ -r /etc/os-release ] && . /etc/os-release; c=${VERSION#*\(}; echo "${VERSION_CODENAME:-${c%\)*}}")
     [ -n "$codename" ] || case $(cat /etc/debian_version 2>/dev/null) in 6.*) codename=squeeze ;; 5.*) codename=lenny ;; esac     # (no os-release)
     old=0
     case "$codename" in
@@ -100,7 +100,9 @@ build_module() {
     for h in /lib/modules/*/build; do
         [ -d "$h" ] || continue
         k=$(basename "$(dirname "$h")")
-        if dkms install -m udf26 -v "$ver" -k "$k" >/var/lib/udf26/dkms-$k.log 2>&1; then
+        # (build first: DKMS 2.1, of Debian 6, does not do it by itself; where it is built already, it says so)
+        dkms build -m udf26 -v "$ver" -k "$k" >/var/lib/udf26/dkms-$k.log 2>&1 || true
+        if dkms install -m udf26 -v "$ver" -k "$k" >>/var/lib/udf26/dkms-$k.log 2>&1; then
             echo "udf26: kernel module built for $k"; built=1
         else
             echo "udf26: the kernel module does not build for $k yet (log: /var/lib/udf26/dkms-$k.log);"
