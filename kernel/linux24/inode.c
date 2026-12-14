@@ -437,7 +437,7 @@ static int unembed(struct inode *in, struct page *pg)
 	if (!n->inicb)                          /* never embedded again */
 		return 0;
 	if (!pg || pg->index)
-		pg = mine = find_or_create_page(in->i_mapping, 0, GFP_NOFS);
+		pg = mine = grab_cache_page(in->i_mapping, 0);         /* (the volume is not locked here) */
 	if (!pg)
 		return -ENOMEM;
 	vol_lock(s);

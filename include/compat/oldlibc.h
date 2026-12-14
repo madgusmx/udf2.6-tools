@@ -56,4 +56,17 @@ static inline int udf_clock_gettime(int clock, struct timespec *t)
 }
 #define clock_gettime(clock, t) udf_clock_gettime(clock, t)
 
+/* glibc before 2.3 (SuSE 8.1): no realpath() into memory of its own */
+#if __GLIBC__ * 100 + __GLIBC_MINOR__ < 203
+#include <limits.h>
+static inline char *udf_realpath(const char *path, char *to)
+{
+    char *mine = to ? to : malloc(PATH_MAX), *r = mine ? realpath(path, mine) : NULL;
+    if (!r && !to)
+        free(mine);
+    return r;
+}
+#define realpath(path, to) udf_realpath(path, to)
+#endif
+
 #endif
