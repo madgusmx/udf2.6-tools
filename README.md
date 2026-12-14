@@ -95,7 +95,7 @@ Anywhere else, build from source (see [Building](#building)).
 | SuSE 7.2 to 5 (Linux 2.4, 2.2, 2.0) | | ➖ | 🔜 | ➖ | 🔜 | 🔜 | next |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
-| Debian 13 on ARM, 64-bit (as a Raspberry Pi) | 6.12 | ✅ | ➖ | ✅ | ✅ | 🔜 | tested on images, on an emulated machine with 512 MB, with memory pages of 4 KB and of 16 KB (Raspberry Pi 5); Raspberry Pi OS and a real one: not tried yet |
+| Debian 13 on ARM, 64-bit (as a Raspberry Pi) | 6.12 | ✅ | ➖ | ✅ | ✅ | 🔜 | tested on images and the package installed, on an emulated machine with 512 MB, with memory pages of 4 KB and of 16 KB (Raspberry Pi 5); Raspberry Pi OS and a real one: not tried yet |
 | Other distributions | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2 or later, or 2.5 to 2.9) |
 | Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with DVD-RW and BD-RE (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
 | Windows 10 | | ✅ | ✅ | ✅ | ✅ | 🔜 | 64-bit: works, tested on images (VM, version 1803); 32-bit: the driver of 7 and XP, tested on disks (VM, 22H2) |

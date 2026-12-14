@@ -21,6 +21,8 @@
 - Making the key of an encrypted medium on a quiet system with an old kernel
   says that it waits for randomness, and what to do; it looked hung.
   (`mkudf26 --low-entropy` is for automatic tests, never for real data.)
+- The package compiles as many files at once as the memory allows: a machine
+  with 512 MB and no swap (a small Raspberry Pi) hung while installing it.
 - `udf26fs` writes to its log why it ended: unmounted, a signal, or an error of
   FUSE.
 - **`udf26top` shows the drive's make, model and firmware** also when the drive
