@@ -13,6 +13,11 @@
 
 #include "udf_ondisk.h"
 
+#if !defined(__ATOMIC_ACQUIRE)          /* gcc before 4.7 */
+#define __atomic_load_n(p, order) __sync_fetch_and_add(p, 0)
+#define __atomic_store_n(p, v, order) (__sync_synchronize(), (void)(*(p) = (v)))
+#endif
+
 /* CRC-ITU-T (CCITT), polynomial x^16 + x^12 + x^5 + 1, initial value 0 (1/7.2.6). */
 uint16_t udf_crc_itu(const uint8_t *data, size_t len)
 {

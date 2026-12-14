@@ -12,7 +12,7 @@ echo "$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"), Linux $(uname -r)
 
 from_source() {
     echo "$1"
-    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later, or 2.9):"
+    echo "Build it from the source (a C compiler, make and libfuse 3.2 or later, or 2.8):"
     echo
     echo "  tar xf '$src' && cd '$(basename "$src" .tar.xz)' && ./setup.sh"
     echo

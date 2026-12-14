@@ -148,6 +148,48 @@ int main(void)
         udf_xts_free(x);
     }
 
+    printf("== aes-xts in plain C\n");
+    {
+        static uint8_t a[4096], c[4096];
+        udf_xts_soft_t soft;
+        unsigned seed = 1, unit, round, differ = 0, back = 0;
+
+        for (i = 0; i < 64; i++)
+            out[i] = (uint8_t)i;
+        for (i = 0; i < 2048; i++)
+            data[i] = (uint8_t)(i * 7);
+        udf_xts_soft_key(&soft, out, 64);
+        udf_xts_soft_unit(&soft, 1, 0x123456789ULL, data, 2048);
+        udf_sha256(data, 2048, out);
+        check_hex("aes-256-xts, one 2048-byte unit", out, 32,
+                  "89900bd963720e1cd0dc501a3e8e803024b96d242861ad5a911bbf24841e5e9b");
+        /* against the other one (the kernel's, where it has AF_ALG) */
+        for (round = 0; round < 2000; round++) {
+            size_t keylen = round & 1 ? 64 : 32;
+            uint64_t sector = 0;
+            for (i = 0; i < 64; i++)
+                out[i] = (uint8_t)(rand_r(&seed) >> 7);
+            for (i = 0; i < 4096; i++)
+                a[i] = c[i] = (uint8_t)(rand_r(&seed) >> 7);
+            for (i = 0; i < 4; i++)
+                sector = sector << 16 ^ (uint64_t)rand_r(&seed);
+            unit = 512u << round % 4;
+            x = udf_xts_new(out, keylen, &err);
+            udf_xts_soft_key(&soft, out, keylen);
+            if (!x || udf_xts_crypt(x, 1, sector, unit, a, unit) != 0)
+                differ++;
+            udf_xts_soft_unit(&soft, 1, sector, c, unit);
+            differ += memcmp(a, c, 4096) != 0;
+            udf_xts_soft_unit(&soft, 0, sector, c, unit);
+            if (udf_xts_crypt(x, 0, sector, unit, a, unit) != 0)
+                back++;
+            back += memcmp(a, c, 4096) != 0;
+            udf_xts_free(x);
+        }
+        check("2000 random keys, sectors and units: encrypts the same", differ == 0);
+        check("and decrypts the same", back == 0);
+    }
+
     printf("== luks2 header\n");
     {
         udf_luks2_params_t prm;

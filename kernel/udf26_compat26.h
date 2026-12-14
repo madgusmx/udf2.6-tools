@@ -51,10 +51,12 @@ static inline int u26_kstrtoint(const char *s, unsigned int base, int *n)
 #define kstrtoint(s, base, n) u26_kstrtoint(s, base, n)
 
 /* 2.6.37: which of the processor's mappings need not be said */
+static inline void *u26_kmap_atomic(struct page *page) { return kmap_atomic(page, KM_USER0); }
+static inline void u26_kunmap_atomic(void *p) { kunmap_atomic(p, KM_USER0); }
 #undef kmap_atomic
 #undef kunmap_atomic
-#define kmap_atomic(page) kmap_atomic(page, KM_USER0)
-#define kunmap_atomic(p) kunmap_atomic(p, KM_USER0)
+#define kmap_atomic(page) u26_kmap_atomic(page)
+#define kunmap_atomic(p) u26_kunmap_atomic(p)
 
 /* ---- inodes ---- */
 

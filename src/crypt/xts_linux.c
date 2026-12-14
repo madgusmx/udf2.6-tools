@@ -1,6 +1,6 @@
 /*
- * xts_linux.c - AES-XTS from the Linux kernel (AF_ALG), random bytes,
- * passphrase input
+ * xts_linux.c - AES-XTS from the Linux kernel (AF_ALG) or, where it has none
+ * to give, our own (xts_soft.c); random bytes, passphrase input
  *
  * The kernel's xts(aes) uses the CPU's AES instructions where there are
  * some; no library is needed. One AF_ALG operation per encryption unit:
@@ -11,7 +11,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/if_alg.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,12 +23,20 @@
 
 #include "udf_crypt.h"
 
+/* linux/if_alg.h, as it is since 2.6.38: older systems have no such header */
+#ifndef AF_ALG
+#define AF_ALG 38
+#endif
 #ifndef SOL_ALG
 #define SOL_ALG 279
 #endif
+enum { ALG_SET_KEY = 1, ALG_SET_IV = 2, ALG_SET_OP = 3, ALG_OP_DECRYPT = 0, ALG_OP_ENCRYPT = 1 };
+struct alg_address { uint16_t family; uint8_t type[14]; uint32_t feat, mask; uint8_t name[64]; };
+struct alg_iv { uint32_t ivlen; uint8_t iv[16]; };
 
 struct udf_xts {
     int tfm, op;
+    udf_xts_soft_t *soft;       /* not NULL: no AF_ALG here */
     pthread_mutex_t lock;
 };
 
@@ -42,7 +49,7 @@ void udf_crypt_wipe(void *p, size_t n)
 
 udf_xts_t *udf_xts_new(const uint8_t *key, size_t keylen, int *err)
 {
-    struct sockaddr_alg sa;
+    struct alg_address sa;
     udf_xts_t *x;
 
     *err = 0;
@@ -56,18 +63,24 @@ udf_xts_t *udf_xts_new(const uint8_t *key, size_t keylen, int *err)
         return NULL;
     }
     memset(&sa, 0, sizeof(sa));
-    sa.salg_family = AF_ALG;
-    strcpy((char *)sa.salg_type, "skcipher");
-    strcpy((char *)sa.salg_name, "xts(aes)");
+    sa.family = AF_ALG;
+    strcpy((char *)sa.type, "skcipher");
+    strcpy((char *)sa.name, "xts(aes)");
     x->tfm = socket(AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (x->tfm < 0 || bind(x->tfm, (struct sockaddr *)&sa, sizeof(sa)) < 0 ||
         setsockopt(x->tfm, SOL_ALG, ALG_SET_KEY, key, (socklen_t)keylen) < 0 ||
         (x->op = accept4(x->tfm, NULL, NULL, SOCK_CLOEXEC)) < 0) {
-        *err = -errno;
         if (x->tfm >= 0)
             close(x->tfm);
-        free(x);
-        return NULL;
+        /* no AF_ALG in this kernel, no XTS, or not for this program */
+        x->soft = malloc(sizeof(*x->soft));
+        if (!x->soft) {
+            *err = -ENOMEM;
+            free(x);
+            return NULL;
+        }
+        udf_xts_soft_key(x->soft, key, keylen);
+        return x;
     }
     pthread_mutex_init(&x->lock, NULL);
     return x;
@@ -77,6 +90,12 @@ void udf_xts_free(udf_xts_t *x)
 {
     if (!x)
         return;
+    if (x->soft) {
+        udf_crypt_wipe(x->soft, sizeof(*x->soft));
+        free(x->soft);
+        free(x);
+        return;
+    }
     close(x->op);
     close(x->tfm);
     pthread_mutex_destroy(&x->lock);
@@ -85,10 +104,10 @@ void udf_xts_free(udf_xts_t *x)
 
 static int one_unit(udf_xts_t *x, int encrypt, uint64_t tweak, uint8_t *p, unsigned n)
 {
-    char cbuf[CMSG_SPACE(sizeof(uint32_t)) + CMSG_SPACE(sizeof(struct af_alg_iv) + 16)];
+    char cbuf[CMSG_SPACE(sizeof(uint32_t)) + CMSG_SPACE(sizeof(struct alg_iv))];
     struct msghdr msg;
     struct cmsghdr *cm;
-    struct af_alg_iv *iv;
+    struct alg_iv *iv;
     uint32_t op = encrypt ? ALG_OP_ENCRYPT : ALG_OP_DECRYPT;
     struct iovec io = { p, n };
     ssize_t r;
@@ -108,8 +127,8 @@ static int one_unit(udf_xts_t *x, int encrypt, uint64_t tweak, uint8_t *p, unsig
     cm = CMSG_NXTHDR(&msg, cm);
     cm->cmsg_level = SOL_ALG;
     cm->cmsg_type = ALG_SET_IV;
-    cm->cmsg_len = CMSG_LEN(sizeof(struct af_alg_iv) + 16);
-    iv = (struct af_alg_iv *)(void *)CMSG_DATA(cm);
+    cm->cmsg_len = CMSG_LEN(sizeof(struct alg_iv));
+    iv = (struct alg_iv *)(void *)CMSG_DATA(cm);
     iv->ivlen = 16;
     for (i = 0; i < 16; i++)                /* plain64: the sector number, little endian */
         iv->iv[i] = i < 8 ? (uint8_t)(tweak >> (8 * i)) : 0;
@@ -126,6 +145,11 @@ int udf_xts_crypt(udf_xts_t *x, int encrypt, uint64_t sector, unsigned unit, uin
 
     if (unit < 512 || unit % 512 || len % unit)
         return -EINVAL;
+    if (x->soft) {
+        for (off = 0; off < len; off += unit)
+            udf_xts_soft_unit(x->soft, encrypt, sector + off / 512, buf + off, unit);
+        return 0;
+    }
     pthread_mutex_lock(&x->lock);
     for (off = 0; off < len && !err; off += unit)
         err = one_unit(x, encrypt, sector + off / 512, buf + off, unit);

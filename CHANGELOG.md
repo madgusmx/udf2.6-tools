@@ -4,6 +4,13 @@
 
 - **Windows 95 and 98 write rewritable optical discs**, in whole packets that
   are read back and compared, as the other drivers do.
+- **Debian 8**, 64-bit and 32-bit: the package and the kernel module, tested
+  with DVD-RW and BD-RE. Its apt gets the repository in the format it knows.
+- `udf26fs` encrypts and decrypts by itself where the kernel lends programs no
+  AES-XTS (Linux before 2.6.38, or built without AF_ALG).
+- **Fixed, the driver of 32-bit Windows**: a quick-formatted, closed DVD-RW,
+  which it cannot write yet, is read-only from the start; writes past what was
+  recorded failed one by one.
 - **Fixed, kernel module: writes to an old DVD or BD drive could be dropped
   without an error.** Drives that say they are SCSI-1, on some controllers
   (virtio-scsi among them), are taken by the kernel for CD-ROM readers, and

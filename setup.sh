@@ -58,7 +58,7 @@ missing_deps() {
     command -v gcc >/dev/null || m="$m gcc"
     command -v make >/dev/null || m="$m make"
     command -v pkg-config >/dev/null || m="$m pkg-config"
-    pkg-config --atleast-version=3.2 fuse3 2>/dev/null || pkg-config --atleast-version=2.9 fuse 2>/dev/null || m="$m libfuse3-dev"
+    pkg-config --atleast-version=3.2 fuse3 2>/dev/null || pkg-config --atleast-version=2.8 fuse 2>/dev/null || m="$m libfuse3-dev"
     command -v fusermount3 >/dev/null || command -v fusermount >/dev/null || m="$m fuse3"
     echo "$m"
 }

@@ -28,6 +28,7 @@
 #include <fcntl.h>
 #include <libgen.h>
 #include <linux/loop.h>
+#include <mntent.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -41,6 +42,18 @@
 
 #ifndef MS_LAZYTIME                      /* glibc before 2.24 */
 #define MS_LAZYTIME (1 << 25)
+#endif
+#ifndef MS_DIRSYNC                       /* glibc before 2.12 */
+#define MS_DIRSYNC 128
+#endif
+#ifndef MS_RELATIME
+#define MS_RELATIME (1 << 21)
+#endif
+#ifndef MS_STRICTATIME
+#define MS_STRICTATIME (1 << 24)
+#endif
+#ifndef LOOP_CTL_GET_FREE                /* Linux 3.1 */
+#define LOOP_CTL_GET_FREE 0x4C82
 #endif
 #include "udf_crypt.h"
 #include "udf_dev.h"
@@ -58,7 +71,7 @@ struct keyblob {
     uint64_t data_offset, data_size, iv_tweak;
     uint8_t  key[64];
 };
-_Static_assert(sizeof(struct keyblob) == 112, "the module's struct udf26_keyblob");
+typedef char keyblob_size_is_the_modules[sizeof(struct keyblob) == 112 ? 1 : -1];
 
 static void le32(uint32_t *d, uint32_t v)
 {
@@ -114,19 +127,46 @@ static void parse_opts(const char *opts, unsigned long *flags, char **keyfile, c
     free(copy);
 }
 
+static int loop_free(void)
+{
+    int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC), nr, fd;
+    struct loop_info64 li;
+    char name[32];
+    struct stat st;
+    if (ctl >= 0) {
+        nr = ioctl(ctl, LOOP_CTL_GET_FREE);
+        if (nr < 0)
+            nr = -errno;
+        close(ctl);
+        return nr;
+    }
+    /* Linux before 3.1: the first one that holds nothing */
+    if (stat("/dev/loop0", &st) < 0 && system("modprobe -q loop") != 0) { /* (it says so below) */ }
+    for (nr = 0; nr < 256; nr++) {
+        snprintf(name, sizeof(name), "/dev/loop%d", nr);
+        for (int wait = 0; nr == 0 && wait < 20 && stat(name, &st) < 0; wait++)
+            usleep(100000);             /* (udev makes them) */
+        fd = open(name, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            return errno == ENOENT && nr ? -EBUSY : -errno;
+        if (ioctl(fd, LOOP_GET_STATUS64, &li) < 0 && errno == ENXIO) {
+            close(fd);
+            return nr;
+        }
+        close(fd);
+    }
+    return -EBUSY;
+}
+
 /* an image file: a loop device that goes away when it is unmounted; the
  * caller keeps *keep open until the mount holds the device (with autoclear,
  * the last close detaches it) */
 static int loop_attach(const char *file, int ro, char *out, size_t size, int *keep)
 {
-    int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC), fd, lfd, nr;
+    int fd, lfd, nr = loop_free();
     struct loop_info64 li;
-    if (ctl < 0)
-        return -errno;
-    nr = ioctl(ctl, LOOP_CTL_GET_FREE);
-    close(ctl);
     if (nr < 0)
-        return -errno;
+        return nr;
     snprintf(out, size, "/dev/loop%d", nr);
     fd = open(file, (ro ? O_RDONLY : O_RDWR) | O_CLOEXEC);
     lfd = open(out, (ro ? O_RDONLY : O_RDWR) | O_CLOEXEC);
@@ -320,11 +360,65 @@ static int mount_one(const char *dev, const char *mnt, const char *opts, char *k
     return 0;
 }
 
+/*
+ * Where /etc/mtab is a file (Debian 6 and older; later, a link to
+ * /proc/mounts) who mounts writes it there, the helpers of mount(8) too: what
+ * the kernel says of it. umount(8) takes it out.
+ */
+static void note_in_mtab(const char *mnt)
+{
+    static const char lock[] = "/etc/mtab~", tmp[] = "/etc/mtab.udf26";
+    char *dir = NULL, buf[4096];
+    struct mntent m, *e;
+    struct stat st;
+    FILE *in, *out;
+    int fd = -1, ok = 0;
+
+    if (lstat("/etc/mtab", &st) || !S_ISREG(st.st_mode) || !(dir = realpath(mnt, NULL)))
+        return;
+    in = setmntent("/proc/mounts", "r");
+    while (in && (e = getmntent_r(in, &m, buf, sizeof(buf))))
+        if (!strcmp(e->mnt_dir, dir))
+            ok = 1;
+    if (in)
+        endmntent(in);
+    for (int i = 0; ok && i < 50 && (fd = open(lock, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600)) < 0; i++)
+        usleep(100000);                                             /* mount(8) is at it */
+    if (fd >= 0) {
+        /* the same list without this directory (a remount), and then with it as it is now */
+        ok = 0;
+        in = setmntent("/etc/mtab", "r");
+        out = setmntent(tmp, "w");
+        if (in && out) {
+            ok = 1;
+            while ((e = getmntent_r(in, &m, buf, sizeof(buf))))
+                if (strcmp(e->mnt_dir, dir) && addmntent(out, e))
+                    ok = 0;
+            endmntent(in);
+            in = setmntent("/proc/mounts", "r");
+            while (in && (e = getmntent_r(in, &m, buf, sizeof(buf))))
+                if (!strcmp(e->mnt_dir, dir) && addmntent(out, e))
+                    ok = 0;
+        }
+        if (in)
+            endmntent(in);
+        if (out && (fchmod(fileno(out), st.st_mode & 07777) || fflush(out) || fsync(fileno(out))))
+            ok = 0;
+        if (out)
+            endmntent(out);
+        if (!ok || rename(tmp, "/etc/mtab"))
+            unlink(tmp);
+        close(fd);
+        unlink(lock);
+    }
+    free(dir);
+}
+
 int main(int argc, char **argv)
 {
     char *keyfile = NULL;
     const char *opts = "", *pos[2];
-    int i, npos = 0;
+    int i, npos = 0, mtab = 1;
     int helper = !strncmp(basename(argv[0]), "mount.", 6);
 
     if (helper)
@@ -337,8 +431,10 @@ int main(int argc, char **argv)
             opts = argv[++i];
         else if ((!strcmp(a, "-t") || !strcmp(a, "-N")) && i + 1 < argc)
             i++;                                    /* mount(8): type, namespace */
-        else if (helper && a[0] == '-' && strchr("sfnvr", a[1]) && !a[2])
-            ;                                       /* sloppy, fake, no mtab, verbose */
+        else if (helper && !strcmp(a, "-n"))
+            mtab = 0;
+        else if (helper && a[0] == '-' && strchr("sfvr", a[1]) && !a[2])
+            ;                                       /* sloppy, fake, verbose */
         else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
             usage(stdout);
             return 0;
@@ -359,5 +455,8 @@ int main(int argc, char **argv)
         usage(stderr);
         return 2;
     }
-    return mount_it(pos[0], pos[1], opts, keyfile, helper);
+    i = mount_it(pos[0], pos[1], opts, keyfile, helper);
+    if (i == 0 && mtab)
+        note_in_mtab(pos[1]);
+    return i;
 }

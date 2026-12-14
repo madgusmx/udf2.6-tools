@@ -60,6 +60,11 @@ int udf_argon2id(const void *pass, size_t plen, const void *salt, size_t slen, u
 
 typedef struct udf_xts udf_xts_t;
 
+/* the same in plain C (xts_soft.c), for udf_xts_new where the kernel gives none */
+typedef struct { int rounds; uint32_t ek[60], dk[60], tk[60]; } udf_xts_soft_t;
+void udf_xts_soft_key(udf_xts_soft_t *x, const uint8_t *key, size_t keylen);    /* 32 or 64 bytes */
+void udf_xts_soft_unit(const udf_xts_soft_t *x, int encrypt, uint64_t sector, uint8_t *p, unsigned n);
+
 /* key: 32 bytes (AES-128-XTS) or 64 (AES-256-XTS). NULL with *err set on failure. */
 udf_xts_t *udf_xts_new(const uint8_t *key, size_t keylen, int *err);
 void udf_xts_free(udf_xts_t *x);

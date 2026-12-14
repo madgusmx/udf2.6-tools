@@ -34,7 +34,7 @@ DOCDIR := $(PREFIX)/share/doc/$(PROJECT_NAME)
 
 # pkg-config for FUSE
 PKG_CONFIG ?= pkg-config
-# libfuse 3, or 2.9 where there is no other (Debian 9 and older)
+# libfuse 3, or 2 (2.8 on) where there is no other (Debian 9 and older)
 FUSE_PKG := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 
 # ============================================================================
@@ -44,8 +44,12 @@ FUSE_PKG := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 # Include paths
 INCLUDES := -I$(INC_DIR) $(shell $(PKG_CONFIG) --cflags $(FUSE_PKG))
 
-# Base compiler flags
-CFLAGS := -std=c11 -Wall -Wextra -pedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
+# Base compiler flags (gcc before 4.7, Debian 6 and older: no C11; what is used of it is in gnu99 there)
+STD := $(shell echo 'int x;' | $(CC) -std=c11 -fsyntax-only -x c - >/dev/null 2>&1 && echo c11 || echo gnu99)
+CFLAGS := -std=$(STD) -Wall -Wextra -pedantic -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -MMD -MP
+ifeq ($(STD),gnu99)
+CFLAGS += -Wno-missing-field-initializers      # (those compilers warn of {0} and of named members)
+endif
 CFLAGS += $(INCLUDES)
 CFLAGS += -DUDF_VERSION='"$(VERSION)"'
 # libfuse's interface: that of 3.12, the one before (3.2 to 3.11), or that of 2

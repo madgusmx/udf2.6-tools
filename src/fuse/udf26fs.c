@@ -21,12 +21,14 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#pragma GCC diagnostic push
 #if defined(__clang__) || __GNUC__ * 100 + __GNUC_MINOR__ >= 408
+#pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"   /* stray semicolons in the libfuse headers */
-#endif
 #include <fuse_lowlevel.h>
 #pragma GCC diagnostic pop
+#else
+#include <fuse_lowlevel.h>
+#endif
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -99,8 +101,10 @@ static bool g_sync_read;            /* -o sync_read: one read of a file at a tim
 static void op_init(void *userdata, struct fuse_conn_info *conn)
 {
     (void)userdata;
+#ifdef FUSE_CAP_SPLICE_READ             /* libfuse 2.8.5 */
     if (conn->capable & FUSE_CAP_SPLICE_READ)
         conn->want &= ~FUSE_CAP_SPLICE_READ;
+#endif
     conn->max_write = MAX_IO;
     conn->max_readahead = MAX_IO;
 #if FUSE_USE_VERSION < 30
@@ -142,6 +146,7 @@ static void op_forget(fuse_req_t req, fuse_ino_t ino, forget_t n)
     fuse_reply_none(req);
 }
 
+#if FUSE_VERSION >= 29
 static void op_forget_multi(fuse_req_t req, size_t count, struct fuse_forget_data *f)
 {
     udf_mon_op(MON_FORGET);
@@ -149,6 +154,7 @@ static void op_forget_multi(fuse_req_t req, size_t count, struct fuse_forget_dat
         udf_fs_forget(g_fs, ino_in(f[i].ino), f[i].nlookup);
     fuse_reply_none(req);
 }
+#endif
 
 static void op_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi)
 {
@@ -434,7 +440,9 @@ static const struct fuse_lowlevel_ops OPS = {
     .init         = op_init,
     .lookup       = op_lookup,
     .forget       = op_forget,
+#if FUSE_VERSION >= 29
     .forget_multi = op_forget_multi,
+#endif
     .getattr      = op_getattr,
     .setattr      = op_setattr,
     .readlink     = op_readlink,
