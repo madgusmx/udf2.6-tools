@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `mkudf26` suggests a full format for a DVD-RW that does not hold what is
+  written on it: it recovers some of them.
 - **Fixed: a CD of several sessions could not be opened in a drive that gives a
   wrong size for it** (Samsung SE-506CB): `udf26fs`, `fsck.udf26`. What was
   written on it was right, and the Linux kernel read it.

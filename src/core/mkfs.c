@@ -354,8 +354,11 @@ static int read_back(mk_t *m)
                 }
                 if (tries == REWRITES) {
                     fprintf(stderr, "mkudf26: blocks %llu to %llu cannot be read after %d writes: the disc is worn or"
-                            " damaged there, where the file system needs it. Use another disc.\n",
-                            (unsigned long long)(w->lba + at), (unsigned long long)(w->lba + at + n - 1), tries + 1);
+                            " damaged there, where the file system needs it.%s\n",
+                            (unsigned long long)(w->lba + at), (unsigned long long)(w->lba + at + n - 1), tries + 1,
+                            m->dev.mmc.profile == MMC_PROF_DVD_RW_RO || m->dev.mmc.profile == MMC_PROF_DVD_RW_SEQ ?
+                            "\n  A full format may recover it: udf-drive --format-full (up to an hour), and mkudf26 again."
+                            " If it\n  fails then too, use another disc." : " Use another disc.");
                     break;
                 }
                 if ((err = put(m, w->lba + at, n, data)) || (err = confirm(m)))
