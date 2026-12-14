@@ -84,30 +84,6 @@ static bool let_go(const char *path)
 }
 #endif
 
-/* Where is this device or image mounted? NULL: nowhere we can see. */
-static const char *mounted_on(const char *path)
-{
-    static char where[PATH_MAX + 64];
-    struct stat st, ms;
-    FILE *f;
-    struct mntent *e;
-    const char *res = NULL;
-    if (stat(path, &st) < 0 || !(f = setmntent("/proc/self/mounts", "r")))
-        return NULL;
-    while (!res && (e = getmntent(f))) {
-        bool same = !strcmp(e->mnt_fsname, path);
-        if (!same && e->mnt_fsname[0] == '/' && !stat(e->mnt_fsname, &ms))
-            same = S_ISBLK(st.st_mode) ? S_ISBLK(ms.st_mode) && ms.st_rdev == st.st_rdev
-                                       : S_ISREG(ms.st_mode) && ms.st_dev == st.st_dev && ms.st_ino == st.st_ino;
-        if (same) {
-            snprintf(where, sizeof(where), "%s", e->mnt_dir);
-            res = where;
-        }
-    }
-    endmntent(f);
-    return res;
-}
-
 static bool ask(const char *q)
 {
     char a[16];
@@ -188,7 +164,8 @@ int main(int argc, char **argv)
         return EXIT_USAGE;
     }
     const char *path = argv[optind];
-    const char *at = mounted_on(path);
+    char mnt[PATH_MAX + 64];
+    const char *at = udf_dev_mounted_on(path, !no, mnt, sizeof(mnt)) ? mnt : NULL;
     if (at && !no) {
         fprintf(stderr, "fsck.udf26: %s is mounted on %s: unmount it first%s\n", path, at,
                 yes || aut ? "" : " (or only look, with -n)");

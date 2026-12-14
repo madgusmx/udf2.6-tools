@@ -262,6 +262,16 @@ void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len);
  */
 int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host);
 
+/*
+ * Where is this device (or a partition of it), or this image file, mounted?
+ * Writes "DIRECTORY (DEVICE)" to where and returns 1; 0: nowhere we can see.
+ * An automounter that keeps every disc "mounted" while nobody uses it (subfs
+ * of SuSE 9 and 10, supermount of Mandrake) does not count; with release it
+ * is unmounted, for who is going to write the medium by itself, and counts
+ * only if it cannot be: somebody is in there.
+ */
+int udf_dev_mounted_on(const char *path, int release, char *where, size_t size);
+
 /* "srN" of a path to an optical drive (symlinks followed). */
 const char *udf_dev_sr_name(const char *path);
 

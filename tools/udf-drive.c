@@ -68,25 +68,10 @@
 #include "udf_dev.h"
 #include "udf_mmc.h"
 
-/* /proc/mounts: is the device (by its real path) mounted? */
 static bool mounted(const char *path)
 {
-    char want[PATH_MAX], src[PATH_MAX], line[2 * PATH_MAX];
-    if (!realpath(path, want))
-        return false;
-    FILE *f = fopen("/proc/mounts", "r");
-    if (!f)
-        return false;
-    bool yes = false;
-    while (!yes && fgets(line, sizeof(line), f)) {
-        char *sp = strchr(line, ' ');
-        if (!sp)
-            continue;
-        *sp = 0;
-        yes = realpath(line, src) && !strcmp(src, want);
-    }
-    fclose(f);
-    return yes;
+    char where[PATH_MAX + 64];
+    return udf_dev_mounted_on(path, 1, where, sizeof(where));
 }
 
 static bool noeject;                            /* --noeject: drives that throw the tray, tests */

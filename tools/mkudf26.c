@@ -150,32 +150,6 @@ static int parse_u64(const char *s, uint64_t *v)
     return 0;
 }
 
-/* Is the block device `path` (or a partition of it) mounted? */
-static const char *mounted_on(const char *path)
-{
-    static char where[PATH_MAX];
-    struct stat st, ms;
-    if (stat(path, &st) < 0 || !S_ISBLK(st.st_mode))
-        return NULL;
-    FILE *f = setmntent("/proc/self/mounts", "r");
-    if (!f)
-        return NULL;
-    struct mntent *e;
-    const char *res = NULL;
-    while ((e = getmntent(f))) {
-        if (stat(e->mnt_fsname, &ms) == 0 && S_ISBLK(ms.st_mode) &&
-            (ms.st_rdev == st.st_rdev ||
-             (major(ms.st_rdev) == major(st.st_rdev) && minor(st.st_rdev) % 16 == 0 &&
-              minor(ms.st_rdev) / 16 == minor(st.st_rdev) / 16))) {
-            snprintf(where, sizeof(where), "%s (%s)", e->mnt_dir, e->mnt_fsname);
-            res = where;
-            break;
-        }
-    }
-    endmntent(f);
-    return res;
-}
-
 /* Test-write the surface (it is formatted afterwards: nothing is lost that
  * was not lost anyway). A damaged stretch at the very end shortens the
  * volume (o->blocks); the others are returned to be set aside. *full: the
@@ -413,8 +387,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "mkudf26: --dup-metadata and --meta-blocks need UDF 2.50 or later\n");
         return 2;
     }
-    const char *mnt = mounted_on(path);
-    if (mnt && !force && !o.dry_run) {
+    char mnt[PATH_MAX + 64];
+    if (!force && !o.dry_run && udf_dev_mounted_on(path, 1, mnt, sizeof(mnt))) {
         fprintf(stderr, "mkudf26: %s is mounted on %s; unmount it first\n", path, mnt);
         return 1;
     }

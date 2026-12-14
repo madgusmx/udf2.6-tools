@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <mntent.h>
 #include <linux/cdrom.h>
 #include <pthread.h>
 #include <fcntl.h>
@@ -179,6 +180,7 @@ static unsigned read_uint(const char *path)
 #ifdef _WIN32
 static unsigned win_xfer_kb;          /* the adapter's, from udf_win_classify */
 static unsigned hw_sectors_kb(dev_t rdev) { (void)rdev; return win_xfer_kb; }
+static bool optical_name(dev_t rdev, char name[16]) { (void)rdev; name[0] = 0; return false; }
 #else
 /* The kernel's name of the optical drive with this number: "srN", or "hdX" of
  * the IDE layer Linux had before 5.14 (ide-cd; the hard disks on those cables
@@ -2033,3 +2035,80 @@ int udf_dev_spare_done(const char *path, const char *who, bool noeject)
         fprintf(stderr, "\n");
     return -1;
 }
+
+#ifdef _WIN32
+int udf_dev_mounted_on(const char *path, int release, char *where, size_t size)
+{
+    (void)path; (void)release; (void)where; (void)size;
+    return 0;                   /* (there the volume is locked, or not) */
+}
+#else
+extern int umount(const char *dir);               /* (<sys/mount.h> and <linux/fs.h> do not mix in old systems) */
+
+/* Is part a partition of the disk whole? */
+static int is_partition(dev_t part, dev_t whole)
+{
+    char p[96], line[32] = "";
+    unsigned ma, mi;
+    struct stat st;
+    FILE *f;
+
+    if (major(whole) == 11)                     /* sr0, sr1...: drives, not partitions of sr0 */
+        return 0;
+    snprintf(p, sizeof(p), "/sys/dev/block/%u:%u", major(part), minor(part));
+    if (stat(p, &st) == 0) {                    /* Linux 2.6.27 and later */
+        snprintf(p, sizeof(p), "/sys/dev/block/%u:%u/partition", major(part), minor(part));
+        if (stat(p, &st) < 0)
+            return 0;
+        snprintf(p, sizeof(p), "/sys/dev/block/%u:%u/../dev", major(part), minor(part));
+        if (!(f = fopen(p, "r")))
+            return 0;
+        if (!fgets(line, sizeof(line), f))
+            line[0] = 0;
+        fclose(f);
+        return sscanf(line, "%u:%u", &ma, &mi) == 2 && ma == major(whole) && mi == minor(whole);
+    }
+    {
+        /* hda and its kin have room for 63 partitions, the others for 15 */
+        unsigned m = major(whole), per = m == 3 || m == 22 || m == 33 || m == 34 || m == 56 || m == 57 ? 64 : 16;
+        return major(part) == m && minor(whole) % per == 0 && minor(part) / per == minor(whole) / per;
+    }
+}
+
+int udf_dev_mounted_on(const char *path, int release, char *where, size_t size)
+{
+    struct stat st, ms;
+    struct mntent *e;
+    FILE *f;
+    int res = 0, again;
+
+    if (stat(path, &st) < 0)
+        return 0;
+    do {
+        again = 0;
+        if (!(f = setmntent("/proc/self/mounts", "r")))
+            return 0;
+        while (!res && !again && (e = getmntent(f))) {
+            int same = !strcmp(e->mnt_fsname, path);
+            if (!same && e->mnt_fsname[0] == '/' && !stat(e->mnt_fsname, &ms))
+                same = S_ISBLK(st.st_mode)
+                           ? S_ISBLK(ms.st_mode) && (ms.st_rdev == st.st_rdev || is_partition(ms.st_rdev, st.st_rdev))
+                           : S_ISREG(ms.st_mode) && ms.st_dev == st.st_dev && ms.st_ino == st.st_ino;
+            if (!same)
+                continue;
+            if (!strcmp(e->mnt_type, "subfs") || !strcmp(e->mnt_type, "supermount")) {
+                if (!release)
+                    continue;
+                if (umount(e->mnt_dir) == 0) {
+                    again = 1;                  /* (the list has changed) */
+                    continue;
+                }
+            }
+            snprintf(where, size, "%s (%s)", e->mnt_dir, e->mnt_fsname);
+            res = 1;
+        }
+        endmntent(f);
+    } while (again);
+    return res;
+}
+#endif
