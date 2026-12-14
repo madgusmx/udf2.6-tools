@@ -210,11 +210,13 @@ Panasonic UJ260 (USB).
 | BD-R     | UJ260  | drive's    | pass   | VAT, two sessions, close; no cost per session |
 | DVD-RW   | ASUS   | drive's    | pass   | quick format; grows as written; `-o close` / reopen |
 | DVD-R    | ASUS   | drive's    | pass   | VAT, two sessions; border ≈56 MB, then ≈12 MB |
+| DVD-R    | Slimtype | 3x       | pass   | VAT, two sessions, close |
 | DVD+RW   | ASUS   | 6x         | pass   | disc offered only 6x/8x |
 | DVD+R    | UJ260  | 2.4x       | pass   | VAT, two sessions, close |
 | DVD-RAM  | ASUS   | 2x         | pass   | also reads a volume written by another system |
 | CD-RW, written once | UJ260 | 4x | pass | blank, VAT in fixed packets, three sessions, close |
 | CD-R     | ASUS   | 16x        | pass   | VAT in fixed packets, three sessions, close; 16x was the slowest offered |
+| CD-R     | UJ260  | 8x         | pass   | three sessions, close; the Linux kernel reads it from version 0.5.23 on |
 | CD-RW, formatted | UJ260 | 4x   | pass   | `udf-drive --format` (22 min), then written in place |
 
 "Drive's": tested before the speed limit existed.

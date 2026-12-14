@@ -128,6 +128,15 @@ typedef struct udf_dev {
     atomic_uint_fast64_t ns_read, ns_write, ns_sync;    /* time spent in the medium */
 } udf_dev_t;
 
+/* The first write unit that starts at `lba` or after it. Units are not always
+ * counted from block 0: a CD counts its packets from the start of the track,
+ * and a later session starts anywhere. */
+static inline uint64_t udf_dev_unit_up(const udf_dev_t *dev, uint64_t lba)
+{
+    uint64_t wu = dev->write_unit ? dev->write_unit : 1, sh = dev->align_shift;
+    return (lba + sh + wu - 1) / wu * wu - sh;
+}
+
 /*
  * Open a medium. block_size is the UDF logical block size (normally 2048).
  * Returns 0 or a negative errno.

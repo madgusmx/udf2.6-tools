@@ -947,8 +947,7 @@ static int write_vat(udf_vol_t *vol)
      * readers (the Linux kernel looks only 3 blocks back) find it in the
      * last recorded block; the blocks before it in the unit stay unused,
      * they would be padding anyway. */
-    uint64_t wu = vol->dev.write_unit ? vol->dev.write_unit : 1;
-    uint64_t at = ((uint64_t)p->start + vol->nwa + wu) / wu * wu - 1;   /* last block of its unit */
+    uint64_t at = udf_dev_unit_up(&vol->dev, (uint64_t)p->start + vol->nwa + 1) - 1;    /* last block of its unit */
     if (at - p->start >= p->length) {
         free(fe);
         return -ENOSPC;
@@ -972,9 +971,7 @@ static int write_vat(udf_vol_t *vol)
 static void freeze_appended(udf_vol_t *vol)
 {
     const udf_part_t *p = &vol->parts[vol->pmaps[vol->phys_pref].part];
-    uint64_t wu = vol->dev.write_unit ? vol->dev.write_unit : 1, end = (uint64_t)p->start + vol->nwa;
-    end = (end + wu - 1) / wu * wu;
-    vol->nwa = (uint32_t)(end - p->start);
+    vol->nwa = (uint32_t)(udf_dev_unit_up(&vol->dev, (uint64_t)p->start + vol->nwa) - p->start);
     vol->frozen_end = vol->nwa;
 }
 

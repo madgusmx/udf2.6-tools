@@ -1155,13 +1155,13 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
             /* append from the block after the VAT, at a write-unit boundary */
             udf_pmap_t *pm = &vol->pmaps[vol->virt_pref];
             const udf_part_t *p = &vol->parts[pm->part];
-            uint64_t written = pm->vat_block + 1, wu = vol->dev.write_unit ? vol->dev.write_unit : 1;
+            uint64_t written = pm->vat_block + 1;
             /* a disc's next writable address may lie past the VAT (padding, linking) */
             if (vol->dev.write_once && atomic_load(&vol->dev.seq_end) > written)
                 written = atomic_load(&vol->dev.seq_end);
             udf_dev_set_write_once(&vol->dev, written, (uint64_t)p->start + p->length);
             vol->append = true;
-            vol->nwa = vol->frozen_end = (uint32_t)((written + wu - 1) / wu * wu - p->start);
+            vol->nwa = vol->frozen_end = (uint32_t)(udf_dev_unit_up(&vol->dev, written) - p->start);
             vol->prev_vat = (uint32_t)(pm->vat_block - p->start);
             /* A new, empty session on a multi-session disc: other systems
              * look for the volume recognition sequence and an anchor at its
@@ -1169,7 +1169,7 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
             uint64_t ss = vol->dev.session_start;
             if (vol->dev.have_mmc && ss > 0 && atomic_load(&vol->dev.seq_end) == ss &&
                 ss + UDF_ANCHOR_BLOCK + 1 < (uint64_t)p->start + p->length) {
-                uint64_t e = (ss + UDF_ANCHOR_BLOCK + 1 + wu - 1) / wu * wu;
+                uint64_t e = udf_dev_unit_up(&vol->dev, ss + UDF_ANCHOR_BLOCK + 1);
                 vol->session_head = ss;
                 vol->nwa = vol->frozen_end = (uint32_t)(e - p->start);
             }

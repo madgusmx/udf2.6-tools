@@ -38,6 +38,10 @@
   older calls, and detaches them after a mount that failed and after a remount.
 - **Fixed, kernel module: an encrypted medium mounted read-only was open for
   writing inside** on kernels before 3.7.
+- **Fixed, CD-R and CD-RW written by sessions**: from the second session on, the
+  VAT did not always end where other systems look for it (a CD counts its
+  packets from the start of the session), and Linux's own driver did not mount
+  the disc. `udf26fs` always read it.
 - Optical drives are known by their number, not by the name of their node
   (`/dev/scd0` in old systems).
 - `udf26fs` encrypts and decrypts by itself where the kernel lends programs no
