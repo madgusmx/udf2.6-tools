@@ -905,6 +905,9 @@ static int pw_order_fill(struct pw_dev *pw, u64 lba)
 }
 
 /* What is in the drive: profile, packet size, alignment */
+static bool pw_write_once(u16 p);
+static void pw_wo_size(struct pw_dev *pw, u8 *b);
+
 static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool automatic, bool crypt)
 {
 	u8 cfg[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };            /* GET CONFIGURATION */
@@ -931,6 +934,13 @@ static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool aut
 		pw_probe_order(pw, automatic);
 
 	err = -EMEDIUMTYPE;
+	if (!crypt && pw_write_once(pw->profile)) {
+		pw->ro = true;                  /* (udf26fs writes them) */
+		pw_wo_size(pw, buf);           /* past what the drive and the kernel say */
+		pw->packet = 16;
+		err = 0;
+		goto out;
+	}
 	if (pw->ro && !crypt && !pw->in_order)
 		goto out;                       /* the kernel reads it by itself */
 	/* every rewritable disc: also those the drive writes in place (DVD+RW,
@@ -1197,6 +1207,44 @@ static int pw_read_block(struct pw_dev *pw, struct block_device *bdev, u64 lba, 
 	if (!err && pw->tfm)
 		err = pw_crypt(pw, false, lba - pw->coff, buf, 1);
 	return err;
+}
+
+static bool pw_write_once(u16 p)
+{
+	return p == 0x09 || p == 0x11 || p == 0x14 || p == 0x15 || p == 0x16 || p == 0x1b || p == 0x2b ||
+	       p == 0x41 || p == 0x42;
+}
+
+/*
+ * A write-once disc of several sessions: drives tell a size (READ CAPACITY)
+ * that ends early or late, and the kernel reads nothing past it. Where its
+ * last track that holds something ends, from the drive, as udf26fs finds it;
+ * the lower device is made that large.
+ */
+static void pw_wo_size(struct pw_dev *pw, u8 *b)
+{
+	u8 di[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 }, ti[10] = { 0x52, 1, 0, 0, 0, 0, 0, 0, 36, 0 };
+	u32 last, start, size, nwa, end = 0;
+	int k;
+
+	memset(b, 0, 36);
+	if (pw_mmc(pw, di, sizeof(di), false, b, 34))
+		return;
+	last = b[11] << 8 | b[6];
+	for (k = 0; k < 2 && last >= 1 && !end; k++, last--) {
+		ti[4] = last >> 8, ti[5] = last;
+		memset(b, 0, 36);
+		if (pw_mmc(pw, ti, sizeof(ti), false, b, 36))
+			return;
+		start = be32_at(b + 8), nwa = be32_at(b + 12), size = be32_at(b + 24);
+		if ((b[7] & 1) && nwa == start)
+			continue;               /* empty: the one before */
+		end = (b[7] & 1) && nwa > start ? nwa : start + size;
+	}
+	if (end && (u64)end * (PW_BS >> SECTOR_SHIFT) > bdev_nr_sectors(pw->lower)) {
+		pr_info("pktwrite: %s: write-once disc recorded up to block %u\n", pw->lower_name, end);
+		set_capacity(pw->lower->bd_disk, (sector_t)end * (PW_BS >> SECTOR_SHIFT));
+	}
 }
 
 /*

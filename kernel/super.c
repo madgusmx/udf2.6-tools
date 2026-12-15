@@ -163,10 +163,14 @@ static int u26_profile(struct block_device *b)
 #else
 static int u26_last_written(struct block_device *b, long *lw)
 {
+	if (!strncmp(b->bd_disk->disk_name, "pktwrite", 8))
+		return -ENOTTY;          /* (as 5.8 and later: pktwrite asks the drive itself) */
 	return ioctl_by_bdev(b, CDROM_LAST_WRITTEN, (unsigned long)lw);
 }
 static int u26_multisession(struct block_device *b, struct cdrom_multisession *ms)
 {
+	if (!strncmp(b->bd_disk->disk_name, "pktwrite", 8))
+		return -ENOTTY;          /* (as 5.8 and later: pktwrite asks the drive itself) */
 	return ioctl_by_bdev(b, CDROMMULTISESSION, (unsigned long)ms);
 }
 #define u26_profile(b) udf26_pkt_profile(b)
