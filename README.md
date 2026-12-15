@@ -233,12 +233,12 @@ Slimtype (USB), most of them handed to a virtual machine:
 | System | BD-RE | DVD-RW | DVD+RW | DVD-RAM | CD-RW | BD-R | DVD-R | DVD+R | CD-R |
 |--------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Debian 13 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 12 to 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| Debian 3.1 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| Debian 12 to 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ❌ |
+| Debian 3.1 | ✅ | ✅ | ❌ | ❌ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Kali rolling | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 9.3 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 9.1 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 9.3 | ✅ | ✅ | ❌ | ❌ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 9.1 | ✅ | ✅ | ❌ | ❌ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
@@ -252,7 +252,13 @@ Slimtype (USB), most of them handed to a virtual machine:
 | Windows 98 | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 95 | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 
-✅ passed with a real disc · 🔜 not tried yet, or not finished: nothing is claimed about it.
+✅ passed with a real disc · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it.
+
+The ❌: on Linux 2.6.4 to 2.6.11 (Debian 3.1, SuSE 9.1 and 9.3) the kernel
+reports a read error near the start of a DVD+RW or DVD-RAM, outside what the
+test writes, which reads back the same; the kernel module does not mount a
+CD-R of several sessions in a drive that gives a wrong size for it (Samsung
+SE-506CB; `udf26fs` and `fsck.udf26` read it).
 
 BD-R, DVD-R, DVD+R and CD-R are written by `udf26fs`; the kernel module only
 reads them. Where there is no FUSE for it (SuSE 9.3 and older, Debian 3.1),
