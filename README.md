@@ -264,6 +264,12 @@ BD-R, DVD-R, DVD+R and CD-R are written by `udf26fs`; the kernel module only
 reads them. Where there is no FUSE for it (SuSE 9.3 and older, Debian 3.1),
 those four columns are about reading.
 
+**Known in 0.5.24:** a drive whose slowest speed for a DVD or BD is above
+4x is not written; the program says so, and how: `mkudf26 --speed N` or
+`udf26fs -o speed=N` with that speed (the module: `modprobe udf26 speed=N`;
+Windows: `Speed` in its registry key). The next version takes the slowest
+the drive offers by itself.
+
 A worn DVD-RW may recover when its bad stretch is written again: try a full
 format (`udf-drive --format-full`, or `dvd+rw-format -force=full`; up to an
 hour), then `mkudf26`. One that gave read errors near its beginning was read
