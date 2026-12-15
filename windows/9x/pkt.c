@@ -121,6 +121,7 @@ static int command(struct vol *v, const u8 *cdb, u32 n, int dir, void *buf, u32 
 	s->iop = iop;
 	memcpy(s->cdb, cdb, n);
 	if (ilb.int_criteria(iop)) {
+		trace("udf26: command %x: no buffer for %u bytes\n", cdb[0], len);
 		free_iop(c.iop);
 		return len > SECT ? TOO_BIG : -1;
 	}
@@ -265,8 +266,10 @@ static int slow_down(struct vol *v, u8 *b)
 				pick = w;
 		}
 	}
-	if (any && !pick)
+	if (any && !pick) {
+		trace("udf26: no write speed offered within %u kB/s: read-only\n", limit);
 		return -1;
+	}
 	if (!pick)
 		pick = limit - base / 10;
 	memset(b, 0, 28);
@@ -279,8 +282,11 @@ static int slow_down(struct vol *v, u8 *b)
 		u8 cs[12];
 		memset(cs, 0, sizeof(cs));
 		cs[0] = 0xBB, cs[2] = cs[3] = 0xFF, cs[4] = (u8)(pick >> 8), cs[5] = (u8)pick;
-		if (scsi(v, cs, 12, 0, NULL, 0, 30))
+		trace("udf26: write speed by streaming: sense %x\n", v->sense);
+		if (scsi(v, cs, 12, 0, NULL, 0, 30)) {
+			trace("udf26: cannot set the write speed (%u kB/s): sense %x\n", pick, v->sense);
 			return -1;
+		}
 	}
 	memset(b, 0, 72);
 	if (!scsi(v, page, 10, 1, b, 72, 30)) {
