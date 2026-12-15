@@ -1,3 +1,12 @@
+udf26 (0.5.24-1) trixie; urgency=medium
+
+  * Linux 2.4 reads a DVD-RW that was open when the drive was found.
+  * The package compiles as many files at once as the memory allows.
+  * udf-drive shows the progress of a format; never takes a drive from
+    under the module's packet device; Linux 2.4.10 (SuSE 7.3).
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Mon, 14 Dec 2026 22:45:23 -0600
+
 udf26 (0.5.23-1) trixie; urgency=medium
 
   * Debian 8, 7, 6, 5, 4 and 3.1 (Linux 3.16 down to 2.6.8).

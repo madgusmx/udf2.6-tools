@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.24 (December 2026)
 
 - **The module for Linux 2.4 also builds and writes on 2.4.10** (SuSE 7.3).
 - **Linux 2.4 reads a DVD-RW that was open when the drive was found**: that
