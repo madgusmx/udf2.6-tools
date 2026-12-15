@@ -235,7 +235,7 @@ Slimtype (USB), most of them handed to a virtual machine:
 | Debian 13 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Debian 12 to 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Debian 3.1 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| Kali rolling | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Kali rolling | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 9.3 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 9.1 | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
