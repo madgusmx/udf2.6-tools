@@ -244,7 +244,10 @@ Slimtype (USB), most of them handed to a virtual machine:
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
-| Windows 10 and 7 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows 10 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows 10 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows 7 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows 7 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows XP | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 98 | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 95 | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
