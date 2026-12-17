@@ -73,7 +73,7 @@ and released apart.
    `udf-inspect` and `udf26top` (32-bit) already run there, encryption
    included (AES from the CryptoAPI where there is no CNG);
    `scripts/check-win-imports.py` tells what a program needs that an old
-   system lacks. Test VM with SSH in one command: `tools/vm/xp/xp-new.sh`.
+   system lacks.
 4. **Windows 95, 98, ME**: not NT; a VxD on IFSMgr over the same core, see
    [below](#windows-95-98-me).
 
@@ -156,14 +156,6 @@ means it could not, 3010 that Windows must restart. It is not signed:
 SmartScreen warns about a program downloaded from the Internet. While
 something is mounted with `udf26fs` it changes nothing. Uninstalling leaves
 WinFsp in place.
-
-## Test machines
-
-- Windows 11 Enterprise evaluation: a linked clone of the template starts
-  its own 90 days (VM 108; `tools/vm/win-virtio-setup.sh VMID` installs
-  VirtIO, the QEMU guest agent and OpenSSH with our key).
-- Windows 7: from an existing VirtualBox machine, converted keeping its
-  SMBIOS UUID, MAC address and disk controller so it stays activated.
 
 ## Done so far
 

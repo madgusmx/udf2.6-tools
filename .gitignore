@@ -62,7 +62,6 @@ sector-test
 *.mod*
 *.cmd
 !windows/*.cmd
-!tools/vm/*/*.cmd
 .tmp_versions/
 modules.order
 Module.symvers

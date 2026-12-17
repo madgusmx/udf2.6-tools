@@ -197,27 +197,16 @@ $(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS)
 #
 #   make test-unit   engine unit tests on the host (plain, ASan+UBSan, TSan);
 #                    image files only, nothing is mounted
-#   make test-vm     filesystem tests in the disposable test VM (UDF_VM=user@host)
 #   make check       build + test-unit
-#   make check-all   check + test-vm
 # ----------------------------------------------------------------------------
-.PHONY: test test-unit test-vm test-run check check-all
+.PHONY: test test-unit check
 
 test: test-unit
 
 test-unit:
-	$(Q)tests/run.sh unit
-
-test-vm: all
-	$(Q)tests/run.sh vm -slow
-
-# any selection from the catalog: make test-run T="windows,udf260"  (see tests/run.sh --list)
-test-run:
-	$(Q)tests/run.sh $(T)
+	$(Q)tests/run-unit.sh
 
 check: all test-unit
-
-check-all: check test-vm
 
 # ============================================================================
 # Code Quality

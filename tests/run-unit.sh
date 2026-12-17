@@ -13,7 +13,7 @@
 #        stages: test_bcache test_space test_fs test_check test_kcore test_kwrite crosscheck mkfs (default: all)
 #        variants: plain asan tsan (default: all three; crosscheck and mkfs always use ASan)
 #        (test names select tests in every suite; a suite with no match runs nothing)
-#        Usually called through tests/run.sh, which selects by test or by group.
+#        With no argument it runs every suite in every variant.
 # Log:   tests/results/unit-<timestamp>.log (summary at the end)
 
 set -uo pipefail

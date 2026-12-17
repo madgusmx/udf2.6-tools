@@ -321,8 +321,7 @@ Tested on Debian 13 (Linux 6.12), Kali (Linux 7.2), Debian 12 (Linux
 (Linux 3.16), Debian 7 (Linux 3.2), Debian 6 (Linux 2.6.32), Debian 5 (Linux 2.6.26) and
 SuSE 9.1 (Linux 2.6.4), the oldest it builds on; Linux 2.4 has a module of its own
 (`kernel/linux24/`), tested on SuSE 9.0, 8.2, 8.1 and 8.0 (Linux 2.4.21 to 2.4.18). It builds without warnings on the series from 4.9 to 7.4 and on what Debian, Ubuntu and Kali ship:
-[docs/KERNELS.md](docs/KERNELS.md), made again every week by
-`scripts/check-kernels.sh`. What the module writes is read the same by
+[docs/KERNELS.md](docs/KERNELS.md). What the module writes is read the same by
 the module after a remount, by `udf26fs` and by the in-tree `udf`, and
 `udfinfo` finds the volume closed with the free space `df` showed.
 
@@ -434,9 +433,9 @@ echo 128 | sudo tee /sys/block/sr0/queue/max_sectors_kb
 
 ## Tests
 
-Everything is built on the host; anything that mounts a file system runs in
-disposable virtual machines (Debian and Windows 11), never on the host.
-Every run leaves a timestamped log in `tests/results/`.
+The unit tests run on the host and touch only image files: nothing is
+mounted. Each run leaves a timestamped log in `tests/results/`. Anything
+that mounts a file system is better tried in a disposable virtual machine.
 
 The tests also need `udftools` (`sudo apt-get install udftools`): its
 `udfinfo` and `mkudffs` are an independent reference. Every volume
@@ -444,12 +443,8 @@ The tests also need `udftools` (`sudo apt-get install udftools`): its
 is compared with what `udfinfo` reads, on images made by `mkudffs`.
 
 ```bash
-make test-unit                                  # host: unit tests, plain + ASan/UBSan + TSan
-tests/run-in-vm.sh tests/vm/t03_udf26fs_rsync.sh  # Debian VM: rsync of real trees, kernel cross-check
-tests/run-windows.sh                            # Windows VM: chkdsk and file hashes both ways
+make test-unit      # unit tests: plain, ASan+UBSan and TSan
 ```
-
-See [tests/README.md](tests/README.md).
 
 ## Authors
 
