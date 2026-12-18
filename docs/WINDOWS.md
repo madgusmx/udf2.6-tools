@@ -144,8 +144,8 @@ alone when the same or a newer version is there); its driver is signed by
 its author, so Windows 10/11 install it without warnings (Windows 7 needs
 the SHA-2 updates KB4474419 and KB4490628).
 
-Download: https://www.cdrecord.net/downloads/udf26-latest-x64.exe (and
-`.sha256`). The installer (`windows/installer.nsi`, NSIS) is built on Linux:
+Download: on the full ISO, for donors (see
+[Donations](../README.md#donations)). The installer (`windows/installer.nsi`, NSIS) is built on Linux:
 
 ```
 WINFSP_MSI=winfsp-2.2.26323.msi scripts/build-win-installer.sh   # build/udf26-VERSION-x64.exe

@@ -53,7 +53,11 @@ Section
             ${EndIf}
             Return
         ${EndIf}
-        StrCpy $1 "The installer is not in $EXEDIR\$DIR."
+        ${If} $DIR == "WIN64"
+            StrCpy $1 "This disc has no 64-bit installer: it comes on the full disc, for a donation of 5 to 15 USD (see Donations on the page below). On this disc: Windows XP, 7 and 10 32-bit, Windows 95 and 98, and Linux."
+        ${Else}
+            StrCpy $1 "The installer is not in $EXEDIR\$DIR."
+        ${EndIf}
     ${EndIf}
     ${GetOptions} "$R0" "/S" $2
     ${If} ${Errors}

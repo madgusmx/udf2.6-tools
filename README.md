@@ -26,13 +26,14 @@ other UDF drivers.
 
 | System | Binaries |
 |--------|----------|
-| Windows 11, 10 and 7 (with [two updates](#windows-7-64-bit)), 64-bit | [udf26-latest-x64.exe](https://www.cdrecord.net/downloads/udf26-latest-x64.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x64.exe.sha256)); not signed, Windows warns |
+| Windows 11, 10 and 7 (with [two updates](#windows-7-64-bit)), 64-bit | on the full ISO, for [donors](#donations): a donation of 5 to 15 USD; not signed, Windows warns |
 | Windows XP SP3 and 7, 32-bit | [udf26-latest-x86.exe](https://www.cdrecord.net/downloads/udf26-latest-x86.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-x86.exe.sha256)): a native driver, new; disks, USB sticks and rewritable DVD and BD read and write, write-once discs read only; not signed |
 | Windows 98 and 95 | [udf26-latest-9x.exe](https://www.cdrecord.net/downloads/udf26-latest-9x.exe) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-9x.exe.sha256)): a driver of their own, new; disks read and write; optical discs read only until version 0.5.23, that writes the rewritable ones |
 | Debian 13 to 9, and 8 to 4 from version 0.5.23 | the signed apt repository, below |
-| **All of them on one disc** | [udf26-latest.iso](https://www.cdrecord.net/downloads/udf26-latest.iso) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest.iso.sha256)), 12 MB: the installers above, the Debian package and the source |
+| **The free disc** (vintage) | [udf26-latest-vintage.iso](https://www.cdrecord.net/downloads/udf26-latest-vintage.iso) ([SHA-256](https://www.cdrecord.net/downloads/udf26-latest-vintage.iso.sha256)), 7 MB: Windows XP, 7 and 10 32-bit, 98 and 95, the Debian package and the source |
+| **All of them on one disc** | the full ISO, 12 MB: the free disc plus 64-bit Windows, for [donors](#donations) |
 
-On the ISO, `setup.exe` picks the installer for the Windows it runs on, and
+On either ISO, `setup.exe` picks the installer for the Windows it runs on, and
 `sudo sh install.sh` installs the package on Debian 9 or later (4 to 8 from
 version 0.5.23) and its relatives. Burn it, or copy it to a stick, and keep it with your DVD or BD
 drive. **Makers and sellers of drives are welcome to ship it with them**: free
@@ -464,6 +465,11 @@ udf2.6-tools is free software, written in spare time and tested on real
 drives and discs. If it saved a disc of yours, a donation pays for media,
 burners to test on and the time to bring it to vintage distributions and to
 Windows.
+
+**64-bit Windows (11, 10 and 7) comes on the full ISO, for donors**: donate
+5 to 15 USD and write "full ISO" in the note; it is sent to the e-mail of
+your PayPal account. The source stays free (GPL-3.0), and so do Linux,
+Windows 95/98, XP and 32-bit 7 and 10.
 
 [![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C.svg?logo=paypal&style=for-the-badge)](https://www.paypal.com/donate/?hosted_button_id=2X4CGCHJP4EWS)
 
