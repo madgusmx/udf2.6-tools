@@ -197,9 +197,9 @@ static ULONG chosen_speed(void)
 
 /*
  * The write speed, as udf26fs chooses it: some drives take a disc for faster
- * than it is and ruin it. The slowest the drive offers, on DVD and BD never
- * above 4x (if it offers nothing within that the disc is not written); with
- * Speed = N in the registry, the fastest offered up to Nx.
+ * than it is and ruin it. The slowest the drive offers, whatever it is (4x
+ * on DVD and BD if the drive reports no speeds); with Speed = N in the
+ * registry, the fastest offered up to Nx.
  */
 static NTSTATUS slow_down(struct vcb *v, u8 *b)
 {
@@ -212,7 +212,7 @@ static NTSTATUS slow_down(struct vcb *v, u8 *b)
 	NTSTATUS st;
 
 	v->pbuffer = 0;
-	limit = base * (x ? x : base == 176 ? 64 : 4) + base / 10;
+	limit = base * (x ? x : 64) + base / 10;
 	memset(b, 0, 8 + 16 * 16);
 	if (NT_SUCCESS(scsi(v, get, 12, 1, b, 8 + 16 * 16, 30, &sense))) {
 		len = be32(b) + 4;
@@ -227,7 +227,7 @@ static NTSTATUS slow_down(struct vcb *v, u8 *b)
 	if (any && !pick)
 		return STATUS_NOT_SUPPORTED;
 	if (!pick)
-		pick = limit - base / 10;
+		pick = base * (x ? x : base == 176 ? 64 : 4);       /* no speeds reported */
 	memset(b, 0, 28);
 	w = (u32)v->blocks * (v->vol.bs / v->sector) - 1;
 	b[8] = (u8)(w >> 24), b[9] = (u8)(w >> 16), b[10] = (u8)(w >> 8), b[11] = (u8)w;

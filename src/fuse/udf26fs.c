@@ -591,7 +591,7 @@ static void usage(void)
            "  -o verify=onerror  only after a write fails (new, good media: faster; a bad write\n"
            "                   the drive reports as done is not caught)\n"
            "  -o speed=N       optical write speed: the fastest the disc offers up to Nx (default: the\n"
-           "                   slowest it offers, at most 4x on DVD and BD; 0 = the drive's choice)\n"
+           "                   slowest it offers; 0 = the drive's choice)\n"
            "  -o improve[=N]   N steps (default 1) above the slowest speed offered\n"
            "  -o uid=N,gid=N   owner shown for files with no owner recorded (default: you; under\n"
            "                   sudo, the user who ran sudo)\n"

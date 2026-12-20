@@ -97,7 +97,7 @@ aliases. Built on Linux by `scripts/build-9x.sh` with Open Watcom 2;
   them. The tray is locked while the volume is open; the volume tracker, that
   takes a drive busy writing for one with another disc, is told it is the same
   and the disc is looked at before the next command. The speed is the slowest
-  the drive offers, at most 4x on DVD and BD; `Speed` (a DWORD) in
+  the drive offers, whatever it is; `Speed` (a DWORD) in
   `HKLM\System\CurrentControlSet\Services\udf26\Parameters`: the
   fastest offered up to that many x.
 - Written data goes to the disk within seconds and the volume is closed

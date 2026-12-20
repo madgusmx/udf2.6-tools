@@ -81,7 +81,7 @@ struct pkt {
 
 static int speed;
 MODULE_PARM(speed, "i");
-MODULE_PARM_DESC(speed, "Write speed for optical discs: the fastest offered up to N times (0: the slowest, at most 4 on DVD and BD)");
+MODULE_PARM_DESC(speed, "Write speed for optical discs: the fastest offered up to N times (0: the slowest offered)");
 
 static int major;
 static struct pkt *devs[MAX_DEV];
@@ -275,8 +275,8 @@ static int same_disc(struct pkt *p)
 /* ---- what is in the drive ---- */
 
 /* The write speed: some drives take a disc for faster than it is and ruin
- * it. The slowest the drive offers, on DVD and BD never above 4x (if it
- * offers nothing within that the disc is not written). */
+ * it. The slowest the drive offers, whatever it is (4x on DVD and BD if
+ * the drive reports no speeds). */
 static int slow_down(struct pkt *p, u8 *b)
 {
 	static const u8 get[12] = { 0xAC, 0, 0, 0, 0, 0, 0, 0, 0, 16, 3, 0 };
@@ -285,7 +285,7 @@ static int slow_down(struct pkt *p, u8 *b)
 	u32 base = p->profile >= 0x40 ? 4495 : p->profile >= 0x10 ? 1385 : 176, pick = 0, len, i, w, limit, any = 0;
 	u32 x = speed > 0 && speed <= 64 ? speed : 0;
 
-	limit = base * (x ? x : base == 176 ? 64 : 4) + base / 10;
+	limit = base * (x ? x : 64) + base / 10;
 	memset(b, 0, 8 + 16 * 16);
 	if (!scsi(p, get, 12, 1, b, 8 + 16 * 16, 30)) {
 		len = be32(b) + 4;
@@ -301,7 +301,7 @@ static int slow_down(struct pkt *p, u8 *b)
 		return -1;
 	}
 	if (!pick)
-		pick = limit - base / 10;
+		pick = base * (x ? x : base == 176 ? 64 : 4);       /* no speeds reported */
 	memset(b, 0, 28);
 	put32(b + 8, p->blocks - 1);
 	put32(b + 12, NONE);                            /* reading: as fast as it can */

@@ -147,7 +147,7 @@ static inline uint64_t udf_dev_unit_up(const udf_dev_t *dev, uint64_t lba)
  */
 /* Optical write speed, in multiples of the medium's base speed, set when a
  * drive is opened for writing. By default (udf_dev_write_speed_auto) the
- * slowest speed the drive offers for the disc, and never above 4x; set
+ * slowest speed the drive offers for the disc, whatever it is; set
  * udf_dev_write_speed_x (and clear _auto) to write at the fastest offered
  * speed up to it; 0 leaves the choice to the drive. */
 extern unsigned udf_dev_write_speed_x;

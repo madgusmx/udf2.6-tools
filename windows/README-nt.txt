@@ -17,9 +17,9 @@ A rewritable disc is written some seconds after you copy to it, then read
 back and compared; meanwhile its tray is locked. To take it out use "Eject"
 in Explorer, or wait until the drive goes quiet and press its button.
 
-Discs are written at the slowest speed the drive offers, and a DVD or BD
-never above 4x: some drives take a disc for faster than it is and ruin it. A
-disc that cannot be written that slowly opens read-only. To allow, say, 6x:
+Discs are written at the slowest speed the drive offers for them: some
+drives take a disc for faster than it is and ruin it. To write faster, up to
+say 6x:
 
   reg add HKLM\SYSTEM\CurrentControlSet\Services\udf26\Parameters /v Speed /t REG_DWORD /d 6
 

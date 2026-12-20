@@ -1,5 +1,16 @@
 # Changes
 
+## 0.5.25 (December 2026)
+
+- **The module reads the last session of a write-once disc on Linux 3.16 to
+  5.10** (BD-R, DVD-R, DVD+R): those kernels would not read the disc's last
+  recorded block, where its Virtual Allocation Table is, and the module said
+  there was none.
+- **Write speed: the slowest the drive offers for the disc, whatever it is.**
+  DVD and BD were refused when the slowest speed offered was above 4x; a drive
+  that offers only fast speeds for a disc knows the disc takes them. A drive
+  that reports no speeds is asked for 4x on DVD and BD, as before.
+
 ## 0.5.24 (December 2026)
 
 - **The module for Linux 2.4 also builds and writes on 2.4.10** (SuSE 7.3).

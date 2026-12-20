@@ -73,11 +73,14 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
 {
     unsigned base = udf_mmc_base_kbs(m->profile), sp[16], pick = 0, steps = 0;
     int n = udf_mmc_write_speeds(fd, sp, 16);
-    /* CD by default: the slowest offered, whatever it is (drives today
-     * rarely write CDs below 16x, and a CD-R rated slower than its drive's
-     * slowest speed is rare); DVD and BD: never above x */
-    if (udf_dev_write_speed_auto && (base == udf_mmc_base_kbs(MMC_PROF_CD_R) || udf_dev_write_speed_improve))
-        x = 64;
+    /* By default: the slowest offered, whatever it is (a drive that offers
+     * only fast speeds for a disc knows the disc takes them); a drive that
+     * reports no speeds is asked for 4x on DVD and BD */
+    unsigned fallback = base * (base == udf_mmc_base_kbs(MMC_PROF_CD_R) ? 64 : 4);
+    if (udf_dev_write_speed_auto)
+        x = 64, fallback = fallback < base * 64 ? fallback : base * 64;
+    else
+        fallback = base * x;
     unsigned limit = base * x + base / 10;
     if (udf_dev_write_speed_improve) {
         /* N steps above the slowest offered (within a chosen speed) */
@@ -120,7 +123,7 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
         return -EROFS;
     }
     uint8_t sk[3] = { 0 };
-    int e = udf_mmc_set_write_speed_kbs(fd, m, pick ? pick : base * x, sk);
+    int e = udf_mmc_set_write_speed_kbs(fd, m, pick ? pick : fallback, sk);
     if (e) {
         fprintf(stderr, "udf: cannot set the write speed (sense %02X/%02X/%02X): not writing\n", sk[0], sk[1], sk[2]);
         m->why_not = "the write speed could not be set";
@@ -133,7 +136,7 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
         m->why_not = "the drive selected a write speed above the limit";
         return -EROFS;
     }
-    double got = (double)(cur ? cur : pick ? pick : base * x) / base;
+    double got = (double)(cur ? cur : pick ? pick : fallback) / base;
     if (udf_dev_write_speed_improve)
         fprintf(stderr, "udf: write speed %.1fx (%u step%s above the slowest offered%s)\n", got, steps,
                 steps == 1 ? "" : "s", steps < udf_dev_write_speed_improve ? ", the fastest" : "");

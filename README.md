@@ -186,7 +186,7 @@ real discs):
   20 minutes) so that it is written in place instead
 
 Write speed: optical discs are written at the slowest speed the drive
-offers for the disc (on DVD and BD never above 4x unless told otherwise).
+offers for the disc, whatever it is (`-o improve` for one step faster).
 Some drive firmware takes a disc for faster than it is and ruins it by
 burning it too fast (a 2x DVD burned at 4x, a 6x one at 8x); when the drive
 offers nothing within the limit, the disc is not written.

@@ -90,7 +90,7 @@ static void usage(FILE *f)
         "  -d, --dup-metadata     2.50+: keep a separate copy of all metadata (mirror)\n"
         "  -m, --meta-blocks N    2.50+: metadata partition size in blocks (default ~0.1%%)\n"
         "  -s, --speed N          optical write speed: the fastest offered up to Nx\n"
-        "                         (default: the slowest offered, at most 4x on DVD and BD)\n"
+        "                         (default: the slowest offered)\n"
         "      --improve[=N]      N steps (default 1) above the slowest speed offered\n"
         "  -w, --write-once       write-once layout (BD-R, DVD-R, DVD+R): a virtual partition\n"
         "                         and a VAT; every change is appended, nothing is rewritten\n"

@@ -243,9 +243,9 @@ static u32 chosen_speed(void)
 
 /*
  * The write speed, as udf26fs chooses it: some drives take a disc for faster
- * than it is and ruin it. The slowest the drive offers, on DVD and BD never
- * above 4x (if it offers nothing within that the disc is not written); with
- * Speed = N in the registry, the fastest offered up to Nx.
+ * than it is and ruin it. The slowest the drive offers, whatever it is (4x
+ * on DVD and BD if the drive reports no speeds); with Speed = N in the
+ * registry, the fastest offered up to Nx.
  */
 static int slow_down(struct vol *v, u8 *b)
 {
@@ -254,7 +254,7 @@ static int slow_down(struct vol *v, u8 *b)
 	static const u8 set[12] = { 0xB6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 0 };
 	u32 base = v->profile >= 0x40 ? 4495 : v->profile >= 0x10 ? 1385 : 176, pick = 0, len, i, w, limit, any = 0, x = chosen_speed();
 
-	limit = base * (x ? x : base == 176 ? 64 : 4) + base / 10;
+	limit = base * (x ? x : 64) + base / 10;
 	memset(b, 0, 8 + 16 * 16);
 	if (!scsi(v, get, 12, 1, b, 8 + 16 * 16, 30)) {
 		len = be32(b) + 4;
@@ -271,7 +271,7 @@ static int slow_down(struct vol *v, u8 *b)
 		return -1;
 	}
 	if (!pick)
-		pick = limit - base / 10;
+		pick = base * (x ? x : base == 176 ? 64 : 4);       /* no speeds reported */
 	memset(b, 0, 28);
 	w = (u32)v->blocks * (v->vol.bs / SECT) - 1;
 	b[8] = (u8)(w >> 24), b[9] = (u8)(w >> 16), b[10] = (u8)(w >> 8), b[11] = (u8)w;
