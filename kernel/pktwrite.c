@@ -1244,6 +1244,12 @@ static void pw_wo_size(struct pw_dev *pw, u8 *b)
 	if (end && (u64)end * (PW_BS >> SECTOR_SHIFT) > bdev_nr_sectors(pw->lower)) {
 		pr_info("pktwrite: %s: write-once disc recorded up to block %u\n", pw->lower_name, end);
 		set_capacity(pw->lower->bd_disk, (sector_t)end * (PW_BS >> SECTOR_SHIFT));
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+		/* before 5.11 the size of the device's inode is a size of its own:
+		 * reads past it are refused (before 4.14 every bio is checked
+		 * against it), the VAT among them */
+		i_size_write(pw->lower->bd_inode, (loff_t)end * PW_BS);
+#endif
 	}
 }
 
@@ -2152,6 +2158,11 @@ static int pw_add(const char *path, unsigned int want_packet, bool automatic,
 			goto fail;
 	}
 	blocks = pw->in_order ? pw->seq_total : bdev_nr_sectors(pw->lower) / (PW_BS >> SECTOR_SHIFT);
+	/* pw_wo_size may have made the disc below larger: before 6.x set_capacity
+	 * does not reach the size of the device's inode, only the disk's, and the
+	 * VAT, the last recorded block, would be left out (seen on 5.10) */
+	if (!pw->in_order && get_capacity(pw->lower->bd_disk) / (PW_BS >> SECTOR_SHIFT) > blocks)
+		blocks = get_capacity(pw->lower->bd_disk) / (PW_BS >> SECTOR_SHIFT);
 	if (crypt) {
 		err = -EINVAL;
 		if (crypt->data_offset % PW_BS || crypt->sector_size < 512 || crypt->sector_size > PW_BS ||
