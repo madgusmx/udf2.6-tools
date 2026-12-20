@@ -229,23 +229,28 @@ Panasonic UJ260 (USB).
 
 The same by system. The table above was made on Debian 13; on the others, the
 rewritable discs that their drivers write, with the same two drives and a
-Slimtype (USB), most of them handed to a virtual machine:
+Slimtype (USB), most of them handed to a virtual machine. Write-once discs:
+one disc of each kind gets a session from every system in turn (`udf26fs`
+writes it; where there is no FUSE, Linux 2.4 and Debian 3.1, only reads), and
+every system reads back all the sessions on it, with `udf26fs`, the kernel
+module and `fsck.udf26`:
 
 | System | BD-RE | DVD-RW | DVD+RW | DVD-RAM | CD-RW | BD-R | DVD-R | DVD+R | CD-R |
 |--------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Debian 13 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 12 to 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ❌ |
-| Debian 3.1 | ✅ | ✅ | ❌ | ❌ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| Kali rolling | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 9.3 | ✅ | ✅ | ❌ | ❌ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 9.1 | ✅ | ✅ | ❌ | ❌ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| Debian 12 to 7 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Debian 6 to 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 | ✅ | ✅ | ❌ |
+| Debian 3.1 | ✅ | ✅ | ❌ | ❌ | ✅ | 🔜 | ✅ | ✅ | 🔜 |
+| Kali rolling | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 |
+| openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 |
+| SuSE 9.3 | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ | 🔜 |
+| SuSE 9.1 | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ | 🔜 |
+| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 |
+| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 |
+| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 |
+| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 |
 | Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
-| Windows 10 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows 10 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | 🔜 |
 | Windows 10 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 7 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 7 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
