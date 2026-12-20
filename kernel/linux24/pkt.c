@@ -404,13 +404,46 @@ static void probe_order(struct pkt *p, u8 *b)
 	}
 }
 
+/*
+ * A write-once DVD or BD (DVD-R, DVD-RW sequential, DVD+R, BD-R): Linux 2.4
+ * knows of it only its first track (the size it read, CDROM_LAST_WRITTEN and
+ * the multi-session ioctls), and the sessions after it, with the virtual
+ * allocation table at the end of the last one, lie beyond. Its end, from the
+ * drive: the last recorded block of the last track that has any, plus one.
+ */
+static u32 wo_end(struct pkt *p, u8 *b)
+{
+	static const u8 disc[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 };
+	u8 track[10] = { 0x52, 1, 0, 0, 0, 0, 0, 0, 36, 0 };
+	u32 last, t, start, nwa;
+
+	memset(b, 0, 34);
+	if (scsi(p, disc, 10, 1, b, 34, 30))
+		return 0;
+	last = (u32)b[11] << 8 | b[6];                 /* the last track of the last session */
+	for (t = last; t >= 1 && t + 3 > last; t--) {
+		track[4] = (u8)(t >> 8), track[5] = (u8)t;
+		memset(b, 0, 36);
+		if (scsi(p, track, 10, 1, b, 36, 30) || b[6] & 0x40)
+			continue;                       /* blank: the one before */
+		start = be32(b + 8);
+		nwa = be32(b + 12);
+		if (b[7] & 2 && be32(b + 28) >= start)  /* the last recorded address */
+			return be32(b + 28) + 1;
+		if (b[7] & 1)                           /* open: written up to the next writable address */
+			return nwa > start ? nwa : 0;
+		return start + be32(b + 24);            /* closed: all of it */
+	}
+	return 0;
+}
+
 /* 0: this device is of use for the disc */
 static int probe(struct pkt *p, int write)
 {
 	static const u8 config[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };
 	static const u8 track[10] = { 0x52, 1, 0, 0, 0, 1, 0, 0, 36, 0 };
 	static const u8 capacity[10] = { 0x25 };
-	u32 size = 0, start = 0, fixed = 0;
+	u32 size = 0, start = 0, fixed = 0, wo = 0;
 	int stale;
 	u8 *b = p->pbuf;
 
@@ -453,17 +486,28 @@ static int probe(struct pkt *p, int write)
 	case 0x43:                                      /* BD-RE */
 		p->plen = 32;
 		break;
+	case 0x11: case 0x14: case 0x15: case 0x16:     /* DVD-R, DVD-RW sequential, DVD-R DL */
+	case 0x1B: case 0x2B: case 0x41: case 0x42:     /* DVD+R, DVD+R DL, BD-R */
+		wo = wo_end(p, b);
+		if (!wo)
+			goto other;                     /* (nothing the drive says: as before) */
+		p->blocks = wo;
+		p->end = wo;                            /* read here, up to the last recorded block */
+		write = 0;                              /* (udf26fs writes them) */
+		p->plen = 16;
+		break;
 	default:
+	other:
 		if (!p->xts || !p->blocks)
 			return -1;
 		write = 0;                              /* decrypted for reading */
 		p->plen = 16;
 	}
-	if (!p->blocks || (!p->xts && !write && !stale && (p->end == NONE || p->closed)))
+	if (!p->blocks || (!p->xts && !write && !stale && !wo && (p->end == NONE || p->closed)))
 		return -1;                              /* the kernel reads it by itself */
 	p->writable = write && (p->plen == 16 || p->plen == 32) && !(start & (p->plen - 1)) &&
 		      !(p->profile == 0x0A && cd_packets(p, b)) && !slow_down(p, b);
-	return p->writable || p->end != NONE || p->xts || stale ? 0 : -1;
+	return p->writable || p->end != NONE || p->xts || stale || wo ? 0 : -1;
 }
 
 /* A disk, or a file in a loop device */

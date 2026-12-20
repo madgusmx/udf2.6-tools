@@ -103,6 +103,13 @@ static u64 device_blocks(struct super_block *sb)
 	return SBI(sb)->pkt ? pkt_blocks(SBI(sb)->pkt) : device_size(sb->s_bdev) >> sb->s_blocksize_bits;
 }
 
+/*
+ * Linux 2.4 answers CDROM_LAST_WRITTEN 7 blocks short on an open track (it
+ * takes away the run-out blocks of a CD's packet): the last recorded block
+ * can lie up to this many blocks above what last_block() says.
+ */
+#define LW_SHORT 8
+
 /* The last recorded block: the drive's last written address, or the device's end */
 static u64 last_block(struct super_block *sb)
 {
@@ -111,6 +118,22 @@ static u64 last_block(struct super_block *sb)
 	if (!SBI(sb)->pkt && !ioctl_by_bdev(sb->s_bdev, CDROM_LAST_WRITTEN, (unsigned long)&lw) && lw > 0)
 		return (u64)lw - 1;
 	return device_blocks(sb) - 1;
+}
+
+/*
+ * A write-once disc's sessions after the first lie past the size the kernel
+ * took for it (its first track's): the block layer refuses to read them
+ * ("attempt to access beyond end of device"). Make the device reach BLOCKS.
+ */
+static u64 reach(struct super_block *sb, u64 blocks)
+{
+	kdev_t dev = SBI(sb)->dev;
+	int *size = blk_size[MAJOR(dev)];
+	u64 kb = (blocks << sb->s_blocksize_bits) >> 10;
+
+	if (size && size[MINOR(dev)] && (u64)size[MINOR(dev)] < kb && kb <= 0x7fffffff)
+		size[MINOR(dev)] = (int)kb;
+	return blocks;
 }
 
 /* Where the last session of a multi-session disc starts (0: none) */
@@ -194,10 +217,10 @@ static int read_vat(struct super_block *sb, struct u26_pmap *pm, const u8 *b, co
 static int load_vat(struct super_block *sb, struct u26_pmap *pm)
 {
 	const struct u26_pmap *ph = &SBI(sb)->vol.pmaps[pm->phys];
-	u64 last = last_block(sb), b;
+	u64 last = last_block(sb) + (SBI(sb)->pkt ? 0 : LW_SHORT), b;
 	unsigned bs = sb->s_blocksize;
 
-	for (b = last; b + 32 > last && b >= ph->start; b--) {
+	for (b = last; b + 32 + LW_SHORT > last && b >= ph->start; b--) {
 		struct buffer_head *bh = vol_bread(sb, b);
 		u32 lbn = (u32)(b - ph->start), first, n, i;
 		struct u26_fe fe;
@@ -324,6 +347,8 @@ static int find_anchor(struct super_block *sb, u32 *ml, u32 *mn, u32 *rl, u32 *r
 		n = device_blocks(sb);
 		ss = last_session(sb);
 		lb = last_block(sb);
+		if (!s->pkt && lb + 1 > n)       /* (a later session: past the first track) */
+			n = reach(sb, lb + 1 + LW_SHORT);
 		/* the last session's (multi-session discs), the first, near the recorded end, the device's end */
 		cand[0] = ss ? ss + U26_ANCHOR : 0;
 		cand[1] = U26_ANCHOR;

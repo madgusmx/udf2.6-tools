@@ -6,6 +6,11 @@
   5.10** (BD-R, DVD-R, DVD+R): those kernels would not read the disc's last
   recorded block, where its Virtual Allocation Table is, and the module said
   there was none.
+- **Linux 2.4 reads every session of a DVD-R, DVD+R and BD-R** (SuSE 7.3 to
+  9.0). That kernel knows of a write-once disc only its first track: the size
+  it read, the last written block (7 blocks short besides, as for a CD) and
+  the multi-session ioctls, which some of its versions refuse on a DVD-R. The
+  module asks the drive where the recording ends and reads the disc itself.
 - **Write speed: the slowest the drive offers for the disc, whatever it is.**
   DVD and BD were refused when the slowest speed offered was above 4x; a drive
   that offers only fast speeds for a disc knows the disc takes them. A drive
