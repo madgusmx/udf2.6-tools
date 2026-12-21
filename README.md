@@ -464,7 +464,10 @@ without symbolic links), the command goes in an option:
 Changes are written when each command ends. For Midnight Commander,
 `setup.sh` and the Debian package install an extfs helper where mc looks for
 them (`/usr/lib/mc/extfs.d` on Debian): `cd /dev/sr0/udf26://` (or `cd
-disc.img/udf26://`) opens the disc as a directory. Installed before mc, it is
+disc.img/udf26://`) opens the disc as a directory. On a write-once disc what is copied in waits
+(each write would be a session) until `COMMAND/BURN` is run (Enter on it):
+then it is recorded as one session; `COMMAND/DISCARD` forgets it and
+`COMMAND/CLOSE` closes the disc. Installed before mc, it is
 in `/usr/share/udf26/mc/udf26`: copy it to `~/.local/share/mc/extfs.d/`. See
 `man udf26-tools`.
 

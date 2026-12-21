@@ -17,6 +17,7 @@
  *   udf26-rmdir PATH...                                 remove empty directories
  *   udf26-mv    SRC DEST                                rename on the disc
  *   udf26-df    DISC...                                 free space
+ *   udf26-info  DISC...                                 what it is (write-once yes|no)
  *
  * or "udf26-tools COMMAND ARGS", or "udf26-tools --command COMMAND ARGS" (where
  * symlinks cannot be made, as on a read-only medium). A path on the disc is DEVICE:/PATH (a device
@@ -1200,6 +1201,40 @@ static int cmd_df(int argc, char **argv)
     return failed;
 }
 
+/* What a disc is: "key value" lines (write-once yes|no: each change is one more session) */
+static int cmd_info(int argc, char **argv)
+{
+    char *dflt[] = { "::/", NULL };
+    char **args = argc > 1 ? argv + 1 : dflt;
+    int n = argc > 1 ? argc - 1 : 1;
+    static char buf[16384];
+    for (int i = 0; i < n; i++) {
+        disc_t *d;
+        const char *path;
+        char a[PATH_MAX];
+        snprintf(a, sizeof(a), "%s%s", args[i], strchr(args[i], ':') ? "" : ":/");
+        if (disc_arg(a, false, &d, &path))
+            continue;
+        udf_fs_monitor(d->fs, buf, sizeof(buf));
+        const char *want[] = { "label", "medium", "udf_rev", "total_blocks", "free_blocks" };
+        int wo = 0;
+        for (char *l = buf; *l; ) {
+            char *e = strchr(l, '\n');
+            size_t len = e ? (size_t)(e - l) : strlen(l);
+            for (size_t k = 0; k < sizeof(want) / sizeof(want[0]); k++) {
+                size_t kl = strlen(want[k]);
+                if (len > kl && !strncmp(l, want[k], kl) && l[kl] == ' ')
+                    printf("%.*s\n", (int)len, l);
+            }
+            if ((len == 12 && !strncmp(l, "write_once 1", 12)) || (len == 5 && !strncmp(l, "vat 1", 5)))
+                wo = 1;
+            l += len + (e ? 1 : 0);
+        }
+        printf("write-once %s\n", wo ? "yes" : "no");
+    }
+    return failed;
+}
+
 /* ---- the name it is called with ---- */
 
 static const struct {
@@ -1217,6 +1252,7 @@ static const struct {
     { "rmdir", cmd_rmdir, "remove empty directories" },
     { "mv", cmd_mv, "rename on a disc" },
     { "df", cmd_df, "free space" },
+    { "info", cmd_info, "what a disc is (write-once yes|no, label, medium)" },
 };
 
 static void usage(void)

@@ -1,6 +1,6 @@
 .TH UDF26-TOOLS 8 "December 2026" "udf2.6-tools" "System Administration"
 .SH NAME
-udf26-tools, udf26-ls, udf26-cat, udf26-cp, udf26-add, udf26-find, udf26-mkdir, udf26-rm, udf26-rmdir, udf26-mv, udf26-df \- read and write a UDF disc or image without the kernel module or FUSE
+udf26-tools, udf26-ls, udf26-cat, udf26-cp, udf26-add, udf26-find, udf26-mkdir, udf26-rm, udf26-rmdir, udf26-mv, udf26-df, udf26-info \- read and write a UDF disc or image without the kernel module or FUSE
 .SH SYNOPSIS
 .B udf26-tools
 [\fB\-d\fR \fIDEVICE\fR] \fICOMMAND\fR \fIARGS\fR
@@ -97,13 +97,23 @@ Renames or moves within one disc.
 .TP
 .B df
 Size, used and free space.
+.TP
+.B info
+What a disc is: label, medium, size, and \fBwrite-once yes\fR or \fBno\fR
+(each change to a write-once disc is one more session).
 .SH MIDNIGHT COMMANDER
 An extfs helper for
 .BR mc (1)
 is installed where mc looks for them (\fBmc \-F\fR, extfs.d;
 \fB/usr/lib/mc/extfs.d\fR on Debian): \fBcd /dev/sr0/udf26://\fR (or \fBcd
 disc.img/udf26://\fR) opens a disc as a directory, to copy files in and out,
-make and remove directories. If mc was installed later, copy
+make and remove directories. On a write-once disc what is copied in and the
+directories made wait in \fB~/.cache/udf26-mc\fR, shown with the disc, until
+\fBCOMMAND/BURN\fR is run (Enter on it): then all of it is recorded as one
+session. \fBCOMMAND/DISCARD\fR forgets it; \fBCOMMAND/CLOSE\fR closes the disc
+(no more sessions). mc keeps attributes when it copies, which an extfs cannot:
+it says it cannot chmod the target, and the file is copied all the same
+("Ignore all", or untick "Preserve attributes"). If mc was installed later, copy
 \fB/usr/share/udf26/mc/udf26\fR to \fB~/.local/share/mc/extfs.d/\fR.
 .SH ENVIRONMENT
 .TP

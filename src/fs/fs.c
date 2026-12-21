@@ -947,6 +947,10 @@ void udf_fs_monitor(udf_fs_t *fs, char *buf, size_t len)
     KV("udf_rev %x\n", (unsigned)v->domain_rev);
     KV("medium %s\nwrite_once %d\nmedium_blocks %llu\n",
        d->have_mmc ? udf_mmc_profile_name(d->mmc.profile) : "image or disk", d->write_once ? 1 : 0, U(d->total_blocks));
+    int vat = 0;                            /* a write-once volume, on any medium (an image too) */
+    for (int i = 0; i < v->npmaps; i++)
+        vat |= v->pmaps[i].kind == PM_VIRTUAL;
+    KV("vat %d\n", vat);
     if (d->drive[0])
         KV("drive %s\n", d->drive);
     if (d->node[0])

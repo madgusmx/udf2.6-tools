@@ -5,22 +5,97 @@
 # Debian); by hand: ~/.local/share/mc/extfs.d/udf26 (executable). Then in mc:
 #
 #   cd disc.img/udf26://        an image
-#   cd /dev/sr0/udf26://        a disc (read and written when mc leaves it)
+#   cd /dev/sr0/udf26://        a disc
 #
-# On a write-once disc each change mc makes is one more session: copy many
-# files at once, or use udf26-add.
+# On a rewritable disc every change is written at once. On a write-once disc
+# (BD-R, DVD-R, DVD+R, CD-R) each write is one more session, and mc asks for
+# one file at a time: what is copied in and the directories made wait in
+# ~/.cache/udf26-mc, shown with the disc, until it is burnt. The directory
+# COMMAND at the root holds what to run (Enter on it):
+#
+#   COMMAND/BURN       record all that waits as one session
+#   COMMAND/DISCARD    forget what waits
+#   COMMAND/CLOSE      close the disc: no more sessions (a disc in a drive)
+#
+# Until BURN nothing is on the disc; what waits stays between mc sessions.
+# mc's copy keeps attributes by default, which an extfs cannot: it says it
+# cannot chmod the target (the file is copied); "Ignore all", or untick
+# "Preserve attributes".
 #
 # Part of udf2.6-tools. License: GPL-3.0.
 
 T=${UDF26_TOOLS:-udf26-tools}
 a=$2
+C=COMMAND
+
+# what waits for this disc (one directory per device or image)
+key=$(printf '%s' "$a" | tr -c 'A-Za-z0-9._-' '_')
+w=${XDG_CACHE_HOME:-$HOME/.cache}/udf26-mc/$key
+st=$w/files
+
+# write-once? asked once per listing (mc lists before anything else)
+once() {
+    [ -f "$w/kind" ] || { mkdir -p "$w"; "$T" -d "$a" info 2>/dev/null | sed -n 's/^write-once //p' > "$w/kind"; }
+    [ "$(cat "$w/kind")" = yes ]
+}
+staged() { [ -d "$st" ] && [ -n "$(ls -A "$st" 2>/dev/null)" ]; }
 
 case "$1" in
-list)    "$T" -d "$a" find ::/ -ls | sed -n 's| ::/\(..*\)$| \1|p' ;;
-copyout) "$T" -d "$a" cp "::/$3" "$4" ;;
-copyin)  "$T" -d "$a" cp "$4" "::/$3" ;;
-rm)      "$T" -d "$a" rm "::/$3" ;;
-mkdir)   "$T" -d "$a" mkdir "::/$3" ;;
-rmdir)   "$T" -d "$a" rmdir "::/$3" ;;
-*)       exit 1 ;;
+list)
+    mkdir -p "$w"; rm -f "$w/kind"
+    "$T" -d "$a" find ::/ -ls | sed -n 's| ::/\(..*\)$| \1|p'
+    if once && staged; then
+        # what waits, as ls -l lines with paths from the root (ls -ld: the dates as mc reads them)
+        (cd "$st" && find . -mindepth 1 | sed 's|^\./||' | while IFS= read -r p; do
+            ls -ld "$p" 2>/dev/null
+        done)
+    fi
+    if once; then
+        now=$(LC_ALL=C date '+%b %e %H:%M')
+        echo "dr-xr-xr-x   1 0 0 0 $now $C"
+        echo "-rwxr-xr-x   1 0 0 0 $now $C/BURN"         # (always: mc keeps the first listing)
+        echo "-rwxr-xr-x   1 0 0 0 $now $C/DISCARD"
+        [ -b "$a" ] && echo "-rwxr-xr-x   1 0 0 0 $now $C/CLOSE"
+    fi
+    ;;
+copyout)
+    if [ -f "$st/$3" ]; then cp "$st/$3" "$4"
+    elif [ "${3%/*}" = "$C" ]; then : > "$4"
+    else "$T" -d "$a" cp "::/$3" "$4"; fi
+    ;;
+copyin)
+    if once; then mkdir -p "$(dirname "$st/$3")" && cp "$4" "$st/$3"
+    else "$T" -d "$a" cp "$4" "::/$3"; fi
+    ;;
+mkdir)
+    if once; then mkdir -p "$st/$3"
+    else "$T" -d "$a" mkdir "::/$3"; fi
+    ;;
+rm)
+    if [ -e "$st/$3" ]; then rm -f "$st/$3"
+    else "$T" -d "$a" rm "::/$3"; fi
+    ;;
+rmdir)
+    if [ -d "$st/$3" ]; then rmdir "$st/$3"
+    else "$T" -d "$a" rmdir "::/$3"; fi
+    ;;
+run)
+    case "$3" in
+    "$C/BURN")
+        staged || { echo "udf26: nothing waits to be burnt"; exit 0; }
+        echo "udf26: burning one session to $a ..."
+        (cd "$st" && "$T" -d "$a" add -v ./* ::/) && rm -rf "$st" && echo "udf26: burnt" ||
+            { echo "udf26: the session was not burnt; what waits is still in $st"; exit 1; } ;;
+    "$C/DISCARD")
+        rm -rf "$st" && echo "udf26: what waited is forgotten" ;;
+    "$C/CLOSE")
+        staged && { echo "udf26: something waits: BURN or DISCARD it first"; exit 1; }
+        echo "udf26: closing $a: no more sessions can be added ..."
+        "${UDF_DRIVE:-udf-drive}" --close "$a" && echo "udf26: closed" ;;
+    *)
+        exit 1 ;;
+    esac
+    ;;
+*)
+    exit 1 ;;
 esac

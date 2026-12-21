@@ -133,7 +133,7 @@ TOOL_SRCS := $(wildcard $(TOOL_DIR)/*.c)
 TOOL_BINS := $(patsubst $(TOOL_DIR)/%.c,$(BIN_DIR)/tools/%,$(TOOL_SRCS))
 
 # The names udf26-tools answers to (symlinks udf26-NAME)
-UDF26_TOOLS_CMDS := ls cat cp add find mkdir rm rmdir mv df
+UDF26_TOOLS_CMDS := ls cat cp add find mkdir rm rmdir mv df info
 
 # Test sources
 TEST_SRCS := $(wildcard $(TEST_DIR)/unit/*.c) $(wildcard $(TEST_DIR)/integration/*.c)

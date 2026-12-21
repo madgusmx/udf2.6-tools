@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
 done
 SBIN=/sbin
 BINS="udf26fs mkudf26 udf-drive udf-inspect udf26-tools"
-TOOLS_CMDS="ls cat cp add find mkdir rm rmdir mv df"    # udf26-tools acts by the name it is called with
+TOOLS_CMDS="ls cat cp add find mkdir rm rmdir mv df info"    # udf26-tools acts by the name it is called with
 ok()   { echo "  ok    $*"; }
 todo() { echo "  --    $*"; }
 die()  { echo "setup.sh: $*" >&2; exit 1; }
