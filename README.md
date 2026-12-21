@@ -249,7 +249,7 @@ module and `fsck.udf26`:
 | SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
 | SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
-| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ⚡ | ⚡ | ❌ |
+| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
 | Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | ✅ | 🔜 |
 | Windows 10 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | ✅ | 🔜 |
 | Windows 10 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
