@@ -253,7 +253,7 @@ module and `fsck.udf26`:
 | Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | ✅ | 🔜 |
 | Windows 10 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | ✅ | 🔜 |
 | Windows 10 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
-| Windows 7 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows 7 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | 🔜 | 🔜 |
 | Windows 7 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows XP | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 98 | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
