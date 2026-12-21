@@ -16,6 +16,7 @@
 #   COMMAND/BURN       record all that waits as one session
 #   COMMAND/DISCARD    forget what waits
 #   COMMAND/CLOSE      close the disc: no more sessions (a disc in a drive)
+#   COMMAND/README     a line on each (F3)
 #
 # Until BURN nothing is on the disc; what waits stays between mc sessions.
 # mc's copy keeps attributes by default, which an extfs cannot: it says it
@@ -39,6 +40,16 @@ once() {
     [ "$(cat "$w/kind")" = yes ]
 }
 staged() { [ -d "$st" ] && [ -n "$(ls -A "$st" 2>/dev/null)" ]; }
+# COMMAND/README: what each one does (F3 on it)
+readme() {
+    printf '%s\n' \
+        "udf26 - write-once disc: what is copied in waits until BURN." "" \
+        "BURN      Record all that waits as one session." \
+        "DISCARD   Forget what waits. Nothing is recorded." \
+        "CLOSE     Close the disc: no more sessions. Cannot be undone." \
+        "README    This text." "" \
+        "Enter on a command runs it."
+}
 
 case "$1" in
 list)
@@ -55,11 +66,13 @@ list)
         echo "dr-xr-xr-x   1 0 0 0 $now $C"
         echo "-rwxr-xr-x   1 0 0 0 $now $C/BURN"         # (always: mc keeps the first listing)
         echo "-rwxr-xr-x   1 0 0 0 $now $C/DISCARD"
+        echo "-r--r--r--   1 0 0 $(readme | wc -c | tr -d ' ') $now $C/README"
         [ -b "$a" ] && echo "-rwxr-xr-x   1 0 0 0 $now $C/CLOSE"
     fi
     ;;
 copyout)
     if [ -f "$st/$3" ]; then cp "$st/$3" "$4"
+    elif [ "$3" = "$C/README" ]; then readme > "$4"
     elif [ "${3%/*}" = "$C" ]; then : > "$4"
     else "$T" -d "$a" cp "::/$3" "$4"; fi
     ;;
