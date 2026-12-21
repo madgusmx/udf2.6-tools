@@ -98,6 +98,12 @@ install_all() {
     for b in mkudf26 udf-drive udf-inspect udf26-tools; do install -m 755 "build/bin/tools/$b" "$PREFIX/bin/"; done
     for b in $TOOLS_CMDS; do ln -sf udf26-tools "$PREFIX/bin/udf26-$b"; done
     install -D -m 755 tools/mc/udf26 "$PREFIX/share/udf26/mc/udf26"
+    # where mc looks for its extfs helpers (Debian: /usr/lib/mc/extfs.d), if mc is here
+    MCX=$(mc -F 2>/dev/null | sed -n 's/^[[:space:]]*extfs.d:[[:space:]]*//p' | head -1)
+    if [ -n "$MCX" ] && [ -d "$MCX" ]; then
+        install -m 755 tools/mc/udf26 "$MCX/udf26"
+        ok "Midnight Commander: cd /dev/sr0/udf26:// ($MCX/udf26)"
+    fi
     install -m 644 man/udf26fs.8 man/mkudf26.8 man/udf26-tools.8 "$PREFIX/share/man/man8/"
     install -m 755 tools/mount.udf26 "$SBIN/mount.udf26"
     install -m 755 tools/umount.udf26 "$SBIN/umount.fuse.udf26"
@@ -121,6 +127,8 @@ uninstall_all() {
     for b in $BINS; do rm -f "$PREFIX/bin/$b"; done
     for b in $TOOLS_CMDS; do rm -f "$PREFIX/bin/udf26-$b"; done
     rm -rf "$PREFIX/share/udf26/mc"
+    MCX=$(mc -F 2>/dev/null | sed -n 's/^[[:space:]]*extfs.d:[[:space:]]*//p' | head -1)
+    [ -n "$MCX" ] && cmp -s tools/mc/udf26 "$MCX/udf26" 2>/dev/null && rm -f "$MCX/udf26"
     rm -f "$PREFIX/share/man/man8/udf26fs.8" "$PREFIX/share/man/man8/mkudf26.8"
     [ "$(readlink "$SBIN/mount.udf" 2>/dev/null)" = mount.udf26 ] && rm -f "$SBIN/mount.udf"
     [ "$(readlink "$SBIN/fsck.udf" 2>/dev/null)" = fsck.udf26 ] && rm -f "$SBIN/fsck.udf"

@@ -22,6 +22,8 @@ override_dh_auto_install:
 	for c in ls cat cp add find mkdir rm rmdir mv df; do \
 		ln -s udf26-tools debian/udf26/usr/bin/udf26-$$c; done
 	install -D -m 755 tools/mc/udf26 debian/udf26/usr/share/udf26/mc/udf26
+	# where Debian's mc looks for extfs helpers: cd /dev/sr0/udf26://
+	install -D -m 755 tools/mc/udf26 debian/udf26/usr/lib/mc/extfs.d/udf26
 	ln -s ../lib/udf26/bin/udf26-unlock debian/udf26/usr/sbin/mount.udf26
 	ln -s ../lib/udf26/bin/mkudf26 debian/udf26/usr/sbin/mkfs.udf26
 	ln -s ../lib/udf26/bin/fsck.udf26 debian/udf26/usr/sbin/fsck.udf26

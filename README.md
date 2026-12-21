@@ -462,9 +462,11 @@ without symbolic links), the command goes in an option:
 `udf26-tools --command cp -r /dev/sr0:/photos copy/`.
 
 Changes are written when each command ends. For Midnight Commander,
-`/usr/share/udf26/mc/udf26` (or `PREFIX/share/udf26/mc/udf26`) is an extfs
-helper: copied to `~/.local/share/mc/extfs.d/udf26`, `cd /dev/sr0/udf26://`
-opens the disc as a directory. See `man udf26-tools`.
+`setup.sh` and the Debian package install an extfs helper where mc looks for
+them (`/usr/lib/mc/extfs.d` on Debian): `cd /dev/sr0/udf26://` (or `cd
+disc.img/udf26://`) opens the disc as a directory. Installed before mc, it is
+in `/usr/share/udf26/mc/udf26`: copy it to `~/.local/share/mc/extfs.d/`. See
+`man udf26-tools`.
 
 ## Tests
 

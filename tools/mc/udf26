@@ -1,7 +1,8 @@
 #!/bin/sh
 # udf26 - Midnight Commander extfs helper: a UDF disc or image as a directory,
-# through udf26-tools (no kernel module, no FUSE). Install it as
-# ~/.local/share/mc/extfs.d/udf26 (executable), then in mc:
+# through udf26-tools (no kernel module, no FUSE). setup.sh and the Debian
+# package put it where mc looks (mc -F: extfs.d; /usr/lib/mc/extfs.d on
+# Debian); by hand: ~/.local/share/mc/extfs.d/udf26 (executable). Then in mc:
 #
 #   cd disc.img/udf26://        an image
 #   cd /dev/sr0/udf26://        a disc (read and written when mc leaves it)
