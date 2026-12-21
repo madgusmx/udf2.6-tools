@@ -17,7 +17,8 @@
   `udf26-cp`, `udf26-add`, `udf26-find`, `udf26-mkdir`, `udf26-rm`,
   `udf26-rmdir`, `udf26-mv`, `udf26-df`. Paths on the disc as in mtools
   (`/dev/sr0:/photos`, or `::/photos` with `$UDF26_DEVICE`). On a write-once
-  disc each command that changes it records one more session. With an extfs
+  disc each command that changes it records one more session. Without the
+  links (a read-only medium): `udf26-tools --command cp ...`. With an extfs
   helper for Midnight Commander (`share/udf26/mc/udf26`).
 - **32-bit Windows (`udf26.sys`) reads every session of a write-once disc**
   (DVD-R, DVD+R, BD-R, CD-R). Windows gives the size of the first session

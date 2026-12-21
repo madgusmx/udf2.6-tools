@@ -5,6 +5,9 @@ udf26-tools, udf26-ls, udf26-cat, udf26-cp, udf26-add, udf26-find, udf26-mkdir, 
 .B udf26-tools
 [\fB\-d\fR \fIDEVICE\fR] \fICOMMAND\fR \fIARGS\fR
 .br
+.B udf26-tools
+[\fB\-d\fR \fIDEVICE\fR] \fB\-\-command\fR \fICOMMAND\fR \fIARGS\fR
+.br
 .B udf26-ls
 [\fB\-laRdh\fR] [\fIPATH\fR...]
 .br
@@ -41,7 +44,10 @@ with the
 engine, from user space: for systems where neither the kernel module nor
 FUSE reads the disc. It acts by the name it is called with; the
 \fBudf26-\fR\fICOMMAND\fR names are symbolic links to it. Called as
-\fBudf26-tools\fR, the command is its first argument.
+\fBudf26-tools\fR, the command is its first argument, or the one of
+\fB\-\-command\fR \fICOMMAND\fR (or \fB\-\-command=\fR\fICOMMAND\fR): for a
+copy where the links cannot be made, as on a read-only medium or a file
+system without symbolic links.
 .PP
 A path on a disc is \fIDEVICE\fB:\fI/PATH\fR, where \fIDEVICE\fR is a device
 or an image that exists (\fB/dev/sr0:/photos\fR, \fBdisc.img:/\fR), or

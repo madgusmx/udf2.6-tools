@@ -457,6 +457,10 @@ udf26-cp -r /dev/sr0:/2026/photos copy/
 UDF26_DEVICE=disc.img udf26-find -name '*.jpg'
 ```
 
+Where the links cannot be made (run from a read-only medium, a file system
+without symbolic links), the command goes in an option:
+`udf26-tools --command cp -r /dev/sr0:/photos copy/`.
+
 Changes are written when each command ends. For Midnight Commander,
 `/usr/share/udf26/mc/udf26` (or `PREFIX/share/udf26/mc/udf26`) is an extfs
 helper: copied to `~/.local/share/mc/extfs.d/udf26`, `cd /dev/sr0/udf26://`

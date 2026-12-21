@@ -18,7 +18,8 @@
  *   udf26-mv    SRC DEST                                rename on the disc
  *   udf26-df    DISC...                                 free space
  *
- * or "udf26-tools COMMAND ARGS". A path on the disc is DEVICE:/PATH (a device
+ * or "udf26-tools COMMAND ARGS", or "udf26-tools --command COMMAND ARGS" (where
+ * symlinks cannot be made, as on a read-only medium). A path on the disc is DEVICE:/PATH (a device
  * or an image that exists: /dev/sr0:/photos, disc.img:/), or ::/PATH for the
  * device given with -d DEVICE or in $UDF26_DEVICE (default /dev/sr0). Any
  * other argument is a local file.
@@ -1221,7 +1222,9 @@ static const struct {
 static void usage(void)
 {
     printf("udf26-tools %s: read and write a UDF disc or image without the kernel module or FUSE\n\n"
-           "usage: udf26-tools [-d DEVICE] COMMAND ARGS, or a symlink udf26-COMMAND to it\n\n", UDF_VERSION);
+           "usage: udf26-tools [-d DEVICE] COMMAND ARGS\n"
+           "       udf26-tools [-d DEVICE] --command COMMAND ARGS\n"
+           "       udf26-COMMAND ARGS (a symlink to udf26-tools)\n\n", UDF_VERSION);
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++)
         printf("  %-6s %s\n", cmds[i].name, cmds[i].what);
     printf("\nA path on a disc: DEVICE:/PATH (/dev/sr0:/photos, disc.img:/), or ::/PATH for the device\n"
@@ -1245,6 +1248,16 @@ int main(int argc, char **argv)
             if (!strcmp(argv[i], "-d") && i + 1 < argc) {
                 default_dev = argv[i + 1];
                 i += 2;
+            } else if (!strcmp(argv[i], "--command") && i + 1 < argc) {
+                /* where symlinks cannot be made (a read-only medium) */
+                cmd = argv[i + 1];
+                argv[i + 1] = argv[0];
+                i++;
+                break;
+            } else if (!strncmp(argv[i], "--command=", 10)) {
+                cmd = argv[i] + 10;
+                argv[i] = argv[0];
+                break;
             } else if (!strcmp(argv[i], "--version")) {
                 printf("udf26-tools %s\n", UDF_VERSION);
                 return 0;
@@ -1253,11 +1266,12 @@ int main(int argc, char **argv)
                 return strcmp(argv[i], "-h") && strcmp(argv[i], "--help") ? 2 : 0;
             }
         }
-        if (i >= argc) {
+        if (cmd) {                  /* argv[i]: the command's argv[0] */
+        } else if (i >= argc) {
             usage();
             return 2;
-        }
-        cmd = argv[i];
+        } else
+            cmd = argv[i];
         argv += i;
         argc -= i;
     }
