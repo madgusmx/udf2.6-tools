@@ -17,6 +17,16 @@
   the files written later. It asks the drive where the recording ends and
   reads what lies past Windows' size itself (READ(10)). Tested on Windows 7
   and 10 (32-bit) with a DVD-R and a DVD+R of 24 and 25 sessions.
+- **32-bit Windows (`udf26.sys`) writes a DVD-RW in restricted overwrite.**
+  It never did: the driver measured the volume against the size of a packet
+  instead of the track's, and mounted the disc read-only. A DVD-RW
+  quick-formatted short of its end (as `mkudf26` leaves one that grows) is
+  reported by Windows as one block long, so Windows' own UDF driver took it,
+  read-only; the driver now asks the drive for the track's size. Such a disc is
+  rewritten in place up to its next writable address and grown in order from
+  there (the gap is filled with zeros first; what was never written reads as
+  zeros), as `udf26fs` does. Tested on Windows 7 and 10 (32-bit) on the same
+  DVD-RW that `mkudf26` formatted on Windows 10 (64-bit).
 - **Write speed: the slowest the drive offers for the disc, whatever it is.**
   DVD and BD were refused when the slowest speed offered was above 4x; a drive
   that offers only fast speeds for a disc knows the disc takes them. A drive

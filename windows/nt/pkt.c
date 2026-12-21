@@ -305,7 +305,7 @@ static NTSTATUS probe(struct vcb *v, u8 *b)
 	static const u8 config[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };
 	static const u8 track[10] = { 0x52, 1, 0, 0, 0, 1, 0, 0, 36, 0 };
 	BOOLEAN fixed = FALSE;
-	u32 sense, size = 0, start = 0, left = 0;
+	u32 sense, size = 0, start = 0, left = 0, tsize = 0;
 	NTSTATUS st = scsi(v, config, 10, 1, b, 8, 30, &sense);
 
 	if (!NT_SUCCESS(st))
@@ -316,15 +316,24 @@ static NTSTATUS probe(struct vcb *v, u8 *b)
 		fixed = (b[6] & 0x30) == 0x30;
 		start = be32(b + 8);
 		left = be32(b + 16);
-		size = be32(b + 20);
+		size = be32(b + 20);                    /* of a fixed packet */
+		tsize = be32(b + 24);
 	}
 	trace("udf26: disc profile %04x, %spackets of %u from %u, %u blocks not written yet\n", v->profile,
 	      fixed ? "fixed " : "", size, start, left);
 	switch (v->profile) {
 	case 0x13:                                      /* DVD-RW, restricted overwrite */
-		/* quick format: written in order up to its end; closed, it ends where it was written */
-		if (left || size < volume_end(v))
+		/* quick format: written in order up to its end; closed, it ends where it was written. Short
+		   of its end (an intermediate state), rewritten in place below the next writable address,
+		   and grown in order from there */
+		if (start + tsize < volume_end(v))
 			return STATUS_NOT_SUPPORTED;
+		if (left) {
+			if (!(b[7] & 1) || be32(b + 12) < start)
+				return STATUS_NOT_SUPPORTED;
+			v->seq_end = be32(b + 12);
+			trace("udf26: recorded up to %u: grown in order from there\n", (u32)v->seq_end);
+		}
 		v->plen = fixed && size ? size : 16;
 		break;
 	case 0x0A:                                      /* CD-RW */
@@ -431,9 +440,36 @@ static NTSTATUS gather(struct vcb *v, u64 sector, const u8 *data, ULONG count)
 
 static NTSTATUS fetch(struct vcb *v, u64 first, ULONG count, u8 *to)
 {
+	ULONG have = count;
+
+	if (v->seq_end) {                       /* never recorded past seq_end: zeros, without asking */
+		have = first >= v->seq_end ? 0 : v->seq_end - first < count ? (ULONG)(v->seq_end - first) : count;
+		memset(to + have * v->sector, 0, (count - have) * v->sector);
+		if (!have)
+			return STATUS_SUCCESS;
+	}
 	/* (Windows' own driver may never come back from a read while the drive is writing) */
-	return v->plain ? dev_read(v->target, (LONGLONG)first * v->sector, to, count * v->sector, TRUE) :
-	       transfer(v, 0x28, 0, first, count, to);
+	return v->plain ? dev_read(v->target, (LONGLONG)first * v->sector, to, have * v->sector, TRUE) :
+	       transfer(v, 0x28, 0, first, have, to);
+}
+
+/* A disc grown in order: what lies between its recorded end and first, as zeros (in v->pbuf). */
+static NTSTATUS fill_gap(struct vcb *v, u64 first)
+{
+	NTSTATUS st = STATUS_SUCCESS;
+	ULONG n, most = PBUF / v->sector;
+
+	if (!v->seq_end || first <= v->seq_end)
+		return STATUS_SUCCESS;
+	trace("udf26: zeros from %u to %u, to grow it in order\n", (u32)v->seq_end, (u32)first);
+	memset(v->pbuf, 0, PBUF);
+	while (v->seq_end < first && NT_SUCCESS(st)) {
+		n = first - v->seq_end < most ? (ULONG)(first - v->seq_end) : most;
+		st = transfer(v, 0x2A, 0, v->seq_end, n, v->pbuf);
+		if (NT_SUCCESS(st))
+			v->seq_end += n;
+	}
+	return st;
 }
 
 /* What a packet lacks, from the disc. */
@@ -475,9 +511,14 @@ static NTSTATUS put(struct vcb *v, struct pkt *p)
 		st = same_disc(v);
 		if (!NT_SUCCESS(st))
 			return st;
-		st = transfer(v, 0x2A, 0, p->first, v->plen, p->data);
+		st = fill_gap(v, p->first);
 		if (NT_SUCCESS(st))
+			st = transfer(v, 0x2A, 0, p->first, v->plen, p->data);
+		if (NT_SUCCESS(st)) {
+			if (v->seq_end && p->first + v->plen > v->seq_end)
+				v->seq_end = p->first + v->plen;
 			return st;
+		}
 	}
 	if (!v->plain)
 		return st;
@@ -701,8 +742,9 @@ static ULONG from_memory(struct vcb *v, u64 from, ULONG count, u8 *b)
  * A write-once disc (DVD-R, DVD+R, BD-R, CD-R) of several sessions: Windows
  * takes the size of the first, and the later ones, with the virtual
  * allocation table at the end of the last, lie beyond. Its end, from the
- * drive: the last recorded block of the last track that has any, plus one;
- * 0 if it is not such a disc or the drive does not say.
+ * drive: the last recorded block of the last track that has any, plus one.
+ * A DVD-RW quick-formatted short of its end (Windows says one block): the end
+ * of its track. 0 if it is not such a disc or the drive does not say.
  */
 u64 pkt_wo_end(struct vcb *v)
 {
@@ -722,6 +764,14 @@ u64 pkt_wo_end(struct vcb *v)
 	case 0x11: case 0x14: case 0x15: case 0x16:     /* DVD-R, DVD-RW sequential, DVD-R DL */
 	case 0x1B: case 0x2B: case 0x41: case 0x42:     /* DVD+R, DVD+R DL, BD-R */
 		break;
+	case 0x13:
+		/* a DVD-RW quick-formatted short of its end: Windows says one block; the
+		   track is all of it (past the next writable address it reads as zeros) */
+		memset(b, 0, 36);
+		track[5] = 1;
+		if (NT_SUCCESS(scsi(v, track, 10, 1, b, 36, 30, &sense)))
+			end = be32(b + 8) + be32(b + 24);
+		goto out;
 	default:
 		goto out;
 	}
@@ -770,7 +820,7 @@ NTSTATUS vol_read(struct vcb *v, LONGLONG off, PMDL mdl, ULONG at, ULONG len, BO
 	u64 from;
 	u8 *b;
 
-	if (v->wo_from && (u64)off + len > v->wo_from) {      /* (read-only: nothing in memory) */
+	if (!v->plen && v->wo_from && (u64)off + len > v->wo_from) {
 		b = MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority);
 		return b ? wo_read(v, u26_div((u64)off, v->sector), len / v->sector, b + at) :
 		       STATUS_INSUFFICIENT_RESOURCES;
@@ -789,7 +839,14 @@ NTSTATUS vol_read(struct vcb *v, LONGLONG off, PMDL mdl, ULONG at, ULONG len, BO
 		return STATUS_SUCCESS;
 	ExAcquireResourceSharedLite(&v->pdisc, TRUE);
 	/* no packet leaves memory meanwhile: that takes v->pdisc */
-	st = dev_io(v->target, IRP_MJ_READ, off, mdl, at, len, override);
+	if (v->seq_end && from + count > v->seq_end) {
+		n = from >= v->seq_end ? 0 : (ULONG)(v->seq_end - from);
+		memset(b + at + n * v->sector, 0, (count - n) * v->sector);
+		st = n ? wo_read(v, from, n, b + at) : STATUS_SUCCESS;
+	} else if (v->wo_from && (u64)off + len > v->wo_from)
+		st = wo_read(v, from, count, b + at);   /* past what Windows thinks is there */
+	else
+		st = dev_io(v->target, IRP_MJ_READ, off, mdl, at, len, override);
 	ExAcquireResourceSharedLite(&v->pres, TRUE);
 	from_memory(v, from, count, b + at);
 	ExReleaseResourceLite(&v->pres);
@@ -847,6 +904,7 @@ void pkt_end(struct vcb *v)
 	v->pbuf = NULL;
 	v->pmax = 0;
 	v->plen = 0;
+	v->seq_end = 0;
 	ExDeleteResourceLite(&v->pres);
 	ExDeleteResourceLite(&v->pdisc);
 }
@@ -860,6 +918,7 @@ NTSTATUS pkt_start(struct vcb *v)
 	ULONG i, n;
 
 	v->pskew = 0;
+	v->seq_end = 0;
 	v->pfail = STATUS_SUCCESS;
 	v->pstop = v->pblind = v->psuspect = v->phurry = FALSE;
 	if (b && v->plain) {
@@ -871,6 +930,7 @@ NTSTATUS pkt_start(struct vcb *v)
 	pfree(b);
 	if (!NT_SUCCESS(st)) {
 		v->plen = 0;
+		v->seq_end = 0;
 		return st;
 	}
 	InitializeListHead(&v->pkts);

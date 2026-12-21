@@ -367,6 +367,7 @@ static NTSTATUS find_anchor(struct vcb *v, u64 bytes, u32 *ml, u32 *mn, u32 *rl,
 				continue;
 			st = vol_read_np(v, (LONGLONG)cand[c] * bs, v->cluster, bs, TRUE);
 			if (!NT_SUCCESS(st)) {
+				trace("udf26: anchor? block %u of %u: %08x\n", (u32)cand[c], (u32)n, (u32)st);
 				if (IoIsErrorUserInduced(st))
 					return st;              /* no disc: nothing to look at */
 				continue;
@@ -566,7 +567,7 @@ NTSTATUS vol_mount(PDEVICE_OBJECT target, PVPB vpb)
 		u64 wo = pkt_wo_end(v) * v->sector;
 
 		if (wo > bytes) {
-			trace("udf26: write-once disc to sector %u; Windows says %u\n", (u32)u26_div(wo, v->sector),
+			trace("udf26: the disc ends at sector %u; Windows says %u\n", (u32)u26_div(wo, v->sector),
 			      (u32)u26_div(bytes, v->sector));
 			v->wo_from = bytes;
 			bytes = wo;
@@ -586,6 +587,8 @@ NTSTATUS vol_mount(PDEVICE_OBJECT target, PVPB vpb)
 	if (NT_SUCCESS(st))
 		FsRtlNotifyInitializeSync(&v->notify_sync);
 	if (!NT_SUCCESS(st)) {
+		trace("udf26: not mounted: %08x (%u bytes of %u)\n", (u32)st, (u32)u26_div(bytes, v->sector ? v->sector : 2048),
+		      v->sector);
 		vol_free(v);
 		return IoIsErrorUserInduced(st) || st == STATUS_INSUFFICIENT_RESOURCES ? st : STATUS_UNRECOGNIZED_VOLUME;
 	}

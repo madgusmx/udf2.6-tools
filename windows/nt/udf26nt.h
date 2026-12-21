@@ -54,8 +54,9 @@ struct vcb {
 	struct u26_vol vol;
 	struct u26_io io;
 	u64 blocks;                     /* of the device */
-	u64 wo_from;                    /* write-once disc: where Windows thinks it ends (bytes); 0: not one.
-	                                   Its later sessions lie beyond: read with READ(10) */
+	u64 wo_from;                    /* a disc longer than Windows thinks: where Windows thinks it ends
+	                                   (bytes); 0: not one. What lies beyond (the later sessions of a
+	                                   write-once disc, a DVD-RW short of its end): read with READ(10) */
 	u64 free_blocks, total_blocks;
 	u32 root_lbn;
 	u16 root_pref;
@@ -85,6 +86,9 @@ struct vcb {
 	/* a rewritable optical disc: pkt.c */
 	ULONG plen;                     /* sectors in a packet; 0: written as a disk */
 	u32 pskew;                      /* the first packet starts here */
+	u64 seq_end;                    /* a quick-formatted DVD-RW short of its end: recorded in order up
+					   to here (reads past it are zeros, writes past it fill the gap
+					   first); 0: not one */
 	u16 profile;
 	BOOLEAN plain;                  /* a disk treated as one (tests) */
 	BOOLEAN pstop, phurry;
