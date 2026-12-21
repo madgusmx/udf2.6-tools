@@ -697,6 +697,71 @@ static ULONG from_memory(struct vcb *v, u64 from, ULONG count, u8 *b)
 	return n;
 }
 
+/*
+ * A write-once disc (DVD-R, DVD+R, BD-R, CD-R) of several sessions: Windows
+ * takes the size of the first, and the later ones, with the virtual
+ * allocation table at the end of the last, lie beyond. Its end, from the
+ * drive: the last recorded block of the last track that has any, plus one;
+ * 0 if it is not such a disc or the drive does not say.
+ */
+u64 pkt_wo_end(struct vcb *v)
+{
+	static const u8 config[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };
+	static const u8 disc[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 };
+	u8 track[10] = { 0x52, 1, 0, 0, 0, 0, 0, 0, 36, 0 };
+	u8 *b = nalloc(64);
+	u32 sense, last, t, start, nwa, end = 0;
+
+	if (!b)
+		return 0;
+	memset(b, 0, 64);
+	if (!NT_SUCCESS(scsi(v, config, 10, 1, b, 8, 30, &sense)))
+		goto out;
+	switch (b[6] << 8 | b[7]) {
+	case 0x09:                                      /* CD-R */
+	case 0x11: case 0x14: case 0x15: case 0x16:     /* DVD-R, DVD-RW sequential, DVD-R DL */
+	case 0x1B: case 0x2B: case 0x41: case 0x42:     /* DVD+R, DVD+R DL, BD-R */
+		break;
+	default:
+		goto out;
+	}
+	memset(b, 0, 34);
+	if (!NT_SUCCESS(scsi(v, disc, 10, 1, b, 34, 30, &sense)))
+		goto out;
+	last = (u32)b[11] << 8 | b[6];                 /* the last track of the last session */
+	for (t = last; t >= 1 && t + 3 > last; t--) {
+		track[4] = (u8)(t >> 8), track[5] = (u8)t;
+		memset(b, 0, 36);
+		if (!NT_SUCCESS(scsi(v, track, 10, 1, b, 36, 30, &sense)) || b[6] & 0x40)
+			continue;                       /* blank: the one before */
+		start = be32(b + 8);
+		nwa = be32(b + 12);
+		if (b[7] & 2 && be32(b + 28) >= start)  /* the last recorded address */
+			end = be32(b + 28) + 1;
+		else if (b[7] & 1)                      /* open: written up to the next writable address */
+			end = nwa > start ? nwa : 0;
+		else
+			end = start + be32(b + 24);     /* closed: all of it */
+		break;
+	}
+out:
+	pfree(b);
+	return end;
+}
+
+/* Sectors of a write-once disc past what Windows knows of it: READ(10), at most 32 at a time. */
+static NTSTATUS wo_read(struct vcb *v, u64 first, ULONG count, u8 *to)
+{
+	NTSTATUS st = STATUS_SUCCESS;
+	ULONG n;
+
+	for (; count && NT_SUCCESS(st); first += n, to += n * v->sector, count -= n) {
+		n = count < 32 ? count : 32;
+		st = transfer(v, 0x28, 0, first, n, to);
+	}
+	return st;
+}
+
 /* What is in memory is newer than what the disc has. */
 NTSTATUS vol_read(struct vcb *v, LONGLONG off, PMDL mdl, ULONG at, ULONG len, BOOLEAN override)
 {
@@ -705,6 +770,11 @@ NTSTATUS vol_read(struct vcb *v, LONGLONG off, PMDL mdl, ULONG at, ULONG len, BO
 	u64 from;
 	u8 *b;
 
+	if (v->wo_from && (u64)off + len > v->wo_from) {      /* (read-only: nothing in memory) */
+		b = MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority);
+		return b ? wo_read(v, u26_div((u64)off, v->sector), len / v->sector, b + at) :
+		       STATUS_INSUFFICIENT_RESOURCES;
+	}
 	if (!v->plen)
 		return dev_io(v->target, IRP_MJ_READ, off, mdl, at, len, override);
 	from = u26_div((u64)off, v->sector);

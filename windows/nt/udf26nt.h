@@ -54,6 +54,8 @@ struct vcb {
 	struct u26_vol vol;
 	struct u26_io io;
 	u64 blocks;                     /* of the device */
+	u64 wo_from;                    /* write-once disc: where Windows thinks it ends (bytes); 0: not one.
+	                                   Its later sessions lie beyond: read with READ(10) */
 	u64 free_blocks, total_blocks;
 	u32 root_lbn;
 	u16 root_pref;
@@ -162,6 +164,7 @@ NTSTATUS vol_read(struct vcb *v, LONGLONG off, PMDL mdl, ULONG at, ULONG len, BO
 NTSTATUS vol_write(struct vcb *v, LONGLONG off, PMDL mdl, ULONG at, ULONG len);
 NTSTATUS vol_read_np(struct vcb *v, LONGLONG off, void *nonpaged, ULONG len, BOOLEAN override);
 NTSTATUS pkt_start(struct vcb *v);
+u64 pkt_wo_end(struct vcb *v);
 NTSTATUS pkt_sync(struct vcb *v);
 void pkt_hold_disc(struct vcb *v, BOOLEAN hold);
 void pkt_end(struct vcb *v);

@@ -365,7 +365,7 @@ static NTSTATUS find_anchor(struct vcb *v, u64 bytes, u32 *ml, u32 *mn, u32 *rl,
 		for (c = 0; c < 5; c++) {
 			if (!cand[c] || cand[c] >= n || cand[c] > 0xFFFFFFFFu)
 				continue;
-			st = dev_read(v->target, (LONGLONG)cand[c] * bs, v->cluster, bs, TRUE);
+			st = vol_read_np(v, (LONGLONG)cand[c] * bs, v->cluster, bs, TRUE);
 			if (!NT_SUCCESS(st)) {
 				if (IoIsErrorUserInduced(st))
 					return st;              /* no disc: nothing to look at */
@@ -514,11 +514,11 @@ static NTSTATUS device_size(struct vcb *v, u64 *bytes)
 static NTSTATUS read_ident(struct vcb *v, u8 *out)
 {
 	u32 bs = v->vol.bs;
-	NTSTATUS st = dev_read(v->target, (LONGLONG)v->anchor * bs, v->cluster, bs, TRUE);
+	NTSTATUS st = vol_read_np(v, (LONGLONG)v->anchor * bs, v->cluster, bs, TRUE);
 
 	if (NT_SUCCESS(st)) {
 		memcpy(out, v->cluster, bs);
-		st = dev_read(v->target, (LONGLONG)v->pvd_loc * bs, v->cluster, bs, TRUE);
+		st = vol_read_np(v, (LONGLONG)v->pvd_loc * bs, v->cluster, bs, TRUE);
 		memcpy(out + bs, v->cluster, bs);
 	}
 	return st;
@@ -562,6 +562,16 @@ NTSTATUS vol_mount(PDEVICE_OBJECT target, PVPB vpb)
 	v->scratch = palloc(4096);
 	v->ident = palloc(2 * 4096);
 	st = v->cluster && v->wbuf && v->cache && v->scratch && v->ident ? device_size(v, &bytes) : STATUS_INSUFFICIENT_RESOURCES;
+	if (NT_SUCCESS(st) && v->cdrom) {
+		u64 wo = pkt_wo_end(v) * v->sector;
+
+		if (wo > bytes) {
+			trace("udf26: write-once disc to sector %u; Windows says %u\n", (u32)u26_div(wo, v->sector),
+			      (u32)u26_div(bytes, v->sector));
+			v->wo_from = bytes;
+			bytes = wo;
+		}
+	}
 	if (NT_SUCCESS(st))
 		st = find_anchor(v, bytes, &ml, &mn, &rl, &rn);
 	if (NT_SUCCESS(st)) {

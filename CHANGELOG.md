@@ -11,6 +11,12 @@
   it read, the last written block (7 blocks short besides, as for a CD) and
   the multi-session ioctls, which some of its versions refuse on a DVD-R. The
   module asks the drive where the recording ends and reads the disc itself.
+- **32-bit Windows (`udf26.sys`) reads every session of a write-once disc**
+  (DVD-R, DVD+R, BD-R, CD-R). Windows gives the size of the first session
+  only, so the driver found the first session's allocation table and none of
+  the files written later. It asks the drive where the recording ends and
+  reads what lies past Windows' size itself (READ(10)). Tested on Windows 7
+  and 10 (32-bit) with a DVD-R and a DVD+R of 24 and 25 sessions.
 - **Write speed: the slowest the drive offers for the disc, whatever it is.**
   DVD and BD were refused when the slowest speed offered was above 4x; a drive
   that offers only fast speeds for a disc knows the disc takes them. A drive
