@@ -931,7 +931,7 @@ static void find_walk(udf_fs_t *fs, uint64_t ino, const char *shown, const udf_s
             }
             find_walk(fs, cst.st_ino, sub, &cst);
             udf_fs_forget(fs, cst.st_ino, 1);
-        } else if (find_ls) {             /* (readdir gives the type only) */
+        } else if (find_ls || find_type) {    /* (readdir may not give even the type) */
             udf_stat_t cst;
             if (udf_fs_lookup(fs, ino, l.e[i].name, &cst)) {
                 fail("%s: cannot be read", sub);
