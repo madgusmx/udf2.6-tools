@@ -840,9 +840,15 @@ static int copy_main(int nsrc, char **srcs, const char *dest)
         end_t src, d;
         if (end_set(&src, srcs[i], false))
             continue;
-        if (src.d && dst.d && src.d == dst.d) {
-            fail("%s: a copy within one disc is not done yet (use udf26-mv to rename)", srcs[i]);
-            continue;
+        if (src.d && src.d == dst.d) {      /* within one disc: not into itself */
+            size_t n = strlen(src.path);
+            while (n > 1 && src.path[n - 1] == '/')
+                n--;
+            const char *to = dst.path;
+            if (!strncmp(to, src.path, n) && (to[n] == '/' || !to[n])) {
+                fail("%s: cannot copy a directory into itself", srcs[i]);
+                continue;
+            }
         }
         if (into)
             child(&d, &dst, base_name(src.path));
