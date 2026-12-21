@@ -1,0 +1,1284 @@
+/*
+ * udf26-tools - read and write a UDF disc or image from user space, without
+ * the kernel module or FUSE: for systems where neither reads the disc.
+ *
+ * One program; it acts by the name it is called with (like busybox and
+ * mtools), through symlinks:
+ *
+ *   udf26-ls    [-l] [-a] [-R] [-d] [-h] PATH...       list
+ *   udf26-cat   PATH...                                 write files to stdout
+ *   udf26-cp    [-r] [-v] SRC... DEST                   copy, either way
+ *   udf26-add   [-v] FILE|DIR... [DISC]                 copy into the disc (its root by
+ *                                                       default): on a write-once disc,
+ *                                                       one more session
+ *   udf26-find  PATH [-name PAT] [-type f|d|l] [-ls]    find
+ *   udf26-mkdir [-p] PATH...                            make directories
+ *   udf26-rm    [-r] [-f] PATH...                       remove
+ *   udf26-rmdir PATH...                                 remove empty directories
+ *   udf26-mv    SRC DEST                                rename on the disc
+ *   udf26-df    DISC...                                 free space
+ *
+ * or "udf26-tools COMMAND ARGS". A path on the disc is DEVICE:/PATH (a device
+ * or an image that exists: /dev/sr0:/photos, disc.img:/), or ::/PATH for the
+ * device given with -d DEVICE or in $UDF26_DEVICE (default /dev/sr0). Any
+ * other argument is a local file.
+ *
+ * Changes are written when the command ends (the disc is unmounted and
+ * closed), as udf26fs writes them.
+ *
+ * Part of udf2.6-tools. License: GPL-3.0.
+ */
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <fnmatch.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "udf_fs.h"
+
+#ifndef UDF_VERSION
+#define UDF_VERSION "?"
+#endif
+
+#define CHUNK (256 * 1024)
+
+static const char *me = "udf26-tools";
+static const char *default_dev;
+static int verbose;
+
+/* ---- the disc ---- */
+
+/* One disc open at a time (a copy from one disc to another goes through two). */
+typedef struct disc {
+    char dev[PATH_MAX];
+    udf_fs_t *fs;
+    bool rw;
+} disc_t;
+
+static disc_t discs[2];
+static int ndiscs;
+static int failed;
+
+static void say(const char *fmt, ...)
+{
+    va_list ap;
+    fprintf(stderr, "%s: ", me);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+static void fail(const char *fmt, ...)
+{
+    va_list ap;
+    fprintf(stderr, "%s: ", me);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    failed = 1;
+}
+
+static disc_t *disc_open(const char *dev, bool rw)
+{
+    for (int i = 0; i < ndiscs; i++)
+        if (!strcmp(discs[i].dev, dev)) {
+            if (rw && !discs[i].rw) {
+                say("%s: already open read-only", dev);
+                return NULL;
+            }
+            return &discs[i];
+        }
+    if (ndiscs == 2) {
+        say("at most two discs at a time");
+        return NULL;
+    }
+    disc_t *d = &discs[ndiscs];
+    snprintf(d->dev, sizeof(d->dev), "%s", dev);
+    udf_bc_config_t cache;
+    udf_bc_default_config(&cache);
+    udf_fs_options_t o = { .read_only = !rw, .cache = &cache, .uid = getuid(), .gid = getgid() };
+    int err = udf_fs_mount(dev, &o, &d->fs);
+    if (err) {
+        say("cannot open %s: %s", dev, strerror(-err));
+        return NULL;
+    }
+    if (rw && !udf_fs_writable(d->fs)) {
+        say("%s cannot be written (see the messages above)", dev);
+        udf_fs_unmount(d->fs);
+        return NULL;
+    }
+    d->rw = rw;
+    ndiscs++;
+    return d;
+}
+
+static void discs_close(void)
+{
+    for (int i = 0; i < ndiscs; i++) {
+        if (discs[i].rw && verbose)
+            say("writing %s", discs[i].dev);
+        int err = udf_fs_unmount(discs[i].fs);
+        if (err)
+            fail("%s: %s", discs[i].dev, strerror(-err));
+    }
+    ndiscs = 0;
+}
+
+/* Is it a path on a disc? Then *dev (static) and *path. */
+static bool on_disc(const char *arg, const char **dev, const char **path)
+{
+    static char buf[2][PATH_MAX];
+    static int turn;
+    if (!strncmp(arg, "::", 2)) {
+        *dev = default_dev;
+        *path = arg[2] ? arg + 2 : "/";
+        return true;
+    }
+    const char *c = strchr(arg, ':');
+    while (c) {
+        size_t n = (size_t)(c - arg);
+        if (n && n < PATH_MAX) {
+            char *b = buf[turn];
+            memcpy(b, arg, n);
+            b[n] = 0;
+            struct stat st;
+            if (!stat(b, &st) && (S_ISBLK(st.st_mode) || S_ISREG(st.st_mode) || S_ISCHR(st.st_mode))) {
+                turn ^= 1;
+                *dev = b;
+                *path = c[1] ? c + 1 : "/";
+                return true;
+            }
+        }
+        c = strchr(c + 1, ':');
+    }
+    return false;
+}
+
+/* The inode of a path (one reference: put it back with udf_fs_forget). */
+static int resolve(udf_fs_t *fs, const char *path, uint64_t *ino, udf_stat_t *st)
+{
+    char part[256];
+    uint64_t cur = UDF_FS_ROOT_INO;
+    int err = udf_fs_getattr(fs, cur, st);
+    bool ref = false;
+    while (!err) {
+        while (*path == '/')
+            path++;
+        if (!*path)
+            break;
+        size_t n = strcspn(path, "/");
+        if (n >= sizeof(part))
+            return -ENAMETOOLONG;
+        memcpy(part, path, n);
+        part[n] = 0;
+        path += n;
+        if (!strcmp(part, "."))
+            continue;
+        if (!S_ISDIR(st->st_mode)) {
+            err = -ENOTDIR;
+            break;
+        }
+        uint64_t next;
+        err = udf_fs_lookup(fs, cur, part, st);
+        next = st->st_ino;
+        if (ref)
+            udf_fs_forget(fs, cur, 1);
+        if (err)
+            return err;
+        cur = next;
+        ref = true;
+    }
+    if (err) {
+        if (ref)
+            udf_fs_forget(fs, cur, 1);
+        return err;
+    }
+    *ino = cur;
+    if (!ref)
+        st->st_ino = UDF_FS_ROOT_INO;
+    return 0;
+}
+
+static void put(udf_fs_t *fs, uint64_t ino)
+{
+    if (ino != UDF_FS_ROOT_INO)
+        udf_fs_forget(fs, ino, 1);
+}
+
+/* The parent directory of a path and its last name (in name, at most 255 bytes). */
+static int resolve_parent(udf_fs_t *fs, const char *path, uint64_t *parent, char *name)
+{
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", path);
+    size_t n = strlen(dir);
+    while (n > 1 && dir[n - 1] == '/')
+        dir[--n] = 0;
+    char *slash = strrchr(dir, '/');
+    const char *base = slash ? slash + 1 : dir;
+    if (!*base || !strcmp(base, ".") || !strcmp(base, ".."))
+        return -EINVAL;
+    if (strlen(base) > 255)
+        return -ENAMETOOLONG;
+    strcpy(name, base);
+    if (slash)
+        slash[slash == dir ? 1 : 0] = 0;
+    else
+        strcpy(dir, "/");
+    udf_stat_t st;
+    int err = resolve(fs, dir, parent, &st);
+    if (!err && !S_ISDIR(st.st_mode)) {
+        put(fs, *parent);
+        err = -ENOTDIR;
+    }
+    return err;
+}
+
+/* ---- directory listings ---- */
+
+typedef struct entry {
+    char *name;
+    udf_stat_t st;
+} entry_t;
+
+typedef struct list {
+    entry_t *e;
+    size_t n, cap;
+    off_t next;
+    bool full;
+} list_t;
+
+static int fill(void *ctx, const char *name, const udf_stat_t *st, off_t next)
+{
+    list_t *l = ctx;
+    if (l->n == l->cap) {
+        size_t cap = l->cap ? l->cap * 2 : 64;
+        entry_t *e = realloc(l->e, cap * sizeof(*e));
+        if (!e) {
+            l->full = true;
+            return 1;
+        }
+        l->e = e;
+        l->cap = cap;
+    }
+    l->e[l->n].name = strdup(name);
+    l->e[l->n].st = *st;
+    l->n++;
+    l->next = next;
+    return 0;
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(((const entry_t *)a)->name, ((const entry_t *)b)->name);
+}
+
+/* Every entry of a directory but "." and "..", sorted by name. */
+static int list_dir(udf_fs_t *fs, uint64_t ino, list_t *l)
+{
+    memset(l, 0, sizeof(*l));
+    off_t off = 0;
+    for (;;) {
+        size_t before = l->n;
+        int err = udf_fs_readdir(fs, ino, off, fill, l);
+        if (err)
+            return err;
+        if (l->full)
+            return -ENOMEM;
+        if (l->n == before)
+            break;
+        off = l->next;
+    }
+    size_t k = 0;
+    for (size_t i = 0; i < l->n; i++) {
+        if (!strcmp(l->e[i].name, ".") || !strcmp(l->e[i].name, "..")) {
+            free(l->e[i].name);
+            continue;
+        }
+        l->e[k++] = l->e[i];
+    }
+    l->n = k;
+    qsort(l->e, l->n, sizeof(*l->e), by_name);
+    return 0;
+}
+
+static void list_free(list_t *l)
+{
+    for (size_t i = 0; i < l->n; i++)
+        free(l->e[i].name);
+    free(l->e);
+    memset(l, 0, sizeof(*l));
+}
+
+/* ---- ls ---- */
+
+static bool ls_long, ls_all, ls_recursive, ls_dir, ls_human;
+
+static void mode_string(mode_t m, char *s)
+{
+    s[0] = S_ISDIR(m) ? 'd' : S_ISLNK(m) ? 'l' : S_ISFIFO(m) ? 'p' : S_ISSOCK(m) ? 's' :
+           S_ISCHR(m) ? 'c' : S_ISBLK(m) ? 'b' : '-';
+    const char *rwx = "rwxrwxrwx";
+    for (int i = 0; i < 9; i++)
+        s[1 + i] = m & (0400 >> i) ? rwx[i] : '-';
+    if (m & S_ISUID)
+        s[3] = m & 0100 ? 's' : 'S';
+    if (m & S_ISGID)
+        s[6] = m & 0010 ? 's' : 'S';
+    if (m & S_ISVTX)
+        s[9] = m & 0001 ? 't' : 'T';
+    s[10] = 0;
+}
+
+static void size_string(long long n, char *s, size_t len)
+{
+    if (!ls_human || n < 1024) {
+        snprintf(s, len, "%lld", n);
+        return;
+    }
+    const char *u = "KMGTP";
+    double v = (double)n;
+    int i = -1;
+    while (v >= 1024 && i < 4) {
+        v /= 1024;
+        i++;
+    }
+    snprintf(s, len, v < 10 ? "%.1f%c" : "%.0f%c", v, u[i]);
+}
+
+static void ls_one(udf_fs_t *fs, uint64_t ino, const char *name, const udf_stat_t *st)
+{
+    if (!ls_long) {
+        printf("%s\n", name);
+        return;
+    }
+    char mode[11], size[32], when[32], target[PATH_MAX];
+    mode_string(st->st_mode, mode);
+    size_string((long long)st->st_size, size, sizeof(size));
+    time_t t = UDF_ST_TIME(st, m).tv_sec;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    strftime(when, sizeof(when), time(NULL) - t < 180 * 86400 && t <= time(NULL) ? "%b %e %H:%M" : "%b %e  %Y", &tm);
+    printf("%s %3lu %5lu %5lu %8s %s %s", mode, (unsigned long)st->st_nlink, (unsigned long)st->st_uid,
+           (unsigned long)st->st_gid, size, when, name);
+    if (S_ISLNK(st->st_mode) && udf_fs_readlink(fs, ino, target, sizeof(target)) >= 0)
+        printf(" -> %s", target);
+    putchar('\n');
+}
+
+static void ls_dir_contents(udf_fs_t *fs, uint64_t ino, const char *shown, bool header)
+{
+    list_t l;
+    int err = list_dir(fs, ino, &l);
+    if (err) {
+        fail("%s: %s", shown, strerror(-err));
+        return;
+    }
+    if (header)
+        printf("%s:\n", shown);
+    for (size_t i = 0; i < l.n; i++) {
+        if (!ls_all && l.e[i].name[0] == '.')
+            continue;
+        udf_stat_t st;
+        if (ls_long && !udf_fs_lookup(fs, ino, l.e[i].name, &st)) {    /* (readdir gives the type only) */
+            ls_one(fs, st.st_ino, l.e[i].name, &st);
+            udf_fs_forget(fs, st.st_ino, 1);
+        } else
+            ls_one(fs, l.e[i].st.st_ino, l.e[i].name, &l.e[i].st);
+    }
+    if (ls_recursive)
+        for (size_t i = 0; i < l.n; i++) {
+            if (!S_ISDIR(l.e[i].st.st_mode) || (!ls_all && l.e[i].name[0] == '.'))
+                continue;
+            char sub[PATH_MAX];
+            snprintf(sub, sizeof(sub), "%s%s%s", shown, shown[strlen(shown) - 1] == '/' ? "" : "/", l.e[i].name);
+            udf_stat_t st;
+            uint64_t child;
+            if (udf_fs_lookup(fs, ino, l.e[i].name, &st)) {
+                fail("%s: cannot be read", sub);
+                continue;
+            }
+            child = st.st_ino;
+            putchar('\n');
+            ls_dir_contents(fs, child, sub, true);
+            udf_fs_forget(fs, child, 1);
+        }
+    list_free(&l);
+}
+
+static int cmd_ls(int argc, char **argv)
+{
+    int c;
+    while ((c = getopt(argc, argv, "laRdh1")) != -1)
+        switch (c) {
+        case 'l': ls_long = true; break;
+        case 'a': ls_all = true; break;
+        case 'R': ls_recursive = true; break;
+        case 'd': ls_dir = true; break;
+        case 'h': ls_human = true; break;
+        case '1': break;
+        default: return 2;
+        }
+    char *dflt[] = { "::/", NULL };
+    char **args = optind < argc ? argv + optind : dflt;
+    int n = optind < argc ? argc - optind : 1;
+    for (int i = 0; i < n; i++) {
+        const char *dev, *path;
+        if (!on_disc(args[i], &dev, &path)) {
+            fail("%s: not a path on a disc (DEVICE:/PATH or ::/PATH)", args[i]);
+            continue;
+        }
+        disc_t *d = disc_open(dev, false);
+        if (!d) {
+            failed = 1;
+            continue;
+        }
+        uint64_t ino;
+        udf_stat_t st;
+        int err = resolve(d->fs, path, &ino, &st);
+        if (err) {
+            fail("%s: %s", args[i], strerror(-err));
+            continue;
+        }
+        if (S_ISDIR(st.st_mode) && !ls_dir) {
+            if (n > 1 && i)
+                putchar('\n');
+            ls_dir_contents(d->fs, ino, n > 1 || ls_recursive ? args[i] : path, n > 1 || ls_recursive);
+        } else
+            ls_one(d->fs, ino, args[i], &st);
+        put(d->fs, ino);
+    }
+    return failed;
+}
+
+/* ---- cat ---- */
+
+static int copy_out(udf_fs_t *fs, uint64_t ino, int fd, const char *shown)
+{
+    char *buf = malloc(CHUNK);
+    if (!buf)
+        return -ENOMEM;
+    int err = udf_fs_open(fs, ino, false);
+    off_t off = 0;
+    while (!err) {
+        ssize_t n = udf_fs_read(fs, ino, buf, CHUNK, off);
+        if (n < 0) {
+            err = (int)n;
+            break;
+        }
+        if (!n)
+            break;
+        for (ssize_t w = 0; w < n; ) {
+            ssize_t k = write(fd, buf + w, (size_t)(n - w));
+            if (k < 0) {
+                if (errno == EINTR)
+                    continue;
+                err = -errno;
+                break;
+            }
+            w += k;
+        }
+        off += n;
+    }
+    udf_fs_release(fs, ino);
+    free(buf);
+    if (err)
+        fail("%s: %s", shown, strerror(-err));
+    return err;
+}
+
+static int cmd_cat(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "usage: udf26-cat DEVICE:/PATH...\n");
+        return 2;
+    }
+    for (int i = 1; i < argc; i++) {
+        const char *dev, *path;
+        if (!on_disc(argv[i], &dev, &path)) {
+            fail("%s: not a path on a disc", argv[i]);
+            continue;
+        }
+        disc_t *d = disc_open(dev, false);
+        uint64_t ino;
+        udf_stat_t st;
+        int err = d ? resolve(d->fs, path, &ino, &st) : -EIO;
+        if (err) {
+            if (d)
+                fail("%s: %s", argv[i], strerror(-err));
+            failed = 1;
+            continue;
+        }
+        if (S_ISDIR(st.st_mode))
+            fail("%s: is a directory", argv[i]);
+        else
+            copy_out(d->fs, ino, 1, argv[i]);
+        put(d->fs, ino);
+    }
+    return failed;
+}
+
+/* ---- copies ---- */
+
+static bool cp_recursive;
+
+/* One end of a copy: a local path or one on a disc. */
+typedef struct end {
+    disc_t *d;              /* NULL: local */
+    char path[PATH_MAX];
+    char shown[PATH_MAX];
+} end_t;
+
+static void join(char *out, const char *dir, const char *name)
+{
+    size_t n = strlen(dir);
+    snprintf(out, PATH_MAX, "%s%s%s", dir, n && dir[n - 1] == '/' ? "" : "/", name);
+}
+
+static void child(end_t *out, const end_t *in, const char *name)
+{
+    out->d = in->d;
+    join(out->path, in->path, name);
+    join(out->shown, in->shown, name);
+}
+
+static int end_stat(const end_t *e, udf_stat_t *st)
+{
+    if (!e->d) {
+        struct stat s;
+        if (lstat(e->path, &s))
+            return -errno;
+        memset(st, 0, sizeof(*st));
+        st->st_mode = s.st_mode;
+        st->st_size = s.st_size;
+        UDF_ST_SET_TIME(st, m, UDF_ST_TIME(&s, m));
+        UDF_ST_SET_TIME(st, a, UDF_ST_TIME(&s, a));
+        return 0;
+    }
+    uint64_t ino;
+    int err = resolve(e->d->fs, e->path, &ino, st);
+    if (!err)
+        put(e->d->fs, ino);
+    return err;
+}
+
+/* A file from src (stat sst) to dst, which does not exist or is replaced. */
+static int copy_file(const end_t *src, const udf_stat_t *sst, const end_t *dst)
+{
+    int err = 0, in = -1, out = -1;
+    uint64_t sino = 0, dino = 0;
+    udf_stat_t st;
+    char *buf = malloc(CHUNK);
+    if (!buf)
+        return -ENOMEM;
+
+    if (src->d) {
+        err = resolve(src->d->fs, src->path, &sino, &st);
+        if (!err && (err = udf_fs_open(src->d->fs, sino, false))) {
+            put(src->d->fs, sino);
+            sino = 0;
+        }
+    } else if ((in = open(src->path, O_RDONLY)) < 0)
+        err = -errno;
+    if (err)
+        goto out;
+
+    if (dst->d) {
+        uint64_t parent;
+        char name[256];
+        udf_fs_ctx_t ctx = { getuid(), getgid(), 022 };
+        err = resolve_parent(dst->d->fs, dst->path, &parent, name);
+        if (!err) {
+            err = udf_fs_lookup(dst->d->fs, parent, name, &st);
+            if (!err) {
+                dino = st.st_ino;
+                if (S_ISDIR(st.st_mode))
+                    err = -EISDIR;
+                else
+                    err = udf_fs_open(dst->d->fs, dino, true);
+            } else if (err == -ENOENT) {
+                err = udf_fs_mknod(dst->d->fs, &ctx, parent, name, S_IFREG | (sst->st_mode & 0777), &st);
+                if (!err) {
+                    dino = st.st_ino;
+                    err = udf_fs_open(dst->d->fs, dino, false);
+                }
+            }
+            put(dst->d->fs, parent);
+        }
+        if (err && dino) {
+            udf_fs_forget(dst->d->fs, dino, 1);
+            dino = 0;
+        }
+    } else if ((out = open(dst->path, O_WRONLY | O_CREAT | O_TRUNC, sst->st_mode & 0777)) < 0)
+        err = -errno;
+    if (err)
+        goto out;
+
+    for (off_t off = 0;;) {
+        ssize_t n = src->d ? udf_fs_read(src->d->fs, sino, buf, CHUNK, off) : read(in, buf, CHUNK);
+        if (n < 0) {
+            if (!src->d && errno == EINTR)
+                continue;
+            err = src->d ? (int)n : -errno;
+            break;
+        }
+        if (!n)
+            break;
+        for (ssize_t w = 0; w < n; ) {
+            ssize_t k = dst->d ? udf_fs_write(dst->d->fs, dino, buf + w, (size_t)(n - w), off + w) :
+                                 write(out, buf + w, (size_t)(n - w));
+            if (k < 0) {
+                if (!dst->d && errno == EINTR)
+                    continue;
+                err = dst->d ? (int)k : -errno;
+                break;
+            }
+            w += k;
+        }
+        if (err)
+            break;
+        off += n;
+    }
+    if (!err && dst->d) {           /* the source's times */
+        udf_stat_t t;
+        memset(&t, 0, sizeof(t));
+        UDF_ST_SET_TIME(&t, m, UDF_ST_TIME(sst, m));
+        UDF_ST_SET_TIME(&t, a, UDF_ST_TIME(sst, a));
+        udf_fs_setattr(dst->d->fs, dino, &t, UDF_SET_MTIME | UDF_SET_ATIME, NULL);
+    }
+out:
+    if (sino) {
+        udf_fs_release(src->d->fs, sino);
+        put(src->d->fs, sino);
+    }
+    if (dino) {
+        udf_fs_release(dst->d->fs, dino);
+        udf_fs_forget(dst->d->fs, dino, 1);
+    }
+    if (in >= 0)
+        close(in);
+    if (out >= 0 && close(out) && !err)
+        err = -errno;
+    free(buf);
+    if (err)
+        fail("%s -> %s: %s", src->shown, dst->shown, strerror(-err));
+    else if (verbose)
+        printf("%s -> %s\n", src->shown, dst->shown);
+    return err;
+}
+
+static int make_dir(const end_t *e, mode_t mode)
+{
+    int err;
+    if (!e->d)
+        err = mkdir(e->path, mode) ? -errno : 0;
+    else {
+        uint64_t parent;
+        char name[256];
+        udf_fs_ctx_t ctx = { getuid(), getgid(), 022 };
+        udf_stat_t st;
+        err = resolve_parent(e->d->fs, e->path, &parent, name);
+        if (!err) {
+            err = udf_fs_mkdir(e->d->fs, &ctx, parent, name, mode, &st);
+            if (!err)
+                udf_fs_forget(e->d->fs, st.st_ino, 1);
+            put(e->d->fs, parent);
+        }
+    }
+    return err;
+}
+
+/* The names in a directory (local or on a disc), for a recursive copy. */
+static int names(const end_t *e, char ***out, size_t *count)
+{
+    *out = NULL;
+    *count = 0;
+    if (e->d) {
+        uint64_t ino;
+        udf_stat_t st;
+        list_t l;
+        int err = resolve(e->d->fs, e->path, &ino, &st);
+        if (err)
+            return err;
+        err = list_dir(e->d->fs, ino, &l);
+        put(e->d->fs, ino);
+        if (err)
+            return err;
+        *out = malloc((l.n + 1) * sizeof(char *));
+        for (size_t i = 0; *out && i < l.n; i++)
+            (*out)[i] = l.e[i].name;
+        *count = *out ? l.n : 0;
+        if (!*out)
+            list_free(&l);
+        else
+            free(l.e);
+        return *out ? 0 : -ENOMEM;
+    }
+    DIR *dir = opendir(e->path);
+    if (!dir)
+        return -errno;
+    size_t cap = 0;
+    struct dirent *de;
+    while ((de = readdir(dir))) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
+        if (*count == cap) {
+            cap = cap ? cap * 2 : 64;
+            char **p = realloc(*out, cap * sizeof(char *));
+            if (!p)
+                break;
+            *out = p;
+        }
+        (*out)[(*count)++] = strdup(de->d_name);
+    }
+    closedir(dir);
+    return 0;
+}
+
+static int copy_any(const end_t *src, const end_t *dst)
+{
+    udf_stat_t st, dt;
+    int err = end_stat(src, &st);
+    if (err) {
+        fail("%s: %s", src->shown, strerror(-err));
+        return err;
+    }
+    if (S_ISREG(st.st_mode))
+        return copy_file(src, &st, dst);
+    if (!S_ISDIR(st.st_mode)) {
+        say("%s: skipped (not a file or a directory)", src->shown);
+        return 0;
+    }
+    if (!cp_recursive) {
+        fail("%s: a directory (use -r)", src->shown);
+        return -EISDIR;
+    }
+    err = end_stat(dst, &dt);
+    if (err == -ENOENT)
+        err = make_dir(dst, st.st_mode & 07777 ? st.st_mode & 07777 : 0755);
+    else if (!err && !S_ISDIR(dt.st_mode))
+        err = -ENOTDIR;
+    if (err) {
+        fail("%s: %s", dst->shown, strerror(-err));
+        return err;
+    }
+    if (verbose)
+        printf("%s/ -> %s/\n", src->shown, dst->shown);
+    char **list;
+    size_t n;
+    err = names(src, &list, &n);
+    if (err) {
+        fail("%s: %s", src->shown, strerror(-err));
+        return err;
+    }
+    for (size_t i = 0; i < n; i++) {
+        end_t s, d;
+        child(&s, src, list[i]);
+        child(&d, dst, list[i]);
+        copy_any(&s, &d);
+        free(list[i]);
+    }
+    free(list);
+    return 0;
+}
+
+static const char *base_name(const char *p)
+{
+    static char b[PATH_MAX];
+    snprintf(b, sizeof(b), "%s", p);
+    size_t n = strlen(b);
+    while (n > 1 && b[n - 1] == '/')
+        b[--n] = 0;
+    const char *s = strrchr(b, '/');
+    return s ? s + 1 : b;
+}
+
+static int end_set(end_t *e, const char *arg, bool rw)
+{
+    const char *dev, *path;
+    snprintf(e->shown, sizeof(e->shown), "%s", arg);
+    if (on_disc(arg, &dev, &path)) {
+        e->d = disc_open(dev, rw);
+        if (!e->d)
+            return -EIO;
+        snprintf(e->path, sizeof(e->path), "%s", path);
+    } else {
+        e->d = NULL;
+        snprintf(e->path, sizeof(e->path), "%s", arg);
+    }
+    return 0;
+}
+
+/* cp SRC... DEST (and add: DEST on a disc, its root by default) */
+static int copy_main(int nsrc, char **srcs, const char *dest)
+{
+    end_t dst;
+    if (end_set(&dst, dest, true))
+        return 1;
+    udf_stat_t dt;
+    int derr = end_stat(&dst, &dt);
+    bool into = !derr && S_ISDIR(dt.st_mode);
+    if (nsrc > 1 && !into) {
+        fail("%s: not a directory", dest);
+        return 1;
+    }
+    for (int i = 0; i < nsrc; i++) {
+        end_t src, d;
+        if (end_set(&src, srcs[i], false))
+            continue;
+        if (src.d && dst.d && src.d == dst.d) {
+            fail("%s: a copy within one disc is not done yet (use udf26-mv to rename)", srcs[i]);
+            continue;
+        }
+        if (into)
+            child(&d, &dst, base_name(src.path));
+        else
+            d = dst;
+        copy_any(&src, &d);
+    }
+    return failed;
+}
+
+static int cmd_cp(int argc, char **argv)
+{
+    int c;
+    while ((c = getopt(argc, argv, "rRvpa")) != -1)
+        switch (c) {
+        case 'r': case 'R': case 'a': cp_recursive = true; break;
+        case 'v': verbose = 1; break;
+        case 'p': break;            /* times are always kept */
+        default: return 2;
+        }
+    if (argc - optind < 2) {
+        fprintf(stderr, "usage: udf26-cp [-r] [-v] SRC... DEST   (a path on a disc: DEVICE:/PATH or ::/PATH)\n");
+        return 2;
+    }
+    return copy_main(argc - optind - 1, argv + optind, argv[argc - 1]);
+}
+
+static int cmd_add(int argc, char **argv)
+{
+    int c;
+    while ((c = getopt(argc, argv, "v")) != -1)
+        switch (c) {
+        case 'v': verbose = 1; break;
+        default: return 2;
+        }
+    int n = argc - optind;
+    if (n < 1) {
+        fprintf(stderr, "usage: udf26-add [-v] FILE|DIR... [DEVICE:/PATH]   (default ::/, the root of -d or $UDF26_DEVICE)\n");
+        return 2;
+    }
+    const char *dev, *path, *dest = "::/";
+    if (n > 1 && on_disc(argv[argc - 1], &dev, &path)) {
+        dest = argv[argc - 1];
+        n--;
+    }
+    cp_recursive = true;
+    return copy_main(n, argv + optind, dest);
+}
+
+/* ---- find ---- */
+
+static const char *find_name;
+static char find_type;
+static bool find_ls;
+
+static void find_walk(udf_fs_t *fs, uint64_t ino, const char *shown, const udf_stat_t *st)
+{
+    const char *b = strrchr(shown, '/');
+    b = b && b[1] ? b + 1 : shown;
+    bool type_ok = !find_type || (find_type == 'f' && S_ISREG(st->st_mode)) ||
+                   (find_type == 'd' && S_ISDIR(st->st_mode)) || (find_type == 'l' && S_ISLNK(st->st_mode));
+    if (type_ok && (!find_name || !fnmatch(find_name, b, 0))) {
+        if (find_ls) {
+            bool keep = ls_long;
+            ls_long = true;
+            ls_one(fs, ino, shown, st);
+            ls_long = keep;
+        } else
+            printf("%s\n", shown);
+    }
+    if (!S_ISDIR(st->st_mode))
+        return;
+    list_t l;
+    int err = list_dir(fs, ino, &l);
+    if (err) {
+        fail("%s: %s", shown, strerror(-err));
+        return;
+    }
+    for (size_t i = 0; i < l.n; i++) {
+        char sub[PATH_MAX];
+        join(sub, shown, l.e[i].name);
+        if (S_ISDIR(l.e[i].st.st_mode)) {
+            udf_stat_t cst;
+            if (udf_fs_lookup(fs, ino, l.e[i].name, &cst)) {
+                fail("%s: cannot be read", sub);
+                continue;
+            }
+            find_walk(fs, cst.st_ino, sub, &cst);
+            udf_fs_forget(fs, cst.st_ino, 1);
+        } else if (find_ls) {             /* (readdir gives the type only) */
+            udf_stat_t cst;
+            if (udf_fs_lookup(fs, ino, l.e[i].name, &cst)) {
+                fail("%s: cannot be read", sub);
+                continue;
+            }
+            find_walk(fs, cst.st_ino, sub, &cst);
+            udf_fs_forget(fs, cst.st_ino, 1);
+        } else
+            find_walk(fs, l.e[i].st.st_ino, sub, &l.e[i].st);
+    }
+    list_free(&l);
+}
+
+static int cmd_find(int argc, char **argv)
+{
+    int i = 1;
+    const char *start = "::/";
+    if (i < argc && argv[i][0] != '-')
+        start = argv[i++];
+    for (; i < argc; i++) {
+        if (!strcmp(argv[i], "-name") && i + 1 < argc)
+            find_name = argv[++i];
+        else if (!strcmp(argv[i], "-type") && i + 1 < argc && strchr("fdl", argv[i + 1][0]))
+            find_type = argv[++i][0];
+        else if (!strcmp(argv[i], "-ls"))
+            find_ls = true;
+        else {
+            fprintf(stderr, "usage: udf26-find [DEVICE:/PATH] [-name PATTERN] [-type f|d|l] [-ls]\n");
+            return 2;
+        }
+    }
+    const char *dev, *path;
+    if (!on_disc(start, &dev, &path)) {
+        fail("%s: not a path on a disc", start);
+        return 1;
+    }
+    disc_t *d = disc_open(dev, false);
+    if (!d)
+        return 1;
+    uint64_t ino;
+    udf_stat_t st;
+    int err = resolve(d->fs, path, &ino, &st);
+    if (err) {
+        fail("%s: %s", start, strerror(-err));
+        return 1;
+    }
+    find_walk(d->fs, ino, start, &st);
+    put(d->fs, ino);
+    return failed;
+}
+
+/* ---- mkdir, rm, rmdir, mv, df ---- */
+
+static int disc_arg(const char *arg, bool rw, disc_t **d, const char **path)
+{
+    const char *dev;
+    if (!on_disc(arg, &dev, path)) {
+        fail("%s: not a path on a disc (DEVICE:/PATH or ::/PATH)", arg);
+        return -EINVAL;
+    }
+    *d = disc_open(dev, rw);
+    if (!*d) {
+        failed = 1;
+        return -EIO;
+    }
+    return 0;
+}
+
+static int cmd_mkdir(int argc, char **argv)
+{
+    bool parents = false;
+    int c;
+    while ((c = getopt(argc, argv, "pv")) != -1)
+        switch (c) {
+        case 'p': parents = true; break;
+        case 'v': verbose = 1; break;
+        default: return 2;
+        }
+    for (int i = optind; i < argc; i++) {
+        disc_t *d;
+        const char *path;
+        if (disc_arg(argv[i], true, &d, &path))
+            continue;
+        end_t e;
+        memset(&e, 0, sizeof(e));
+        e.d = d;
+        snprintf(e.path, sizeof(e.path), "%s", path);
+        if (parents) {      /* each part that is missing */
+            char part[PATH_MAX];
+            for (const char *p = path; ; p++)
+                if (*p == '/' || !*p) {
+                    size_t n = (size_t)(p - path);
+                    memcpy(part, path, n);
+                    part[n] = 0;
+                    end_t pe;
+                    memset(&pe, 0, sizeof(pe));
+                    pe.d = d;
+                    udf_stat_t st;
+                    snprintf(pe.path, sizeof(pe.path), "%s", part);
+                    if (n && end_stat(&pe, &st) == -ENOENT) {
+                        int err = make_dir(&pe, 0755);
+                        if (err) {
+                            fail("%s: %s", argv[i], strerror(-err));
+                            break;
+                        }
+                    }
+                    if (!*p)
+                        break;
+                }
+            continue;
+        }
+        int err = make_dir(&e, 0755);
+        if (err)
+            fail("%s: %s", argv[i], strerror(-err));
+    }
+    return failed;
+}
+
+static bool rm_recursive, rm_force;
+
+static int remove_in(udf_fs_t *fs, uint64_t parent, const char *name, const char *shown)
+{
+    udf_stat_t st;
+    int err = udf_fs_lookup(fs, parent, name, &st);
+    if (err)
+        return err;
+    uint64_t ino = st.st_ino;
+    if (S_ISDIR(st.st_mode)) {
+        if (!rm_recursive) {
+            udf_fs_forget(fs, ino, 1);
+            return -EISDIR;
+        }
+        list_t l;
+        err = list_dir(fs, ino, &l);
+        for (size_t i = 0; !err && i < l.n; i++) {
+            char sub[PATH_MAX];
+            join(sub, shown, l.e[i].name);
+            int e2 = remove_in(fs, ino, l.e[i].name, sub);
+            if (e2)
+                fail("%s: %s", sub, strerror(-e2));
+        }
+        list_free(&l);
+        udf_fs_forget(fs, ino, 1);
+        err = err ? err : udf_fs_rmdir(fs, parent, name);
+    } else {
+        udf_fs_forget(fs, ino, 1);
+        err = udf_fs_unlink(fs, parent, name);
+    }
+    if (!err && verbose)
+        printf("removed %s\n", shown);
+    return err;
+}
+
+static int cmd_rm(int argc, char **argv)
+{
+    int c;
+    while ((c = getopt(argc, argv, "rRfv")) != -1)
+        switch (c) {
+        case 'r': case 'R': rm_recursive = true; break;
+        case 'f': rm_force = true; break;
+        case 'v': verbose = 1; break;
+        default: return 2;
+        }
+    for (int i = optind; i < argc; i++) {
+        disc_t *d;
+        const char *path;
+        uint64_t parent;
+        char name[256];
+        if (disc_arg(argv[i], true, &d, &path))
+            continue;
+        int err = resolve_parent(d->fs, path, &parent, name);
+        if (!err) {
+            err = remove_in(d->fs, parent, name, argv[i]);
+            put(d->fs, parent);
+        }
+        if (err && !(rm_force && err == -ENOENT))
+            fail("%s: %s", argv[i], strerror(-err));
+    }
+    return failed;
+}
+
+static int cmd_rmdir(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        disc_t *d;
+        const char *path;
+        uint64_t parent;
+        char name[256];
+        if (disc_arg(argv[i], true, &d, &path))
+            continue;
+        int err = resolve_parent(d->fs, path, &parent, name);
+        if (!err) {
+            err = udf_fs_rmdir(d->fs, parent, name);
+            put(d->fs, parent);
+        }
+        if (err)
+            fail("%s: %s", argv[i], strerror(-err));
+    }
+    return failed;
+}
+
+static int cmd_mv(int argc, char **argv)
+{
+    if (argc != 3) {
+        fprintf(stderr, "usage: udf26-mv DEVICE:/OLD DEVICE:/NEW   (on one disc)\n");
+        return 2;
+    }
+    disc_t *d, *d2;
+    const char *from, *to;
+    if (disc_arg(argv[1], true, &d, &from) || disc_arg(argv[2], true, &d2, &to))
+        return 1;
+    if (d != d2) {
+        fail("udf26-mv renames on one disc; to move between discs, udf26-cp and udf26-rm");
+        return 1;
+    }
+    uint64_t p1, p2;
+    char n1[256], n2[256];
+    int err = resolve_parent(d->fs, from, &p1, n1);
+    if (!err) {
+        udf_stat_t st;
+        uint64_t ino;
+        if (!resolve(d->fs, to, &ino, &st)) {       /* into a directory */
+            put(d->fs, ino);
+            if (S_ISDIR(st.st_mode)) {
+                char t[PATH_MAX];
+                join(t, to, n1);
+                err = resolve_parent(d->fs, t, &p2, n2);
+            } else
+                err = resolve_parent(d->fs, to, &p2, n2);
+        } else
+            err = resolve_parent(d->fs, to, &p2, n2);
+        if (!err) {
+            err = udf_fs_rename(d->fs, p1, n1, p2, n2, 0);
+            put(d->fs, p2);
+        }
+        put(d->fs, p1);
+    }
+    if (err)
+        fail("%s -> %s: %s", argv[1], argv[2], strerror(-err));
+    return failed;
+}
+
+static int cmd_df(int argc, char **argv)
+{
+    char *dflt[] = { "::/", NULL };
+    char **args = argc > 1 ? argv + 1 : dflt;
+    int n = argc > 1 ? argc - 1 : 1;
+    printf("%-24s %12s %12s %12s %5s\n", "Disc", "1K-blocks", "Used", "Available", "Use%");
+    for (int i = 0; i < n; i++) {
+        disc_t *d;
+        const char *path;
+        char a[PATH_MAX];
+        snprintf(a, sizeof(a), "%s%s", args[i], strchr(args[i], ':') ? "" : ":/");
+        if (disc_arg(a, false, &d, &path))
+            continue;
+        struct statvfs s;
+        int err = udf_fs_statfs(d->fs, &s);
+        if (err) {
+            fail("%s: %s", args[i], strerror(-err));
+            continue;
+        }
+        unsigned long long k = s.f_frsize / 1024 ? s.f_frsize / 1024 : 1;
+        unsigned long long tot = s.f_blocks * k, av = s.f_bavail * k, used = (s.f_blocks - s.f_bfree) * k;
+        printf("%-24s %12llu %12llu %12llu %4llu%%\n", d->dev, tot, used, av, tot ? (used * 100 + tot - 1) / tot : 0);
+    }
+    return failed;
+}
+
+/* ---- the name it is called with ---- */
+
+static const struct {
+    const char *name;
+    int (*fn)(int, char **);
+    const char *what;
+} cmds[] = {
+    { "ls", cmd_ls, "list (-l -a -R -d -h)" },
+    { "cat", cmd_cat, "write files to stdout" },
+    { "cp", cmd_cp, "copy to or from a disc (-r -v)" },
+    { "add", cmd_add, "copy files and directories into a disc (a new session on a write-once disc)" },
+    { "find", cmd_find, "find (-name PATTERN -type f|d|l -ls)" },
+    { "mkdir", cmd_mkdir, "make directories (-p)" },
+    { "rm", cmd_rm, "remove (-r -f)" },
+    { "rmdir", cmd_rmdir, "remove empty directories" },
+    { "mv", cmd_mv, "rename on a disc" },
+    { "df", cmd_df, "free space" },
+};
+
+static void usage(void)
+{
+    printf("udf26-tools %s: read and write a UDF disc or image without the kernel module or FUSE\n\n"
+           "usage: udf26-tools [-d DEVICE] COMMAND ARGS, or a symlink udf26-COMMAND to it\n\n", UDF_VERSION);
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++)
+        printf("  %-6s %s\n", cmds[i].name, cmds[i].what);
+    printf("\nA path on a disc: DEVICE:/PATH (/dev/sr0:/photos, disc.img:/), or ::/PATH for the device\n"
+           "of -d DEVICE or $UDF26_DEVICE (default /dev/sr0). Changes are written when the command ends.\n");
+}
+
+int main(int argc, char **argv)
+{
+    const char *b = strrchr(argv[0], '/');
+    b = b ? b + 1 : argv[0];
+    default_dev = getenv("UDF26_DEVICE");
+    if (!default_dev || !*default_dev)
+        default_dev = "/dev/sr0";
+
+    const char *cmd = NULL;
+    if (!strncmp(b, "udf26-", 6) && strcmp(b, "udf26-tools"))
+        cmd = b + 6;
+    else {
+        int i = 1;
+        while (i < argc && argv[i][0] == '-') {
+            if (!strcmp(argv[i], "-d") && i + 1 < argc) {
+                default_dev = argv[i + 1];
+                i += 2;
+            } else if (!strcmp(argv[i], "--version")) {
+                printf("udf26-tools %s\n", UDF_VERSION);
+                return 0;
+            } else {
+                usage();
+                return strcmp(argv[i], "-h") && strcmp(argv[i], "--help") ? 2 : 0;
+            }
+        }
+        if (i >= argc) {
+            usage();
+            return 2;
+        }
+        cmd = argv[i];
+        argv += i;
+        argc -= i;
+    }
+    /* -d DEVICE before the command's own options (udf26-ls -d disc.img -l) */
+    if (argc > 2 && !strcmp(argv[1], "-d")) {
+        default_dev = argv[2];
+        argv[2] = argv[0];
+        argv += 2;
+        argc -= 2;
+    }
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++)
+        if (!strcmp(cmd, cmds[i].name)) {
+            static char name[64];
+            snprintf(name, sizeof(name), "udf26-%s", cmds[i].name);
+            me = name;
+            optind = 1;
+            int rc = cmds[i].fn(argc, argv);
+            discs_close();
+            return rc == 2 ? 2 : failed ? 1 : rc;
+        }
+    fprintf(stderr, "udf26-tools: unknown command %s\n\n", cmd);
+    usage();
+    return 2;
+}

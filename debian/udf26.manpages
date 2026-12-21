@@ -6,3 +6,4 @@ man/udf-inspect.8
 man/fsck.udf26.8
 man/mount.udf26.8
 man/udf26top.8
+man/udf26-tools.8

@@ -38,7 +38,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 SBIN=/sbin
-BINS="udf26fs mkudf26 udf-drive udf-inspect"
+BINS="udf26fs mkudf26 udf-drive udf-inspect udf26-tools"
+TOOLS_CMDS="ls cat cp add find mkdir rm rmdir mv df"    # udf26-tools acts by the name it is called with
 ok()   { echo "  ok    $*"; }
 todo() { echo "  --    $*"; }
 die()  { echo "setup.sh: $*" >&2; exit 1; }
@@ -94,8 +95,10 @@ install_all() {
     local b
     install -d "$PREFIX/bin" "$PREFIX/share/man/man8"
     install -m 755 build/bin/udf26fs "$PREFIX/bin/"
-    for b in mkudf26 udf-drive udf-inspect; do install -m 755 "build/bin/tools/$b" "$PREFIX/bin/"; done
-    install -m 644 man/udf26fs.8 man/mkudf26.8 "$PREFIX/share/man/man8/"
+    for b in mkudf26 udf-drive udf-inspect udf26-tools; do install -m 755 "build/bin/tools/$b" "$PREFIX/bin/"; done
+    for b in $TOOLS_CMDS; do ln -sf udf26-tools "$PREFIX/bin/udf26-$b"; done
+    install -D -m 755 tools/mc/udf26 "$PREFIX/share/udf26/mc/udf26"
+    install -m 644 man/udf26fs.8 man/mkudf26.8 man/udf26-tools.8 "$PREFIX/share/man/man8/"
     install -m 755 tools/mount.udf26 "$SBIN/mount.udf26"
     install -m 755 tools/umount.udf26 "$SBIN/umount.fuse.udf26"
     install -m 755 build/bin/tools/fsck.udf26 "$SBIN/fsck.udf26"
@@ -116,6 +119,8 @@ install_all() {
 uninstall_all() {
     local b
     for b in $BINS; do rm -f "$PREFIX/bin/$b"; done
+    for b in $TOOLS_CMDS; do rm -f "$PREFIX/bin/udf26-$b"; done
+    rm -rf "$PREFIX/share/udf26/mc"
     rm -f "$PREFIX/share/man/man8/udf26fs.8" "$PREFIX/share/man/man8/mkudf26.8"
     [ "$(readlink "$SBIN/mount.udf" 2>/dev/null)" = mount.udf26 ] && rm -f "$SBIN/mount.udf"
     [ "$(readlink "$SBIN/fsck.udf" 2>/dev/null)" = fsck.udf26 ] && rm -f "$SBIN/fsck.udf"

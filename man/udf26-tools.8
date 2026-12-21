@@ -1,0 +1,119 @@
+.TH UDF26-TOOLS 8 "December 2026" "udf2.6-tools" "System Administration"
+.SH NAME
+udf26-tools, udf26-ls, udf26-cat, udf26-cp, udf26-add, udf26-find, udf26-mkdir, udf26-rm, udf26-rmdir, udf26-mv, udf26-df \- read and write a UDF disc or image without the kernel module or FUSE
+.SH SYNOPSIS
+.B udf26-tools
+[\fB\-d\fR \fIDEVICE\fR] \fICOMMAND\fR \fIARGS\fR
+.br
+.B udf26-ls
+[\fB\-laRdh\fR] [\fIPATH\fR...]
+.br
+.B udf26-cat
+\fIPATH\fR...
+.br
+.B udf26-cp
+[\fB\-rv\fR] \fISRC\fR... \fIDEST\fR
+.br
+.B udf26-add
+[\fB\-v\fR] \fIFILE\fR|\fIDIR\fR... [\fIPATH\fR]
+.br
+.B udf26-find
+[\fIPATH\fR] [\fB\-name\fR \fIPATTERN\fR] [\fB\-type\fR \fBf\fR|\fBd\fR|\fBl\fR] [\fB\-ls\fR]
+.br
+.B udf26-mkdir
+[\fB\-p\fR] \fIPATH\fR...
+.br
+.B udf26-rm
+[\fB\-rf\fR] \fIPATH\fR...
+.br
+.B udf26-rmdir
+\fIPATH\fR...
+.br
+.B udf26-mv
+\fIOLD\fR \fINEW\fR
+.br
+.B udf26-df
+[\fIDEVICE\fR...]
+.SH DESCRIPTION
+One program that reads and writes a UDF volume (a disc, a disk or an image)
+with the
+.BR udf26fs (8)
+engine, from user space: for systems where neither the kernel module nor
+FUSE reads the disc. It acts by the name it is called with; the
+\fBudf26-\fR\fICOMMAND\fR names are symbolic links to it. Called as
+\fBudf26-tools\fR, the command is its first argument.
+.PP
+A path on a disc is \fIDEVICE\fB:\fI/PATH\fR, where \fIDEVICE\fR is a device
+or an image that exists (\fB/dev/sr0:/photos\fR, \fBdisc.img:/\fR), or
+\fB::\fI/PATH\fR for the device given with \fB\-d\fR \fIDEVICE\fR or in
+\fBUDF26_DEVICE\fR. Any other argument is a local file.
+.PP
+What a command changes is written when it ends: the volume is closed as
+.BR udf26fs (8)
+closes it. On a write-once disc (BD-R, DVD-R, DVD+R, CD-R) each command that
+changes it records one more session.
+.SH COMMANDS
+.TP
+.B ls
+Lists directories: \fB\-l\fR long, \fB\-a\fR also names that start with a
+dot, \fB\-R\fR recursive, \fB\-d\fR a directory itself, \fB\-h\fR sizes in
+K, M, G. Without a path, the root of the default device.
+.TP
+.B cat
+Writes files to the standard output.
+.TP
+.B cp
+Copies files to or from a disc (\fB\-r\fR directories too, \fB\-v\fR names
+each). With several sources, \fIDEST\fR is a directory. Times are kept.
+Between two discs it works too; within one disc, not yet.
+.TP
+.B add
+Copies files and directories into a disc: into \fIPATH\fR if the last
+argument is a path on a disc, else into the root of the default device.
+.TP
+.B find
+Prints the paths under \fIPATH\fR (default: the root of the default device)
+whose name matches \fIPATTERN\fR (a shell pattern) and of the type asked;
+\fB\-ls\fR prints them as \fBls \-l\fR does.
+.TP
+.B mkdir
+Makes directories (\fB\-p\fR: the missing parents too).
+.TP
+.B rm
+Removes files (\fB\-r\fR directories with what they hold, \fB\-f\fR no error
+if it is not there).
+.TP
+.B rmdir
+Removes empty directories.
+.TP
+.B mv
+Renames or moves within one disc.
+.TP
+.B df
+Size, used and free space.
+.SH MIDNIGHT COMMANDER
+\fB/usr/share/udf26/mc/udf26\fR is an extfs helper for
+.BR mc (1):
+copied, executable, to \fB~/.local/share/mc/extfs.d/udf26\fR, \fBcd
+disc.img/udf26://\fR (or \fBcd /dev/sr0/udf26://\fR) opens a disc as a
+directory, to copy files in and out, make and remove directories.
+.SH ENVIRONMENT
+.TP
+.B UDF26_DEVICE
+The device for \fB::\fR paths (default \fB/dev/sr0\fR).
+.SH EXIT STATUS
+0 if everything went well, 1 if something failed, 2 for a usage error.
+.SH EXAMPLES
+.nf
+udf26-add photos/ /dev/sr0:/2026
+udf26-ls -lh /dev/sr0:/2026/photos
+udf26-cp -r /dev/sr0:/2026/photos copy/
+UDF26_DEVICE=disc.img udf26-find -name '*.jpg'
+.fi
+.SH SEE ALSO
+.BR udf26fs (8),
+.BR mkudf26 (8),
+.BR fsck.udf26 (8),
+.BR udf-drive (8)
+.SH LICENSE
+GPL-3.0.

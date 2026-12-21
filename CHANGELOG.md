@@ -11,6 +11,14 @@
   it read, the last written block (7 blocks short besides, as for a CD) and
   the multi-session ioctls, which some of its versions refuse on a DVD-R. The
   module asks the drive where the recording ends and reads the disc itself.
+- **New: `udf26-tools`**, to read and write a UDF disc or image from user
+  space, without the kernel module or FUSE (where neither reads the disc). One
+  program that acts by the name it is called with: `udf26-ls`, `udf26-cat`,
+  `udf26-cp`, `udf26-add`, `udf26-find`, `udf26-mkdir`, `udf26-rm`,
+  `udf26-rmdir`, `udf26-mv`, `udf26-df`. Paths on the disc as in mtools
+  (`/dev/sr0:/photos`, or `::/photos` with `$UDF26_DEVICE`). On a write-once
+  disc each command that changes it records one more session. With an extfs
+  helper for Midnight Commander (`share/udf26/mc/udf26`).
 - **32-bit Windows (`udf26.sys`) reads every session of a write-once disc**
   (DVD-R, DVD+R, BD-R, CD-R). Windows gives the size of the first session
   only, so the driver found the first session's allocation table and none of

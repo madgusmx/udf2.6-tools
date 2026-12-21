@@ -1,0 +1,25 @@
+#!/bin/sh
+# udf26 - Midnight Commander extfs helper: a UDF disc or image as a directory,
+# through udf26-tools (no kernel module, no FUSE). Install it as
+# ~/.local/share/mc/extfs.d/udf26 (executable), then in mc:
+#
+#   cd disc.img/udf26://        an image
+#   cd /dev/sr0/udf26://        a disc (read and written when mc leaves it)
+#
+# On a write-once disc each change mc makes is one more session: copy many
+# files at once, or use udf26-add.
+#
+# Part of udf2.6-tools. License: GPL-3.0.
+
+T=${UDF26_TOOLS:-udf26-tools}
+a=$2
+
+case "$1" in
+list)    "$T" -d "$a" find ::/ -ls | sed -n 's| ::/\(..*\)$| \1|p' ;;
+copyout) "$T" -d "$a" cp "::/$3" "$4" ;;
+copyin)  "$T" -d "$a" cp "$4" "::/$3" ;;
+rm)      "$T" -d "$a" rm "::/$3" ;;
+mkdir)   "$T" -d "$a" mkdir "::/$3" ;;
+rmdir)   "$T" -d "$a" rmdir "::/$3" ;;
+*)       exit 1 ;;
+esac

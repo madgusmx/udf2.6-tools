@@ -20,7 +20,7 @@ build_programs() {
         exit 1
     fi
     mkdir -p /usr/lib/udf26/bin
-    for p in tools/mkudf26 tools/udf-drive tools/udf-inspect tools/udf26-unlock tools/udf26top tools/fsck.udf26; do
+    for p in tools/mkudf26 tools/udf-drive tools/udf-inspect tools/udf26-unlock tools/udf26top tools/fsck.udf26 tools/udf26-tools; do
         install -m 755 -s "$work/bin/$p" /usr/lib/udf26/bin/
     done
     if [ -x "$work/bin/udf26fs" ]; then
@@ -35,7 +35,7 @@ NOFUSE
         chmod 755 /usr/lib/udf26/bin/udf26fs
     fi
     rm -rf "$work/obj"
-    echo "udf26: programs built: udf26fs, mkudf26, udf-drive, udf-inspect, udf26-unlock (mount.udf26), udf26top, fsck.udf26"
+    echo "udf26: programs built: udf26fs, mkudf26, udf-drive, udf-inspect, udf26-unlock (mount.udf26), udf26top, fsck.udf26, udf26-tools"
 }
 
 # The package's own apt repository (as browsers' packages do), for updates:

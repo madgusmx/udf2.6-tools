@@ -440,6 +440,28 @@ echo 128 | sudo tee /sys/block/sr0/queue/max_sectors_kb
 # ACTION=="add|change", KERNEL=="sr[0-9]*", ATTR{queue/max_sectors_kb}="128"
 ```
 
+### Without the module or FUSE: udf26-tools
+
+Where neither the kernel module nor FUSE reads the disc (a write-once disc of
+many sessions on an old kernel, a system without FUSE), `udf26-tools` reads
+and writes it from user space with the udf26fs engine. One program, called by
+the names `udf26-ls`, `udf26-cat`, `udf26-cp`, `udf26-add`, `udf26-find`,
+`udf26-mkdir`, `udf26-rm`, `udf26-rmdir`, `udf26-mv` and `udf26-df` (symbolic
+links to it). A path on the disc is `DEVICE:/PATH`, or `::/PATH` for the
+device in `$UDF26_DEVICE` (default `/dev/sr0`), as in mtools:
+
+```bash
+udf26-add photos/ /dev/sr0:/2026          # on a write-once disc: one more session
+udf26-ls -lh /dev/sr0:/2026/photos
+udf26-cp -r /dev/sr0:/2026/photos copy/
+UDF26_DEVICE=disc.img udf26-find -name '*.jpg'
+```
+
+Changes are written when each command ends. For Midnight Commander,
+`/usr/share/udf26/mc/udf26` (or `PREFIX/share/udf26/mc/udf26`) is an extfs
+helper: copied to `~/.local/share/mc/extfs.d/udf26`, `cd /dev/sr0/udf26://`
+opens the disc as a directory. See `man udf26-tools`.
+
 ## Tests
 
 The unit tests run on the host and touch only image files: nothing is

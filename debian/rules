@@ -17,8 +17,11 @@ override_dh_auto_install:
 	rm -f $(SRC)/kernel/*.o $(SRC)/kernel/*.ko $(SRC)/kernel/*.mod* $(SRC)/kernel/core/*.o \
 		$(SRC)/kernel/modules.order $(SRC)/kernel/Module.symvers
 	install -d debian/udf26/usr/bin debian/udf26/usr/sbin
-	for p in udf26fs mkudf26 udf-drive udf-inspect udf26-unlock udf26top; do \
+	for p in udf26fs mkudf26 udf-drive udf-inspect udf26-unlock udf26top udf26-tools; do \
 		ln -s ../lib/udf26/bin/$$p debian/udf26/usr/bin/$$p; done
+	for c in ls cat cp add find mkdir rm rmdir mv df; do \
+		ln -s udf26-tools debian/udf26/usr/bin/udf26-$$c; done
+	install -D -m 755 tools/mc/udf26 debian/udf26/usr/share/udf26/mc/udf26
 	ln -s ../lib/udf26/bin/udf26-unlock debian/udf26/usr/sbin/mount.udf26
 	ln -s ../lib/udf26/bin/mkudf26 debian/udf26/usr/sbin/mkfs.udf26
 	ln -s ../lib/udf26/bin/fsck.udf26 debian/udf26/usr/sbin/fsck.udf26

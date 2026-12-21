@@ -132,6 +132,9 @@ UDF26FS := $(BIN_DIR)/udf26fs
 TOOL_SRCS := $(wildcard $(TOOL_DIR)/*.c)
 TOOL_BINS := $(patsubst $(TOOL_DIR)/%.c,$(BIN_DIR)/tools/%,$(TOOL_SRCS))
 
+# The names udf26-tools answers to (symlinks udf26-NAME)
+UDF26_TOOLS_CMDS := ls cat cp add find mkdir rm rmdir mv df
+
 # Test sources
 TEST_SRCS := $(wildcard $(TEST_DIR)/unit/*.c) $(wildcard $(TEST_DIR)/integration/*.c)
 TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/tests/%,$(TEST_SRCS))
@@ -181,6 +184,12 @@ $(BIN_DIR)/tools/fsck.udf26: $(TOOL_DIR)/fsck.udf26.c $(FS_OBJS) $(CORE_OBJS)
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools $(@D)
 	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
+
+# udf26-tools (ls, cp, add... by the name it is called with) works through the file system layer too
+$(BIN_DIR)/tools/udf26-tools: $(TOOL_DIR)/udf26-tools.c $(FS_OBJS) $(CORE_OBJS)
+	$(ECHO) "  LD      $@"
+	$(Q)mkdir -p $(OBJ_DIR)/tools $(@D)
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/udf26-tools.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
 
 # mkudf26 (formatter) and udf-inspect (volume dump) link only the new core
 $(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS)
@@ -245,6 +254,8 @@ install: all
 	$(Q)ln -sf $(BINDIR)/mkudf26 $(DESTDIR)/sbin/mkfs.udf26
 	$(Q)# fsck(8) runs fsck.udf26
 	$(Q)ln -sf $(BINDIR)/fsck.udf26 $(DESTDIR)/sbin/fsck.udf26
+	$(Q)# udf26-tools acts by the name it is called with
+	$(Q)for c in $(UDF26_TOOLS_CMDS); do ln -sf udf26-tools $(BINDIR)/udf26-$$c; done
 	$(Q)$(INSTALL) -d $(PREFIX)/share/man/man8
 	$(Q)$(INSTALL) -m 644 man/*.8 $(PREFIX)/share/man/man8/
 	$(Q)$(INSTALL) -d $(DOCDIR)
@@ -259,6 +270,7 @@ uninstall:
 		rm -f $(BINDIR)/$$(basename $$tool); \
 	done
 	$(Q)rm -f $(DESTDIR)/sbin/mount.udf26 $(DESTDIR)/sbin/mkfs.udf26 $(DESTDIR)/sbin/fsck.udf26
+	$(Q)for c in $(UDF26_TOOLS_CMDS); do rm -f $(BINDIR)/udf26-$$c; done
 	$(Q)rm -f $(PREFIX)/share/man/man8/mkudf26.8 $(PREFIX)/share/man/man8/udf26fs.8 $(PREFIX)/share/man/man8/udf26-unlock.8 \
 		$(PREFIX)/share/man/man8/udf26top.8 $(PREFIX)/share/man/man8/fsck.udf26.8
 	$(Q)rm -rf $(DOCDIR)
