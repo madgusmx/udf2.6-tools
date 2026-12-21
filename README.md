@@ -238,20 +238,20 @@ module and `fsck.udf26`:
 | System | BD-RE | DVD-RW | DVD+RW | DVD-RAM | CD-RW | BD-R | DVD-R | DVD+R | CD-R |
 |--------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Debian 13 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 12 to 7 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | 🟠 |
-| Debian 6 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | 🟠 |
-| Debian 5 and 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | 🔜 | ✅ | ✅ | 🟠 |
-| Debian 3.1 | ✅ | ✅ | ❌ | ❌ | ✅ | 🔜 | ⚡ | ⚡ | 🔜 |
-| Kali rolling | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 |
-| openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 |
-| SuSE 9.3 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔜 |
-| SuSE 9.1 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔜 |
-| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ⚡ | ⚡ | 🔜 |
-| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ⚡ | ⚡ | 🔜 |
-| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ⚡ | ⚡ | 🔜 |
-| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ⚡ | ⚡ | 🔜 |
-| Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | 🔜 |
-| Windows 10 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | 🔜 |
+| Debian 12 to 7 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Debian 6 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Debian 5 and 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Debian 3.1 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | ⚡ |
+| Kali rolling | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SuSE 9.3 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
+| SuSE 9.1 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
+| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
+| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
+| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
+| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | ⚡ | ⚡ | ❌ |
+| Windows 11 (64-bit) | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | ✅ | 🔜 |
+| Windows 10 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | ✅ | 🔜 |
 | Windows 10 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 7 (64-bit, WinFsp) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 7 (32-bit, own driver) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
@@ -265,9 +265,9 @@ The ❌: on Linux 2.6.4 to 2.6.11 (Debian 3.1, SuSE 9.1 and 9.3) the kernel
 reports a read error near the start of a DVD+RW or DVD-RAM, outside what the
 test writes, which reads back the same.
 
-The 🟠: the kernel module does not mount a CD-R of several sessions in a drive
-that gives a wrong size for it (Samsung SE-506CB); `udf26fs` and `fsck.udf26`
-read it.
+The ❌ in CD-R: on Linux 2.6.4 to 2.6.11 and on Linux 2.4 the kernel module
+does not find the volume on a CD-R of many sessions in a drive that gives a
+wrong size for it (Samsung SE-506CB), which newer kernels read.
 
 BD-R, DVD-R, DVD+R and CD-R are written by `udf26fs`; the kernel module only
 reads them. Where there is no FUSE for it (SuSE 9.3 and older, Debian 3.1),
