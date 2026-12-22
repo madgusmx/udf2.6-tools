@@ -246,8 +246,8 @@ module and `fsck.udf26`:
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SuSE 9.3 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | SuSE 9.1 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
-| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
+| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ⚠️ |
+| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ⚠️ |
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
 | Windows 11 (64-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -269,6 +269,11 @@ The ❌ in CD-R: on Linux 2.4 the kernel module does not find the volume on a
 CD-R of many sessions in a drive that gives a wrong size for it (Samsung
 SE-506CB), which newer kernels read; on Linux 2.6.4 to 2.6.11 the same
 happens, and there `udf26-tools` reads and writes that disc (🔧).
+
+The ⚠️ in CD-R (SuSE 9.0 and 8.2): `udf26-tools` reads every session of that
+disc and adds one, which reads back right elsewhere; then the drive, on USB,
+is gone from the system until it is plugged in again. On SuSE 8.1, 8.0 and 7.3
+it goes sooner. Being looked into, with another drive.
 
 BD-R, DVD-R, DVD+R and CD-R are written by `udf26fs`; the kernel module only
 reads them. Where there is no FUSE for it (SuSE 9.3 and older, Debian 3.1),
