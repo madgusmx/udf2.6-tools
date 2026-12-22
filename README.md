@@ -273,7 +273,8 @@ happens, and there `udf26-tools` reads and writes that disc (🔧).
 The ⚠️ in CD-R (SuSE 9.0 and 8.2): `udf26-tools` reads every session of that
 disc and adds one, which reads back right elsewhere; then the drive, on USB,
 is gone from the system until it is plugged in again. On SuSE 8.1, 8.0 and 7.3
-it goes sooner. Being looked into, with another drive.
+too, with two drives of different makers: Linux 2.4 lets go of the drive
+after a session is written. Being looked into.
 
 BD-R, DVD-R, DVD+R and CD-R are written by `udf26fs`; the kernel module only
 reads them. Where there is no FUSE for it (SuSE 9.3 and older, Debian 3.1),
