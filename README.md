@@ -98,9 +98,9 @@ Anywhere else, build from source (see [Building](#building)).
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Debian 13 on ARM, 64-bit (as a Raspberry Pi) | 6.12 | ✅ | ➖ | ✅ | ✅ | 🔜 | tested on images and the package installed, on an emulated machine with 512 MB, with memory pages of 4 KB and of 16 KB (Raspberry Pi 5); Raspberry Pi OS and a real one: not tried yet |
 | Other distributions | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2 or later, or 2.5 to 2.9) |
-| Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with DVD-RW and BD-RE (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
-| Windows 10 | | ✅ | ✅ | ✅ | ✅ | 🔜 | 64-bit: works, tested on images (VM, version 1803); 32-bit: the driver of 7 and XP, tested on disks (VM, 22H2) |
-| Windows 7 | | ✅ | ✅ | ✅ | ✅ | 🔜 | tested on disks (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
+| Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with every kind of disc (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
+| Windows 10 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit on WinFsp; 32-bit: the driver of 7 and XP, write-once discs written with udf26-tools |
+| Windows 7 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
 | Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, DVD+RW and BD-RE (VM, drives on USB; IDE not tested yet) |
 | Windows ME | | ➖ | ⬜ | ➖ | 🔨 | 🔜 | the driver of 98 and 95; not tried on ME |
 | Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; tested with DVD+RW and BD-RE (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
@@ -250,11 +250,11 @@ module and `fsck.udf26`:
 | SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ⚠️ |
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
-| Windows 11 (64-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Windows 10 (64-bit, WinFsp) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Windows 10 (32-bit, own driver) | ✅ | ✅ | 🔜 | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| Windows 7 (64-bit, WinFsp) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Windows 7 (32-bit, own driver) | ✅ | ✅ | 🔜 | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
+| Windows 11 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Windows 10 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
+| Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | Windows XP | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 98 | ✅ | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 95 | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
