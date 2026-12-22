@@ -259,6 +259,25 @@ static int blank_or_format(const char *path, bool format, bool full)
     bool dvdrw = !err && (m.profile == MMC_PROF_DVD_RW_RO || m.profile == MMC_PROF_DVD_RW_SEQ);
     if (!err && format && !full && m.profile == MMC_PROF_BD_RE)
         return format_bd(fd, path, m.spare_areas);
+    if (!err && format && m.profile == MMC_PROF_DVD_PLUS_RW) {
+        if (m.writable) {
+            printf("%s: this DVD+RW is formatted already: mkudf26 next\n", path);
+            close(fd);
+            return 0;
+        }
+        uint8_t sp[3] = { 0 };
+        printf("%s: DVD+RW never formatted: formatting (26h; the drive finishes in the background)...\n", path);
+        fflush(stdout);
+        int e = udf_mmc_format_dvdplusrw(fd, sp);
+        close(fd);
+        if (e) {
+            fprintf(stderr, "udf-drive: %s: failed: %s (drive sense %02X/%02X/%02X)\n", path, strerror(-e), sp[0],
+                    sp[1], sp[2]);
+            return 1;
+        }
+        printf("%s: formatting in the background: it can be written now (mkudf26 next)\n", path);
+        return 0;
+    }
     if (!err && format && !full && m.profile == MMC_PROF_DVD_RW_SEQ) {
         uint8_t sq[3] = { 0 };
         double tq = mono();
@@ -281,7 +300,7 @@ static int blank_or_format(const char *path, bool format, bool full)
     /* blank: CD-RW, or a DVD-RW (a minimal blank leaves it in sequential mode) */
     if (err || (m.profile != MMC_PROF_CD_RW && !((full || !format) && dvdrw))) {
         fprintf(stderr, "udf-drive: %s: not a %s\n", path,
-                (full || !format) ? "CD-RW or DVD-RW" : "CD-RW, BD-RE or sequential DVD-RW");
+                (full || !format) ? "CD-RW or DVD-RW" : "CD-RW, DVD+RW, BD-RE or sequential DVD-RW");
         close(fd);
         return 1;
     }

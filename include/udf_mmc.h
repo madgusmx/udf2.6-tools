@@ -162,6 +162,11 @@ int udf_mmc_format_packets(int fd, uint32_t packet, uint8_t sense[3]);
  * written in order from then on, extended as it fills. ERASES the disc. */
 int udf_mmc_format_dvdrw_quick(int fd, uint8_t sense[3]);
 
+/* A DVD+RW never formatted: FORMAT UNIT 26h, Immed (as dvd+rw-format does). The
+ * drive formats in the background and takes writes meanwhile: this returns
+ * once it has begun (seconds). ERASES the disc. */
+int udf_mmc_format_dvdplusrw(int fd, uint8_t sense[3]);
+
 /* BD-RE: FORMAT UNIT 31h, the whole capacity without spare areas and
  * without certification (quick; the drive no longer verifies each write:
  * the driver does). ERASES the disc. *blocks receives the new capacity. */

@@ -500,6 +500,17 @@ int udf_mmc_format_dvdrw_quick(int fd, uint8_t sense[3])
     return err ? err : udf_mmc_wait_ready(fd, 3600, sense);
 }
 
+int udf_mmc_format_dvdplusrw(int fd, uint8_t sense[3])
+{
+    /* as dvd+rw-format does: Immed, number of blocks all ones, type 26h; the
+     * drive goes on formatting in the background and takes writes meanwhile,
+     * so only the start is waited for */
+    uint8_t par[12] = { 0, 0x02, 0, 8, 0xFF, 0xFF, 0xFF, 0xFF, 0x26 << 2, 0, 0, 0 };
+    uint8_t cdb[6] = { 0x04, 0x11, 0, 0, 0, 0 };
+    int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 2, par, sizeof(par), MMC_TIMEOUT, sense);
+    return err ? err : udf_mmc_wait_ready(fd, 300, sense);
+}
+
 int udf_mmc_format_bd_nospare(int fd, uint32_t *blocks, uint8_t sense[3])
 {
     /* MMC-5 FORMAT UNIT, format type 31h: the largest size offered */

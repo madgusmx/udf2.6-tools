@@ -33,6 +33,11 @@
   what is copied in waits, shown with the disc, until Enter on
   `COMMAND\BURN` records it as one session, as in Midnight Commander
   (`DISCARD`, `README`, `CLOSE\YES-CLOSE-THE-SESSION`).
+- **A DVD+RW never formatted is formatted by `mkudf26` itself** (and by
+  `udf-drive --format`): FORMAT UNIT 26h, which the drive finishes in the
+  background while it writes, so nothing waits for it (2 min 46 s, surface
+  check included, on a new disc). It refused before ("DVD+RW is not
+  formatted").
 - **32-bit Windows (`udf26.sys`) reads every session of a write-once disc**
   (DVD-R, DVD+R, BD-R, CD-R). Windows gives the size of the first session
   only, so the driver found the first session's allocation table and none of

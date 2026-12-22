@@ -2096,6 +2096,21 @@ int udf_dev_remove_spare(const char *path, const char *who)
         fprintf(stderr, "%s: %s: quick-formatted to restricted overwrite\n", who, path);
         return 1;
     }
+    if (m.profile == MMC_PROF_DVD_PLUS_RW && !m.writable) {
+        fprintf(stderr, "%s: %s: this DVD+RW was never formatted: it is formatted now (the drive finishes\n"
+                        "  in the background while it writes).\n", who, path);
+        uint8_t sk[3] = { 0 };
+        int err = udf_mmc_format_dvdplusrw(fd, sk);
+        bool ok = !err && !udf_mmc_probe(fd, &m) && m.writable;
+        close(fd);
+        if (!ok) {
+            fprintf(stderr, "%s: %s: the format did not start: %s (drive sense %02X/%02X/%02X)\n", who, path,
+                    err ? strerror(-err) : "the drive still says it is not formatted", sk[0], sk[1], sk[2]);
+            return err ? err : -EIO;
+        }
+        fprintf(stderr, "%s: %s: formatting in the background: it can be written now\n", who, path);
+        return 1;
+    }
     if (!m.spare_areas) {
         close(fd);
         return 0;

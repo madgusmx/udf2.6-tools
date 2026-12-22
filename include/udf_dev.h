@@ -298,7 +298,8 @@ int udf_dev_eject(const char *path);
  * with spare areas (the drive's defect table) is formatted without them
  * (31h: the driver verifies every write and sets damaged zones aside
  * itself, at twice the speed); a DVD-RW in sequential mode is
- * quick-formatted to restricted overwrite (15h). ERASES the disc. Returns 1 when
+ * quick-formatted to restricted overwrite (15h); a DVD+RW never formatted gets
+ * its first format (26h, finished by the drive in the background). ERASES the disc. Returns 1 when
  * it formatted, 0 when there was nothing to do, a negative errno on
  * failure. Afterwards udf_dev_spare_done() must run once the disc is no
  * longer used.
