@@ -21,7 +21,7 @@
   links (a read-only medium): `udf26-tools --command cp ...`. With an extfs
   helper for Midnight Commander, installed where mc looks for it: `cd
   /dev/sr0/udf26://`. On a write-once disc what mc copies in waits and is
-  recorded as one session with `COMMAND/BURN` (`DISCARD`, `CLOSE/YES-CLOSE-THE-DISC`).
+  recorded as one session with `COMMAND/BURN` (`DISCARD`, `CLOSE/YES-CLOSE-THE-SESSION`).
   On Windows too (`udf26-tools.exe`, in both installers): the disc is the
   letter of its drive (`udf26-tools add C:\photos E:\`), so 32-bit Windows
   and XP, whose driver only reads write-once discs, write them with it.

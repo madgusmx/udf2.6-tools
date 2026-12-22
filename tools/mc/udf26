@@ -15,9 +15,10 @@
 #
 #   COMMAND/BURN       record all that waits as one session
 #   COMMAND/DISCARD    forget what waits
-#   COMMAND/CLOSE/YES-CLOSE-THE-DISC
-#                      close the disc: no more sessions (a disc in a drive;
-#                      two steps, as it cannot be undone)
+#   COMMAND/CLOSE/YES-CLOSE-THE-SESSION
+#                      close the track and the session, so that every system
+#                      reads the disc; more sessions can follow (a disc in a drive;
+#                      two steps: it takes space on the disc)
 #   COMMAND/README     a line on each (F3)
 #
 # Until BURN nothing is on the disc; what waits stays between mc sessions.
@@ -48,8 +49,9 @@ readme() {
         "udf26 - write-once disc: what is copied in waits until BURN." "" \
         "BURN      Record all that waits as one session." \
         "DISCARD   Forget what waits. Nothing is recorded." \
-        "CLOSE/    Close the disc: no more sessions. Cannot be undone:" \
-        "          Enter on CLOSE/YES-CLOSE-THE-DISC. To cancel, just leave." \
+        "CLOSE/    Close the session: every system (a player too) reads the disc." \
+        "          More sessions can follow; each close takes some space." \
+        "          Enter on CLOSE/YES-CLOSE-THE-SESSION. To cancel, just leave." \
         "README    This text." "" \
         "Enter on a command runs it."
 }
@@ -70,7 +72,7 @@ list)
         echo "-rwxr-xr-x   1 0 0 0 $now $C/BURN"         # (always: mc keeps the first listing)
         echo "-rwxr-xr-x   1 0 0 0 $now $C/DISCARD"
         echo "-r--r--r--   1 0 0 $(readme | wc -c | tr -d ' ') $now $C/README"
-        [ -b "$a" ] && { echo "dr-xr-xr-x   1 0 0 0 $now $C/CLOSE"; echo "-rwxr-xr-x   1 0 0 0 $now $C/CLOSE/YES-CLOSE-THE-DISC"; }
+        [ -b "$a" ] && { echo "dr-xr-xr-x   1 0 0 0 $now $C/CLOSE"; echo "-rwxr-xr-x   1 0 0 0 $now $C/CLOSE/YES-CLOSE-THE-SESSION"; }
     fi
     ;;
 copyout)
@@ -104,9 +106,9 @@ run)
             { echo "udf26: the session was not burnt; what waits is still in $st"; exit 1; } ;;
     "$C/DISCARD")
         rm -rf "$st" && echo "udf26: what waited is forgotten" ;;
-    "$C/CLOSE/YES-CLOSE-THE-DISC")
+    "$C/CLOSE/YES-CLOSE-THE-SESSION")
         staged && { echo "udf26: something waits: BURN or DISCARD it first"; exit 1; }
-        echo "udf26: closing $a: no more sessions can be added ..."
+        echo "udf26: closing the session on $a (more can follow) ..."
         "${UDF_DRIVE:-udf-drive}" --close "$a" && echo "udf26: closed" ;;
     *)
         exit 1 ;;
