@@ -94,7 +94,7 @@ Anywhere else, build from source (see [Building](#building)).
 | SuSE 8.0 | 2.4.18 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, drive on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
 | SuSE 7.3 | 2.4.10 | ➖ | ✅ | ➖ | ✅ | ✅ | after version 0.5.23; tested (VMs; DVD-RW and CD-RW, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
 | SuSE 7.2 to 5 (Linux 2.4, 2.2, 2.0) | | ➖ | 🔜 | ➖ | 🔜 | 🔜 | next |
-| Kali rolling | 7.2 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested |
+| Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Debian 13 on ARM, 64-bit (as a Raspberry Pi) | 6.12 | ✅ | ➖ | ✅ | ✅ | 🔜 | tested on images and the package installed, on an emulated machine with 512 MB, with memory pages of 4 KB and of 16 KB (Raspberry Pi 5); Raspberry Pi OS and a real one: not tried yet |
 | Other distributions | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2 or later, or 2.5 to 2.9) |
