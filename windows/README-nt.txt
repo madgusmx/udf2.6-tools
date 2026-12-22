@@ -47,6 +47,13 @@ it adds one session:
 Close what is open on the disc first: Windows lets go of it while it is
 written and opens it again after. An image is named as disc.img:\PATH.
 
+Total Commander: udf26-tc.zip, here, is a plugin for it; open the zip in
+Total Commander and it installs it. Then Network Neighborhood (\\\) has
+"UDF discs", a directory for each CD, DVD or BD drive, read and written
+without the driver. On a write-once disc what is copied in waits, shown with
+the disc, until Enter on COMMAND\BURN records it as one session;
+COMMAND\README (F3) tells the rest.
+
 The right button on a drive also has "Check and repair UDF" and "Format as
 UDF" (2.60, 2.50 or 2.01).
 

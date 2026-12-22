@@ -1,0 +1,5 @@
+[plugininstall]
+description=UDF discs: read and write UDF 2.01 to 2.60 discs in the optical drives (udf2.6-tools)
+type=wfx
+file=udf26.wfx
+defaultdir=udf26

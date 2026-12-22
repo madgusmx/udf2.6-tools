@@ -25,6 +25,14 @@
   On Windows too (`udf26-tools.exe`, in both installers): the disc is the
   letter of its drive (`udf26-tools add C:\photos E:\`), so 32-bit Windows
   and XP, whose driver only reads write-once discs, write them with it.
+- **New: a plugin for Total Commander** (`udf26.wfx`, `udf26.wfx64`, in
+  `udf26-tc.zip` in both Windows installers: open the zip in Total Commander
+  and it installs it). Network Neighborhood has "UDF discs", a directory for
+  each CD, DVD or BD drive, read and written without a driver. A rewritable
+  disc is written when each copy, move or delete ends; on a write-once disc
+  what is copied in waits, shown with the disc, until Enter on
+  `COMMAND\BURN` records it as one session, as in Midnight Commander
+  (`DISCARD`, `README`, `CLOSE\YES-CLOSE-THE-SESSION`).
 - **32-bit Windows (`udf26.sys`) reads every session of a write-once disc**
   (DVD-R, DVD+R, BD-R, CD-R). Windows gives the size of the first session
   only, so the driver found the first session's allocation table and none of

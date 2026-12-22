@@ -477,6 +477,12 @@ then it is recorded as one session; `COMMAND/DISCARD` forgets it and
 in `/usr/share/udf26/mc/udf26`: copy it to `~/.local/share/mc/extfs.d/`. See
 `man udf26-tools`.
 
+On Windows the same program is `udf26-tools.exe` (the disc is the letter of
+its drive: `udf26-tools add C:\photos E:\`), and `udf26-tc.zip`, in both
+installers, is a plugin for Total Commander: open the zip in Total Commander
+and it installs it; Network Neighborhood then has "UDF discs", with the same
+`COMMAND` folder on a write-once disc.
+
 ## Tests
 
 The unit tests run on the host and touch only image files: nothing is
