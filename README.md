@@ -94,7 +94,7 @@ Anywhere else, build from source (see [Building](#building)).
 | SuSE 8.0 | 2.4.18 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, drive on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
 | SuSE 7.3 | 2.4.10 | ➖ | ✅ | ➖ | ✅ | ✅ | after version 0.5.23; tested (VMs; DVD-RW and CD-RW, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
 | SuSE 7.2 to 5 (Linux 2.4, 2.2, 2.0) | | ➖ | 🔜 | ➖ | 🔜 | 🔜 | next |
-| Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
+| Kali rolling | 7.2 | ✅ | ✅ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Debian 13 on ARM, 64-bit (as a Raspberry Pi) | 6.12 | ✅ | ➖ | ✅ | ✅ | 🔜 | tested on images and the package installed, on an emulated machine with 512 MB, with memory pages of 4 KB and of 16 KB (Raspberry Pi 5); Raspberry Pi OS and a real one: not tried yet |
 | Other distributions | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2 or later, or 2.5 to 2.9) |
@@ -238,14 +238,14 @@ module and `fsck.udf26`:
 | System | BD-RE | DVD-RW | DVD+RW | DVD-RAM | CD-RW | BD-R | DVD-R | DVD+R | CD-R |
 |--------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | Debian 13 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 12 to 7 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 6 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 5 and 4 (64-bit and 32-bit) | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 3.1 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| Kali rolling | ✅ | ✅ | 🔜 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Debian 12 to 7 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Debian 6 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Debian 5 and 4 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Debian 3.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
+| Kali rolling | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SuSE 9.3 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| SuSE 9.1 | ✅ | ✅ | ❌ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
+| SuSE 9.3 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
+| SuSE 9.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ⚠️ |
 | SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ⚠️ |
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
@@ -262,8 +262,9 @@ module and `fsck.udf26`:
 ✅ passed with a real disc: `udf26fs`, the kernel module and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the kernel driver (the Linux module, or `udf26.sys` on 32-bit Windows) and `fsck.udf26`; there is no `udf26fs` there, so it only reads · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it.
 
 The ❌: on Linux 2.6.4 to 2.6.11 (Debian 3.1, SuSE 9.1 and 9.3) the kernel
-reports a read error near the start of a DVD+RW or DVD-RAM, outside what the
-test writes, which reads back the same.
+reports a read error near the start of a DVD-RAM, outside what the test
+writes, which reads back the same. (DVD+RW passes there: the error seen on it
+came from a worn disc.)
 
 The ❌ in CD-R: on Linux 2.4 the kernel module does not find the volume on a
 CD-R of many sessions in a drive that gives a wrong size for it (Samsung
