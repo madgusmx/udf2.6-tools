@@ -22,6 +22,9 @@
   helper for Midnight Commander, installed where mc looks for it: `cd
   /dev/sr0/udf26://`. On a write-once disc what mc copies in waits and is
   recorded as one session with `COMMAND/BURN` (`DISCARD`, `CLOSE/YES-CLOSE-THE-DISC`).
+  On Windows too (`udf26-tools.exe`, in both installers): the disc is the
+  letter of its drive (`udf26-tools add C:\photos E:\`), so 32-bit Windows
+  and XP, whose driver only reads write-once discs, write them with it.
 - **32-bit Windows (`udf26.sys`) reads every session of a write-once disc**
   (DVD-R, DVD+R, BD-R, CD-R). Windows gives the size of the first session
   only, so the driver found the first session's allocation table and none of

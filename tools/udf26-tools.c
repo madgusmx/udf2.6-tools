@@ -35,7 +35,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifndef _WIN32
 #include <fnmatch.h>
+#endif
 #include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -48,6 +50,58 @@
 #include <unistd.h>
 
 #include "udf_fs.h"
+
+#ifdef _WIN32
+/* fnmatch for -name: * ? and [...] (no flags) */
+static int fnmatch(const char *p, const char *s, int flags)
+{
+    (void)flags;
+    for (; *p; p++, s++) {
+        if (*p == '*') {
+            while (p[1] == '*')
+                p++;
+            for (const char *t = s;; t++) {
+                if (!fnmatch(p + 1, t, 0))
+                    return 0;
+                if (!*t)
+                    return 1;
+            }
+        }
+        if (!*s)
+            return 1;
+        if (*p == '?')
+            continue;
+        if (*p == '[') {
+            const char *q = p + 1;
+            bool neg = *q == '!' || *q == '^', ok = false;
+            if (neg)
+                q++;
+            for (; *q && (*q != ']' || q == p + 1 + neg); q++)
+                if (q[1] == '-' && q[2] && q[2] != ']') {
+                    ok |= tolower((unsigned char)*s) >= tolower((unsigned char)*q) &&
+                          tolower((unsigned char)*s) <= tolower((unsigned char)q[2]);
+                    q += 2;
+                } else
+                    ok |= tolower((unsigned char)*s) == tolower((unsigned char)*q);
+            if (!*q || ok == neg)
+                return 1;
+            p = q;
+            continue;
+        }
+        if (tolower((unsigned char)*p) != tolower((unsigned char)*s))
+            return 1;                       /* (names on Windows: either case) */
+    }
+    return *s != 0;
+}
+#define lstat stat
+#define mkdir(p, m) mkdir(p)
+#define getgid() 0
+#define LOCAL_TIME(st, x) ((struct timespec){ (st)->st_##x##time, 0 })
+#define DAY "%d"
+#else
+#define LOCAL_TIME(st, x) UDF_ST_TIME(st, x)
+#define DAY "%e"
+#endif
 
 #ifndef UDF_VERSION
 #define UDF_VERSION "?"
@@ -147,8 +201,24 @@ static bool on_disc(const char *arg, const char **dev, const char **path)
     if (!strncmp(arg, "::", 2)) {
         *dev = default_dev;
         *path = arg[2] ? arg + 2 : "/";
+#ifdef _WIN32
+        goto slashes;
+#endif
         return true;
     }
+#ifdef _WIN32
+    /* the letter of a CD, DVD or BD drive is the disc: E:\photos */
+    if (isalpha((unsigned char)arg[0]) && arg[1] == ':') {
+        char root[4] = { arg[0], ':', '\\', 0 };
+        if (GetDriveTypeA(root) == DRIVE_CDROM) {
+            char *b = buf[turn];
+            snprintf(b, PATH_MAX, "%c:", toupper((unsigned char)arg[0]));
+            *dev = b;
+            *path = arg[2] ? arg + 2 : "/";
+            goto slashes;
+        }
+    }
+#endif
     const char *c = strchr(arg, ':');
     while (c) {
         size_t n = (size_t)(c - arg);
@@ -158,15 +228,35 @@ static bool on_disc(const char *arg, const char **dev, const char **path)
             b[n] = 0;
             struct stat st;
             if (!stat(b, &st) && (S_ISBLK(st.st_mode) || S_ISREG(st.st_mode) || S_ISCHR(st.st_mode))) {
-                turn ^= 1;
                 *dev = b;
                 *path = c[1] ? c + 1 : "/";
+#ifdef _WIN32
+                goto slashes;
+#endif
+                turn ^= 1;
                 return true;
             }
         }
         c = strchr(c + 1, ':');
     }
     return false;
+#ifdef _WIN32
+slashes:                                    /* \ on the disc is / (in place: as shown, too) */
+    for (char *t = (char *)*path; *t; t++)
+        if (*t == '\\')
+            *t = '/';
+    if (**path != '/') {
+        static char pb[2][PATH_MAX];
+        char *q = pb[turn];
+        snprintf(q, PATH_MAX, "%s%s", **path == '/' || **path == '\\' ? "" : "/", *path);
+        for (char *t = q; *t; t++)
+            if (*t == '\\')
+                *t = '/';
+        *path = q;
+    }
+    turn ^= 1;
+    return true;
+#endif
 }
 
 /* The inode of a path (one reference: put it back with udf_fs_forget). */
@@ -372,7 +462,7 @@ static void ls_one(udf_fs_t *fs, uint64_t ino, const char *name, const udf_stat_
     time_t t = UDF_ST_TIME(st, m).tv_sec;
     struct tm tm;
     localtime_r(&t, &tm);
-    strftime(when, sizeof(when), time(NULL) - t < 180 * 86400 && t <= time(NULL) ? "%b %e %H:%M" : "%b %e  %Y", &tm);
+    strftime(when, sizeof(when), time(NULL) - t < 180 * 86400 && t <= time(NULL) ? "%b " DAY " %H:%M" : "%b " DAY "  %Y", &tm);
     printf("%s %3lu %5lu %5lu %8s %s %s", mode, (unsigned long)st->st_nlink, (unsigned long)st->st_uid,
            (unsigned long)st->st_gid, size, when, name);
     if (S_ISLNK(st->st_mode) && udf_fs_readlink(fs, ino, target, sizeof(target)) >= 0)
@@ -564,9 +654,12 @@ static int end_stat(const end_t *e, udf_stat_t *st)
             return -errno;
         memset(st, 0, sizeof(*st));
         st->st_mode = s.st_mode;
+#ifdef _WIN32
+        st->st_mode &= ~022u;               /* Windows says rw for all */
+#endif
         st->st_size = s.st_size;
-        UDF_ST_SET_TIME(st, m, UDF_ST_TIME(&s, m));
-        UDF_ST_SET_TIME(st, a, UDF_ST_TIME(&s, a));
+        UDF_ST_SET_TIME(st, m, LOCAL_TIME(&s, m));
+        UDF_ST_SET_TIME(st, a, LOCAL_TIME(&s, a));
         return 0;
     }
     uint64_t ino;
@@ -1191,7 +1284,8 @@ static int cmd_df(int argc, char **argv)
         disc_t *d;
         const char *path;
         char a[PATH_MAX];
-        snprintf(a, sizeof(a), "%s%s", args[i], strchr(args[i], ':') ? "" : ":/");
+        const char *dv, *pp;                /* DISC, or DISC:/ (C:\\disc.img too) */
+        snprintf(a, sizeof(a), "%s%s", args[i], on_disc(args[i], &dv, &pp) ? "" : ":/");
         if (disc_arg(a, false, &d, &path))
             continue;
         struct statvfs s;
@@ -1218,7 +1312,8 @@ static int cmd_info(int argc, char **argv)
         disc_t *d;
         const char *path;
         char a[PATH_MAX];
-        snprintf(a, sizeof(a), "%s%s", args[i], strchr(args[i], ':') ? "" : ":/");
+        const char *dv, *pp;                /* DISC, or DISC:/ (C:\\disc.img too) */
+        snprintf(a, sizeof(a), "%s%s", args[i], on_disc(args[i], &dv, &pp) ? "" : ":/");
         if (disc_arg(a, false, &d, &path))
             continue;
         udf_fs_monitor(d->fs, buf, sizeof(buf));
@@ -1269,15 +1364,44 @@ static void usage(void)
            "       udf26-COMMAND ARGS (a symlink to udf26-tools)\n\n", UDF_VERSION);
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++)
         printf("  %-6s %s\n", cmds[i].name, cmds[i].what);
+#ifdef _WIN32
+    printf("\nA path on a disc: E:\\PATH (the letter of a CD, DVD or BD drive), disc.img:\\PATH (an image),\n"
+           "or ::\\PATH for the device of -d DEVICE or %%UDF26_DEVICE%% (default the first such drive).\n"
+           "Changes are written when the command ends.\n");
+#else
     printf("\nA path on a disc: DEVICE:/PATH (/dev/sr0:/photos, disc.img:/), or ::/PATH for the device\n"
            "of -d DEVICE or $UDF26_DEVICE (default /dev/sr0). Changes are written when the command ends.\n");
+#endif
 }
 
 int main(int argc, char **argv)
 {
     const char *b = strrchr(argv[0], '/');
     b = b ? b + 1 : argv[0];
+#ifdef _WIN32
+    /* C:\udf26\udf26-ls.exe is udf26-ls (a copy, or a link, of udf26-tools.exe) */
+    static char prog[64];
+    const char *bs = strrchr(b, '\\');
+    snprintf(prog, sizeof(prog), "%s", bs ? bs + 1 : b);
+    size_t pl = strlen(prog);
+    if (pl > 4 && !strcasecmp(prog + pl - 4, ".exe"))
+        prog[pl - 4] = 0;
+    for (char *t = prog; *t; t++)
+        *t = (char)tolower((unsigned char)*t);
+    b = prog;
+#endif
     default_dev = getenv("UDF26_DEVICE");
+#ifdef _WIN32
+    static char first_cd[3];
+    if (!default_dev)                       /* the first CD, DVD or BD drive */
+        for (char l = 'D'; l <= 'Z' && !default_dev; l++) {
+            char root[4] = { l, ':', '\\', 0 };
+            if (GetDriveTypeA(root) == DRIVE_CDROM) {
+                first_cd[0] = l, first_cd[1] = ':';
+                default_dev = first_cd;
+            }
+        }
+#endif
     if (!default_dev || !*default_dev)
         default_dev = "/dev/sr0";
 

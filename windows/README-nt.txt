@@ -6,8 +6,8 @@ udf26.sys is a file system driver: Windows then opens UDF 2.01, 2.50 and
 
   Hard disks, USB sticks:          read and write
   DVD+RW, DVD-RAM, BD-RE:          read and write
-  DVD-RW, CD-RW:                   read; write if fully formatted
-  Write-once discs (-R), images:   read
+  DVD-RW, CD-RW:                   read and write
+  Write-once discs (-R), images:   read; write with udf26-tools (below)
 
 Put the stick or the disc in and use it. Take a stick out with "Safely
 remove hardware", or after some seconds without writing to it. A volume that
@@ -31,6 +31,21 @@ To format, in "udf26 command prompt" (Start menu):
   fsck.udf26 E:            check it, and repair it (after a power cut)
   udf-inspect E:           what is in it
   udf-drive D:             what an optical drive and its disc are
+
+udf26-tools reads and writes a disc or an image by itself, also a
+write-once disc (BD-R, DVD-R, DVD+R, CD-R), where each command that changes
+it adds one session:
+
+  udf26-tools add C:\photos E:\      copy C:\photos into the disc in E:
+  udf26-tools ls -l E:\photos         list
+  udf26-tools cp -r E:\photos C:\tmp  copy out
+  udf26-tools find E:\ -name *.jpg    find
+  udf26-tools df E:                   free space
+  udf26-tools info E:                 write-once or not
+  udf26-tools                         every command (also mkdir, rm, mv, cat)
+
+Close what is open on the disc first: Windows lets go of it while it is
+written and opens it again after. An image is named as disc.img:\PATH.
 
 The right button on a drive also has "Check and repair UDF" and "Format as
 UDF" (2.60, 2.50 or 2.01).
