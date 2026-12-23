@@ -102,7 +102,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows 10 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit on WinFsp; 32-bit: the driver of 7 and XP, write-once discs written with udf26-tools |
 | Windows 7 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
 | Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, DVD+RW and BD-RE (VM, drives on USB; IDE not tested yet) |
-| Windows ME | | ➖ | ✅ | ➖ | ✅ | ✅ | the driver of 98 and 95, from version 0.5.25 (it hung writing large files before); tested on disks and a CD-RW (VM, real drive) |
+| Windows ME | | ➖ | ✅ | ➖ | ✅ | ✅ | the driver of 98 and 95, from version 0.5.25 (it hung writing large files before); tested on disks and on every rewritable and write-once kind of disc but BD (VM, real drive) |
 | Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25; tested with DVD+RW and BD-RE (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 | Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25; tested with DVD+RW (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 
@@ -255,10 +255,10 @@ module and `fsck.udf26`:
 | Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔧 |
-| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ⚡ |
-| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ⚡ |
-| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ⚡ |
+| Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔜 | 🔧 | 🔧 |
+| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | ⚡ | ⚡ |
+| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | ⚡ | ⚡ |
+| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | ⚡ | ⚡ |
 
 ✅ passed with a real disc: `udf26fs`, the kernel module and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the kernel driver (the Linux module, `udf26.sys` on 32-bit Windows, or `udf26.vxd` on Windows 95, 98 and ME) and `fsck.udf26`; there is no `udf26fs` there, so it only reads · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it.
 
@@ -277,6 +277,15 @@ real BD drive passed through to it, Windows ME stops as soon as the drive
 appears, before the driver is asked to mount anything (it does so with two
 different BD drives; Windows 95 writes the same disc there). It has not been
 tried on a real computer with Windows ME yet.
+
+The ⚠️ in BD-R (Windows 95, 98 and ME): not conclusive. In a virtual machine,
+with a real BD drive on USB passed through to it as a SCSI drive, Windows 95
+and 98 do not read a BD-R that Linux reads well: the drive reports a bus reset
+(95) or "not ready" (98) to the first commands, before the disc is read.
+The same drive reads a BD-RE there, and Windows XP reads that BD-R through
+the same drive passed through on USB. Windows ME stops with any BD drive (see
+BD-RE). It has not been tried with a BD drive on IDE or SATA, the kind these
+systems were used with, yet.
 
 The ⚠️ in CD-R (SuSE 9.0 and 8.2): `udf26-tools` reads every session of that
 disc and adds one, which reads back right elsewhere; then the drive, on USB,
