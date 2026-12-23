@@ -11,9 +11,11 @@
   the volume was mounted read-only.
 - **Windows 95, 98 and ME: the timed flush no longer writes while a program
   is writing** (it waits until a second has passed without a change).
-- **32-bit Windows (XP to 10): the sectors of a write-once disc past what
-  Windows knows of it are read through the driver's own buffer**, not the
-  pages of the paging read.
+- **Windows XP no longer hangs reading a write-once disc** (CD-R, DVD±R,
+  BD-R) past what Windows knows of it: a paging read comes with kernel APCs
+  off, and XP's class driver never ended a pass-through sent from such a
+  thread. Those reads go to a worker thread now, in aligned pieces of 32
+  sectors, through the driver's own buffer.
 - **The module reads the last session of a write-once disc on Linux 3.16 to
   5.10** (BD-R, DVD-R, DVD+R): those kernels would not read the disc's last
   recorded block, where its Virtual Allocation Table is, and the module said

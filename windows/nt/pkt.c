@@ -804,24 +804,71 @@ out:
 	return end;
 }
 
-/* Sectors of a write-once disc past what Windows knows of it: READ(10), at most 32 at a time.
- * Through a buffer of our own: the pages of a paging read are still "being read in", and on
- * Windows XP the class driver, locking them for the command, waits on that read, ours, for ever. */
-static NTSTATUS wo_read(struct vcb *v, u64 first, ULONG count, u8 *to)
+/* Sectors of a write-once disc past what Windows knows of it: READ(10), at most 32 at a time,
+ * in aligned pieces (the drive reads no more for it), through a buffer of our own. */
+static NTSTATUS wo_read_now(struct vcb *v, u64 first, ULONG count, u8 *to)
 {
 	NTSTATUS st = STATUS_SUCCESS;
 	u8 *b = nalloc(32 * v->sector);
-	ULONG n;
+	u64 a;
+	ULONG n, k;
 
 	if (!b)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	for (; count && NT_SUCCESS(st); first += n, to += n * v->sector, count -= n) {
-		n = count < 32 ? count : 32;
-		st = transfer(v, 0x28, 0, first, n, b);
+		a = first & ~(u64)31;
+		k = (ULONG)(first - a);
+		n = 32 - k < count ? 32 - k : count;
+		st = transfer(v, 0x28, 0, a, 32, b);
+		if (!NT_SUCCESS(st)) {                  /* the piece runs past the recording: only what was asked */
+			k = 0;
+			st = transfer(v, 0x28, 0, first, n, b);
+		}
 		if (NT_SUCCESS(st))
-			memcpy(to, b, n * v->sector);
+			memcpy(to, b + k * v->sector, n * v->sector);
 	}
 	pfree(b);
+	return st;
+}
+
+struct wo_job {
+	WORK_QUEUE_ITEM item;
+	KEVENT done;
+	struct vcb *v;
+	u64 first;
+	ULONG count;
+	u8 *to;
+	NTSTATUS st;
+};
+
+static VOID NTAPI wo_work(PVOID p)
+{
+	struct wo_job *j = p;
+
+	j->st = wo_read_now(j->v, j->first, j->count, j->to);
+	KeSetEvent(&j->done, IO_NO_INCREMENT, FALSE);
+}
+
+/* A paging read may come with kernel APCs off; on Windows XP the class driver's pass-through
+ * then never ends (its inner request completes through an APC to this thread): such a read is
+ * done by a worker thread. */
+static NTSTATUS wo_read(struct vcb *v, u64 first, ULONG count, u8 *to)
+{
+	struct wo_job *j;
+	NTSTATUS st;
+
+	if (KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreApcsDisabled())
+		return wo_read_now(v, first, count, to);
+	trace("udf26: write-once read %u+%u by a worker (irql %u)\n", (u32)first, count, (u32)KeGetCurrentIrql());
+	if (!(j = nalloc(sizeof(*j))))
+		return STATUS_INSUFFICIENT_RESOURCES;
+	KeInitializeEvent(&j->done, NotificationEvent, FALSE);
+	j->v = v, j->first = first, j->count = count, j->to = to;
+	ExInitializeWorkItem(&j->item, wo_work, j);
+	ExQueueWorkItem(&j->item, CriticalWorkQueue);
+	KeWaitForSingleObject(&j->done, Executive, KernelMode, FALSE, NULL);
+	st = j->st;
+	pfree(j);
 	return st;
 }
 
