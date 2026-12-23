@@ -110,8 +110,12 @@ static int transfer(struct vol *v, u32 func, u32 sector, u32 count, u8 *buf)
 	}
 	if (ilb.criteria(r))
 		r->flags |= IORF_DOUBLE_BUFFER;
+	trace("udf26: ior %x %u at %u flags %x buf %x\n", func, count, r->start, r->flags, (u32)buf);
+	if (!(irq_on() & 0x200))                        /* a synchronous request ends on an interrupt */
+		trace("udf26: request with interrupts off\n");
 	ios_send(r, p->device);
 	status = r->status;
+	trace("udf26: ior done %x\n", status);
 	free_iop(iop);
 	return status;
 }

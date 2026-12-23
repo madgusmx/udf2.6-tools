@@ -73,6 +73,10 @@ void enter(void)
 {
 	_EnterMutex(mutex, 0);
 	inside++;
+	if (inside > 1) {
+		u32 here;
+		trace("udf26: entered again (%u deep), stack %x\n", inside, (u32)&here);
+	}
 }
 
 void leave(void)
@@ -80,6 +84,8 @@ void leave(void)
 	inside--;
 	_LeaveMutex(mutex);
 }
+
+volatile u32 transferring;                      /* reads and writes under way (fs.c) */
 
 int try_enter(void)
 {

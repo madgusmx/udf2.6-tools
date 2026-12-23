@@ -343,6 +343,7 @@ enum { ISP_CREATE_IOP = 2, ISP_DEALLOC_MEM = 4, ISP_MUST_SUCCEED = 2 };
 u32 __cdecl ios_version(void);
 void __cdecl IOS_Register(struct drp *);
 void __cdecl ios_send(struct ior *, u32 device);
+u32 __cdecl irq_on(void);
 void __cdecl ios_send_scsi(struct ior *, void *bdd);
 void __cdecl aer(void *aep);
 

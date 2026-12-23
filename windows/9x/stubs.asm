@@ -191,6 +191,14 @@ _ios_send_scsi:
         pop     ebx
         ret
 
+; u32 irq_on(void): turns interrupts on; returns what EFLAGS was (bit 9: they were on)
+        public _irq_on
+_irq_on:
+        pushfd
+        pop     eax
+        sti
+        ret
+
 ; void ios_send(IOR *, device handle)
         public _ios_send
 _ios_send:

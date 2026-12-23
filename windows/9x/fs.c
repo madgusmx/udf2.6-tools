@@ -98,6 +98,7 @@ static int __cdecl fs_read(struct ioreq *r)
 	u32 want = r->length, done = 0;
 	int err = 0;
 
+	transferring++;
 	while (want && !err) {
 		u32 k = want < CHUNK ? want : CHUNK, page = 0, pages;
 		u8 *to = (u8 *)r->data + done;
@@ -124,6 +125,7 @@ static int __cdecl fs_read(struct ioreq *r)
 			want -= k;
 		}
 	}
+	transferring--;
 	r->length = done;
 	return fail(r, done ? 0 : err);
 }
@@ -135,12 +137,14 @@ static int __cdecl fs_write(struct ioreq *r)
 	u32 want = r->length, done = 0, wrote;
 	int err = 0;
 
+	trace("udf26: write pos %lx len %lx opt %x\n", r->pos, want, r->options);
 	if (!want) {                                    /* the file ends here */
 		begin(r);
 		n = h->node;
 		err = n->v->gone ? E_WRONG_DISK : !n->v->writable ? E_WRITE_PROTECT : set_size(n, r->pos);
 		return end(r, err);
 	}
+	transferring++;
 	while (want && !err) {
 		u32 k = want < CHUNK ? want : CHUNK, page = 0, pages;
 		u8 *from = (u8 *)r->data + done;
@@ -159,6 +163,7 @@ static int __cdecl fs_write(struct ioreq *r)
 			err = E_DISK_FULL;
 		if (!err)
 			err = write_data(n, r->pos, from, k, &wrote);
+		trace("udf26: chunk %lx: %d, %lx\n", k, err, wrote);
 		if (!err && want == k && (h->commit || n->v->wthrough))
 			err = vol_sync(n->v, 0);
 		leave();
@@ -167,6 +172,7 @@ static int __cdecl fs_write(struct ioreq *r)
 		done += wrote;
 		want -= wrote;
 	}
+	transferring--;
 	r->length = done;
 	return fail(r, err == E_DISK_FULL && done ? 0 : err);   /* a short count is how a full disk is told */
 }
@@ -187,6 +193,7 @@ static int __cdecl fs_close(struct ioreq *r)
 	struct node *n = h->node;
 	int err = 0;
 
+	trace("udf26: close %d opt %x\n", r->flags, r->options);
 	if (r->flags != CLOSE_HANDLE && n->locks && !(r->options & CLOSE_LEVEL4))
 		IFSMgr_RemoveLocks(&n->locks, r->flags == CLOSE_FINAL ? 0 : r->pid, h);
 	if (r->flags == CLOSE_FINAL) {
@@ -349,6 +356,7 @@ static int __cdecl fs_open(struct ioreq *r)
 	struct entry *e = NULL;
 	int err, done = OPENED, writes = (r->flags & 7) == 1 || (r->flags & 7) == 2;
 
+	trace("udf26: open flags %x opt %x len %x\n", r->flags, r->options, r->length);
 	if (!r->path || (r->options & R0_SWAPPER) || (r->length & ATTR_LABEL)) {
 		err = E_ACCESS_DENIED;
 		goto out;

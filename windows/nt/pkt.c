@@ -799,16 +799,24 @@ out:
 	return end;
 }
 
-/* Sectors of a write-once disc past what Windows knows of it: READ(10), at most 32 at a time. */
+/* Sectors of a write-once disc past what Windows knows of it: READ(10), at most 32 at a time.
+ * Through a buffer of our own: the pages of a paging read are still "being read in", and on
+ * Windows XP the class driver, locking them for the command, waits on that read, ours, for ever. */
 static NTSTATUS wo_read(struct vcb *v, u64 first, ULONG count, u8 *to)
 {
 	NTSTATUS st = STATUS_SUCCESS;
+	u8 *b = nalloc(32 * v->sector);
 	ULONG n;
 
+	if (!b)
+		return STATUS_INSUFFICIENT_RESOURCES;
 	for (; count && NT_SUCCESS(st); first += n, to += n * v->sector, count -= n) {
 		n = count < 32 ? count : 32;
-		st = transfer(v, 0x28, 0, first, n, to);
+		st = transfer(v, 0x28, 0, first, n, b);
+		if (NT_SUCCESS(st))
+			memcpy(to, b, n * v->sector);
 	}
+	pfree(b);
 	return st;
 }
 

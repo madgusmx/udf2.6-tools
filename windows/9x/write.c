@@ -185,7 +185,10 @@ void flusher(void)
 	struct vol *v;
 	int more = 0;
 
-	if (!try_enter()) {                             /* this very thread may be waiting for the disk below us */
+	/* Not while a read or a write is between two of its pieces either: it may have
+	 * this event run while it locks the next piece of the program's memory, and a
+	 * request to the disk from here then never ends (Windows ME stops whole). */
+	if (transferring || !try_enter()) {             /* this very thread may be waiting for the disk below us */
 		schedule();
 		return;
 	}
@@ -195,8 +198,8 @@ void flusher(void)
 			continue;
 		if (t - v->last > (v->plen ? 6000u : 3000u))
 			vol_sync(v, 1);
-		else if (t - v->synced > (v->plen ? 30000u : 10000u))
-			vol_sync(v, 0);
+		else if (t - v->synced > (v->plen ? 30000u : 10000u) && t - v->last > 1000u)
+			vol_sync(v, 0);         /* not while a program writes: its writes do it (the cache's limit) */
 		if (v->open)
 			more = 1;
 	}

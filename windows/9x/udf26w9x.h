@@ -113,7 +113,8 @@ void *zalloc(u32 bytes);
 void zfree(void *p);
 void enter(void);
 void leave(void);
-int try_enter(void);                            /* 0: somebody is in */
+int try_enter(void);
+extern volatile u32 transferring;                            /* 0: somebody is in */
 #ifdef TRACE
 void trace(const char *f, ...);
 #else
