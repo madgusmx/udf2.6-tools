@@ -256,7 +256,7 @@ module and `fsck.udf26`:
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔧 |
-| Windows ME | 🔜 | ✅ | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows ME | ⚠️ | ✅ | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 
@@ -271,6 +271,12 @@ The ❌ in CD-R: on Linux 2.4 the kernel module does not find the volume on a
 CD-R of many sessions in a drive that gives a wrong size for it (Samsung
 SE-506CB), which newer kernels read; on Linux 2.6.4 to 2.6.11 the same
 happens, and there `udf26-tools` reads and writes that disc (🔧).
+
+The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
+real BD drive passed through to it, Windows ME stops as soon as the drive
+appears, before the driver is asked to mount anything (it does so with two
+different BD drives; Windows 95 writes the same disc there). It has not been
+tried on a real computer with Windows ME yet.
 
 The ⚠️ in CD-R (SuSE 9.0 and 8.2): `udf26-tools` reads every session of that
 disc and adds one, which reads back right elsewhere; then the drive, on USB,
