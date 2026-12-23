@@ -2,6 +2,9 @@
 
 ## 0.5.25 (December 2026)
 
+- **Windows (95 to 10, own drivers): a `Speed` set below every speed the
+  drive offers no longer leaves the disc read-only**: the drive's slowest is
+  used. (A CD-RW, whose slowest is often 10x, was read-only with `Speed` 6.)
 - **Windows 95 and 98 write a DVD-RW again**: a quick-formatted DVD-RW that
   had been closed was taken as 16 sectors long (the size of its packets, read
   in place of the track's size), so everything past them read as zeros and

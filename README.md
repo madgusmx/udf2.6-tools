@@ -255,7 +255,7 @@ module and `fsck.udf26`:
 | Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| Windows XP | ✅ | ✅ | ✅ | ✅ | ❌ | 🔜 | 🔜 | 🔜 | ❌ |
+| Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ❌ |
 | Windows 98 | ✅ | ✅ | ✅ | ✅ | ❌ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 95 | 🔜 | ✅ | ✅ | ✅ | ❌ | 🔜 | 🔜 | 🔜 | 🔜 |
 

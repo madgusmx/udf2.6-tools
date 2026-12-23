@@ -199,7 +199,7 @@ static ULONG chosen_speed(void)
  * The write speed, as udf26fs chooses it: some drives take a disc for faster
  * than it is and ruin it. The slowest the drive offers, whatever it is (4x
  * on DVD and BD if the drive reports no speeds); with Speed = N in the
- * registry, the fastest offered up to Nx.
+ * registry, the fastest offered up to Nx (the slowest, if none is that slow).
  */
 static NTSTATUS slow_down(struct vcb *v, u8 *b)
 {
@@ -207,7 +207,7 @@ static NTSTATUS slow_down(struct vcb *v, u8 *b)
 	static const u8 set[12] = { 0xB6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 0 };
 	static const u8 page[10] = { 0x5A, 8, 0x2A, 0, 0, 0, 0, 0, 72, 0 };
 	u32 base = v->profile >= 0x40 ? 4495 : v->profile >= 0x10 ? 1385 : 176, pick = 0, len, i, w, sense, limit;
-	ULONG x = chosen_speed();
+	ULONG x = chosen_speed(), slowest = 0;
 	BOOLEAN any = FALSE;
 	NTSTATUS st;
 
@@ -219,13 +219,18 @@ static NTSTATUS slow_down(struct vcb *v, u8 *b)
 		for (i = 8; i + 16 <= len && i + 16 <= 8 + 16 * 16; i += 16) {
 			w = be32(b + i + 12);
 			any |= w != 0;
+			if (w && (!slowest || w < slowest))
+				slowest = w;
 			trace("udf26: write speed offered: %u kB/s (1x: %u)\n", w, base);
 			if (w && w <= limit && (!pick || (x ? w > pick : w < pick)))
 				pick = w;
 		}
 	}
-	if (any && !pick)
-		return STATUS_NOT_SUPPORTED;
+	if (any && !pick) {                             /* Speed asks for less than the drive can: its slowest */
+		trace("udf26: no write speed offered within %u kB/s: the slowest, %u\n", limit, slowest);
+		pick = slowest;
+		limit = slowest + base / 10;
+	}
 	if (!pick)
 		pick = base * (x ? x : base == 176 ? 64 : 4);       /* no speeds reported */
 	memset(b, 0, 28);
