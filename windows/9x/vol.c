@@ -179,6 +179,8 @@ static int load_volume(struct vol *v, u32 ml, u32 mn, u32 rl, u32 rn)
 			top = (u64)vol->pmaps[k].start + vol->pmaps[k].length;
 	if (!err && top < v->blocks)
 		v->blocks = top;
+	if (!err && v->wo && v->wo >> (vol->bits - v->sbits) < v->blocks)
+		v->blocks = v->wo >> (vol->bits - v->sbits);   /* a write-once disc: as far as it is recorded */
 	for (k = 0; !err && k < vol->npmaps; k++) {
 		struct u26_pmap *pm = &vol->pmaps[k];
 		if (pm->kind == U26_PM_VIRT)
@@ -326,6 +328,8 @@ static int vol_open(struct vrp *p, u8 drive, struct vol **out)
 	v->io.alloc = io_alloc;
 	v->io.free = io_free;
 	v->scratch = zalloc(4096);
+	if (v->scratch)
+		pkt_wo(v);                              /* (a write-once disc: its sessions) */
 	if (!v->scratch)
 		err = E_NOT_ENOUGH_MEMORY;
 	else if (!find_anchor(v, &ml, &mn, &rl, &rn))

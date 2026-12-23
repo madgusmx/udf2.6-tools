@@ -103,8 +103,8 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows 7 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
 | Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, DVD+RW and BD-RE (VM, drives on USB; IDE not tested yet) |
 | Windows ME | | ➖ | ✅ | ➖ | ✅ | ✅ | the driver of 98 and 95, from version 0.5.25 (it hung writing large files before); tested on disks and a CD-RW (VM, real drive) |
-| Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; tested with DVD+RW and BD-RE (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
-| Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; tested with DVD+RW (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25; tested with DVD+RW and BD-RE (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25; tested with DVD+RW (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 
 ✅ tested · 🔨 builds, not run · 🔜 considered, not done yet · ⬜ not considered yet · ❌ not
 supported · ➖ does not exist (Debian 13 has no 32-bit kernel, Windows 11 no
@@ -256,11 +256,11 @@ module and `fsck.udf26`:
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔧 |
-| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
-| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ⚡ |
+| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ⚡ |
+| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | ⚡ |
 
-✅ passed with a real disc: `udf26fs`, the kernel module and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the kernel driver (the Linux module, or `udf26.sys` on 32-bit Windows) and `fsck.udf26`; there is no `udf26fs` there, so it only reads · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it.
+✅ passed with a real disc: `udf26fs`, the kernel module and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the kernel driver (the Linux module, `udf26.sys` on 32-bit Windows, or `udf26.vxd` on Windows 95, 98 and ME) and `fsck.udf26`; there is no `udf26fs` there, so it only reads · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it.
 
 The ❌: on Linux 2.6.4 to 2.6.11 (Debian 3.1, SuSE 9.1 and 9.3) the kernel
 reports a read error near the start of a DVD-RAM, outside what the test

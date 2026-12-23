@@ -450,9 +450,76 @@ int pkt_read(struct vol *v, u32 first, u32 count, u8 *buf)
 	return have && transfer(v, 0x28, 0, first, have, buf) ? E_READ_FAULT : 0;
 }
 
+/*
+ * At mount, before the anchor is looked for: a write-once disc (CD-R, DVD-R,
+ * DVD+R, BD-R) of several sessions. Windows gives the size of the first, and
+ * the later ones, with the virtual allocation table at the end of the last,
+ * lie beyond: its end, from the drive (the last recorded block of the last
+ * track that has any, plus one), and its sectors are read with READ(10) of
+ * our own. As pkt_wo_end of the NT driver.
+ */
+void pkt_wo(struct vol *v)
+{
+	static const u8 config[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };
+	static const u8 disc[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 };
+	u8 c[10] = { 0x52, 1, 0, 0, 0, 0, 0, 0, 36, 0 }, *b;
+	u32 last, t, start, nwa, end = 0;
+
+	if (v->sector != SECT)
+		return;
+	v->pbuf = _PageAllocate(17, PG_SYS, 0, 0, 0, 0, NULL, PAGE_FIXED);
+	if (!v->pbuf)
+		return;
+	v->pcmd = v->pbuf + 65536;
+	v->pmax = 32;
+	b = v->pbuf;
+	memset(b, 0, 64);
+	if (scsi(v, config, 10, 1, b, 8, 30))
+		goto out;
+	v->profile = (u16)(b[6] << 8 | b[7]);
+	switch (v->profile) {
+	case 0x09:                                      /* CD-R */
+	case 0x11: case 0x14: case 0x15: case 0x16:     /* DVD-R, DVD-RW sequential, DVD-R DL */
+	case 0x1B: case 0x2B: case 0x41: case 0x42:     /* DVD+R, DVD+R DL, BD-R */
+		break;
+	default:
+		goto out;
+	}
+	memset(b, 0, 34);
+	if (scsi(v, disc, 10, 1, b, 34, 30))
+		goto out;
+	last = (u32)b[11] << 8 | b[6];                 /* the last track of the last session */
+	for (t = last; t >= 1 && t + 3 > last; t--) {
+		c[4] = (u8)(t >> 8), c[5] = (u8)t;
+		memset(b, 0, 36);
+		if (scsi(v, c, 10, 1, b, 36, 30) || b[6] & 0x40)
+			continue;                       /* blank: the one before */
+		start = be32(b + 8);
+		nwa = be32(b + 12);
+		if (b[7] & 2 && be32(b + 28) >= start)  /* the last recorded address */
+			end = be32(b + 28) + 1;
+		else if (b[7] & 1)                      /* open: written up to the next writable address */
+			end = nwa > start ? nwa : 0;
+		else
+			end = start + be32(b + 24);     /* closed: all of it */
+		break;
+	}
+out:
+	trace("udf26: write-once disc (profile %x)? its end: %u\n", v->profile, end);
+	if (end) {
+		v->wo = v->end = end;
+		return;
+	}
+	_PageFree(v->pbuf, 0);
+	v->pbuf = NULL;
+	v->profile = 0;
+}
+
 /* At mount: can this disc be written? If so, everything for it. */
 int pkt_start(struct vol *v)
 {
+	if (v->wo)
+		return -1;                              /* (write-once: read only, its buffer stays) */
 	v->pbuf = _PageAllocate(17, PG_SYS, 0, 0, 0, 0, NULL, PAGE_FIXED);      /* 64 KB, and a page for commands */
 	if (!v->pbuf)
 		return -1;

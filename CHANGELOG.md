@@ -2,6 +2,13 @@
 
 ## 0.5.25 (December 2026)
 
+- **Windows 95, 98 and ME read every session of a write-once disc** (CD-R,
+  DVD-R, DVD+R, BD-R): Windows gives the size of the first session, and the
+  driver looked for the virtual allocation table at the end of the track,
+  where nothing was recorded yet, so the disc did not mount ("not ready").
+  The end is asked of the drive now, as the 32-bit driver does, and what lies
+  past the first session is read with commands of its own. The disc stays
+  read-only there.
 - **Windows ME writes large files** (the driver of 95 and 98): a second
   thread waiting for the driver while a disk request was under way stopped
   the whole system. It waits now as ME asks of a thread that blocks

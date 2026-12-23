@@ -312,7 +312,7 @@ static struct line *line_get(struct vol *v, u32 no)
 
 static int read_in(struct vol *v, u32 sector, u32 count, u8 *buf)
 {
-	return v->plen ? pkt_read(v, sector, count, buf) : dev_io(v, IOR_READ, sector, count, buf);
+	return v->plen || v->wo ? pkt_read(v, sector, count, buf) : dev_io(v, IOR_READ, sector, count, buf);
 }
 
 /* What the line lacks, from the disc; block i is the one that matters. */

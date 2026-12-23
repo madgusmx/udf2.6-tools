@@ -61,6 +61,7 @@ struct vol {
 	u16 profile;
 	u8 closed;                              /* a DVD-RW: to be opened again before it is written */
 	u32 end;                                /* sectors from here on were never written: in order only */
+	u32 wo;                                 /* a write-once disc: its end, in sectors (read through pkt.c); 0: not one */
 	u32 pbuffer;                            /* bytes the drive keeps */
 	u32 pmax;                               /* sectors in one command */
 	u32 sense;                              /* of the last command that failed */
@@ -142,6 +143,7 @@ struct line *dirty_from(struct vol *v, u32 at);
 void all_clean(struct vol *v);
 
 /* pkt.c: optical discs */
+void pkt_wo(struct vol *v);
 int pkt_start(struct vol *v);
 void pkt_end(struct vol *v);
 void pkt_finish(struct vol *v);
