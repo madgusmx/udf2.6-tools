@@ -440,8 +440,10 @@ int io_read(void *ctx, u64 block, u8 *buf)
 	struct vol *v = ctx;
 	u8 *b = block_get(v, block);
 
-	if (!b)
+	if (!b) {
+		trace("udf26: io_read %lu of %lu: no\n", (u32)block, v->blocks);
 		return -U26_EIO;
+	}
 	memcpy(buf, b, v->vol.bs);
 	return 0;
 }

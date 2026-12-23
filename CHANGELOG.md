@@ -2,6 +2,15 @@
 
 ## 0.5.25 (December 2026)
 
+- **Windows 95 and 98 write a DVD-RW again**: a quick-formatted DVD-RW that
+  had been closed was taken as 16 sectors long (the size of its packets, read
+  in place of the track's size), so everything past them read as zeros and
+  the volume was mounted read-only.
+- **Windows 95, 98 and ME: the timed flush no longer writes while a program
+  is writing** (it waits until a second has passed without a change).
+- **32-bit Windows (XP to 10): the sectors of a write-once disc past what
+  Windows knows of it are read through the driver's own buffer**, not the
+  pages of the paging read.
 - **The module reads the last session of a write-once disc on Linux 3.16 to
   5.10** (BD-R, DVD-R, DVD+R): those kernels would not read the disc's last
   recorded block, where its Virtual Allocation Table is, and the module said

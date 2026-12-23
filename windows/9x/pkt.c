@@ -363,7 +363,7 @@ static int probe(struct vol *v, u8 *b)
 	v->profile = (u16)(b[6] << 8 | b[7]);
 	if (track(v, b, &fixed, &start, &size) && v->profile == 0x13)
 		return -1;
-	capacity = size;
+	capacity = be32(b + 24);                        /* the track's size (size: its packets') */
 	switch (v->profile) {
 	case 0x13:                                      /* DVD-RW, restricted overwrite */
 		v->plen = 16;
