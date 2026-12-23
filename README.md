@@ -102,7 +102,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows 10 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit on WinFsp; 32-bit: the driver of 7 and XP, write-once discs written with udf26-tools |
 | Windows 7 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
 | Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, DVD+RW and BD-RE (VM, drives on USB; IDE not tested yet) |
-| Windows ME | | ➖ | ⬜ | ➖ | 🔨 | 🔜 | the driver of 98 and 95; not tried on ME |
+| Windows ME | | ➖ | ✅ | ➖ | ✅ | ✅ | the driver of 98 and 95, from version 0.5.25 (it hung writing large files before); tested on disks and a CD-RW (VM, real drive) |
 | Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; tested with DVD+RW and BD-RE (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 | Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; tested with DVD+RW (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 
@@ -256,6 +256,7 @@ module and `fsck.udf26`:
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔧 |
+| Windows ME | 🔜 | 🔜 | 🔜 | 🔜 | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 
