@@ -2,6 +2,10 @@
 
 ## 0.5.25 (December 2026)
 
+- **Windows ME writes large files** (the driver of 95 and 98): a second
+  thread waiting for the driver while a disk request was under way stopped
+  the whole system. It waits now as ME asks of a thread that blocks
+  (servicing events). A 20 MB file and the whole test pass on ME (VM).
 - **Windows (95 to 10, own drivers): a `Speed` set below every speed the
   drive offers no longer leaves the disc read-only**: the drive's slowest is
   used. (A CD-RW, whose slowest is often 10x, was read-only with `Speed` 6.)

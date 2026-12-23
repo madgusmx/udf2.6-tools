@@ -71,7 +71,7 @@ static u32 mutex, inside;
 
 void enter(void)
 {
-	_EnterMutex(mutex, 0);
+	_EnterMutex(mutex, BLOCK_SVC_INTS | BLOCK_THREAD_IDLE);        /* (waiting, events go on: ME) */
 	inside++;
 	if (inside > 1) {
 		u32 here;

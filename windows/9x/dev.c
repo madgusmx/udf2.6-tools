@@ -127,7 +127,9 @@ static int transfer(struct vol *v, u32 func, u32 sector, u32 count, u8 *buf)
  */
 int dev_io(struct vol *v, u32 func, u32 sector, u32 count, u8 *buf)
 {
-	u32 status = transfer(v, func, sector, count, buf);
+	u32 status;
+
+	status = transfer(v, func, sector, count, buf);
 
 	if (status >= 0x10) {
 		trace("udf26: %s of %u at %u: status %x\n", func == IOR_WRITE ? "write" : "read", count, sector, status);
