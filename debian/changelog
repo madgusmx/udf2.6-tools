@@ -1,3 +1,14 @@
+udf26 (0.5.25-1) trixie; urgency=medium
+
+  * New: udf26-tools, to read and write a UDF disc or image without the
+    module or FUSE (udf26-ls, -cp, -cat, -find, -add).
+  * mkudf26 and udf-drive --format format a DVD+RW never formatted.
+  * The module reads the last session of a write-once disc on Linux 3.16
+    to 5.10, and every session of DVD-R, DVD+R and BD-R on Linux 2.4.
+  * Write speed: the slowest the drive offers for the disc.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Wed, 23 Dec 2026 01:59:06 -0600
+
 udf26 (0.5.24-1) trixie; urgency=medium
 
   * Linux 2.4 reads a DVD-RW that was open when the drive was found.
