@@ -256,7 +256,7 @@ module and `fsck.udf26`:
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔧 |
-| Windows ME | 🔜 | 🔜 | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
+| Windows ME | 🔜 | ✅ | 🔜 | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔜 | 🔜 | 🔜 |
 
