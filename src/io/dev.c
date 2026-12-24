@@ -36,6 +36,9 @@
 #ifdef _WIN32
 #include "../win/udf_win.h"
 #endif
+#ifdef UDF_USBHOST
+#include "udf_usbhost.h"
+#endif
 
 #define SCSI_MAJOR_CDROM    11      /* /dev/srN */
 #define SCSI_MAJOR_SG       21      /* /dev/sgN */
@@ -253,7 +256,12 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
     if (!path || block_size < 512 || (block_size & (block_size - 1)))
         return -EINVAL;
 
+#ifdef UDF_USBHOST
+    bool usbhost = udf_usbhost_path(path);   /* the app's own drive: no device node */
+    int fd = usbhost ? udf_usbhost_open() : open(path, (read_only ? O_RDONLY : O_RDWR) | O_CLOEXEC);
+#else
     int fd = open(path, (read_only ? O_RDONLY : O_RDWR) | O_CLOEXEC);
+#endif
     /* An optical drive refuses O_RDWR unless the kernel itself can write the
      * medium (not a DVD-RW in restricted overwrite, for one); we write it with
      * SG_IO, which needs only an open descriptor (and CAP_SYS_RAWIO when that
@@ -296,6 +304,11 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         return werr;
     }
 #else
+#ifdef UDF_USBHOST
+    if (usbhost)
+        dev->kind = UDF_DEV_OPTICAL;
+    else
+#endif
     if (S_ISBLK(st.st_mode)) {
         char drive[16];
         if (optical_name(st.st_rdev, drive)) {
