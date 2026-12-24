@@ -21,6 +21,9 @@
 #endif
 
 #include "udf_mmc.h"
+#ifdef UDF_USBHOST
+#include "udf_usbhost.h"
+#endif
 
 #define MMC_TIMEOUT 30000       /* ms, informational commands */
 
@@ -63,6 +66,10 @@ int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf
     uint8_t sb[32];
     sg_io_hdr_t io;
 
+#ifdef UDF_USBHOST
+    if (udf_usbhost_fd(fd))
+        return udf_usbhost_cmd(cdb, cdb_len, dir, buf, len, timeout_ms, sense);
+#endif
     memset(&io, 0, sizeof(io));
     memset(sb, 0, sizeof(sb));
     io.interface_id = 'S';

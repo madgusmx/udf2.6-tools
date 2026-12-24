@@ -93,6 +93,127 @@ public class MainActivity extends Activity {
             say("no USB drive: plug one in (with its own power)");
     }
 
+    /**
+     * Writes android-test/random-N.bin (20 MB, reproducible), commits, and checks it after mounting
+     * again; started with: am start -n net.cdrecord.udf26/.MainActivity --ez write true
+     */
+    private void writeTest(UsbDrive drive) {
+        long fs = Udf.mount(drive, false);
+        if (fs < 0) {
+            say("  mount (read-write): " + Udf.error((int) fs));
+            return;
+        }
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        String name = "random-" + (System.currentTimeMillis() / 1000) + ".bin";
+        long size = 20L << 20;
+        try {
+            if (!Udf.writable(fs)) {
+                say("  the volume is read only here");
+                return;
+            }
+            Udf.Entry dir = Udf.find(fs, Udf.ROOT, "android-test");
+            if (dir == null)
+                dir = Udf.mkdir(fs, Udf.ROOT, "android-test");
+            Udf.Entry f = dir == null ? null : Udf.createFile(fs, dir.ino, name);
+            if (f == null) {
+                say("  cannot create android-test/" + name);
+                return;
+            }
+            java.util.Random r = new java.util.Random(size);
+            byte[] b = new byte[1 << 20];
+            long t0 = System.nanoTime();
+            Udf.open(fs, f.ino);
+            for (long off = 0; off < size; off += b.length) {
+                r.nextBytes(b);
+                crc.update(b);
+                int n = Udf.write(fs, f.ino, b, off, b.length);
+                if (n != b.length) {
+                    say("  write at " + off + ": " + (n < 0 ? Udf.error(n) : n + " bytes"));
+                    return;
+                }
+            }
+            Udf.release(fs, f.ino);
+            int err = Udf.sync(fs);
+            double s = (System.nanoTime() - t0) / 1e9;
+            say(String.format("  wrote android-test/%s: %d MB, CRC32 %08x, %.1f s (%.1f MB/s)%s", name, size >> 20,
+                              crc.getValue(), s, size / 1e6 / s, err < 0 ? ", sync: " + Udf.error(err) : ""));
+        } finally {
+            int err = Udf.unmount(fs);
+            if (err < 0)
+                say("  unmount: " + Udf.error(err));
+        }
+        fs = Udf.mount(drive, true);
+        if (fs < 0) {
+            say("  mount again: " + Udf.error((int) fs));
+            return;
+        }
+        try {
+            Udf.Entry dir = Udf.find(fs, Udf.ROOT, "android-test");
+            Udf.Entry f = dir == null ? null : Udf.find(fs, dir.ino, name);
+            if (f == null) {
+                say("  FAIL: android-test/" + name + " is not there after mounting again");
+                return;
+            }
+            java.util.zip.CRC32 back = new java.util.zip.CRC32();
+            byte[] b = new byte[1 << 20];
+            long off = 0;
+            int n;
+            Udf.open(fs, f.ino);
+            while ((n = Udf.read(fs, f.ino, b, off, b.length)) > 0) {
+                back.update(b, 0, n);
+                off += n;
+            }
+            Udf.release(fs, f.ino);
+            boolean ok = off == size && back.getValue() == crc.getValue();
+            say(String.format("  %s: read back %d bytes, CRC32 %08x", ok ? "PASS" : "FAIL", off, back.getValue()));
+        } finally {
+            Udf.unmount(fs);
+        }
+    }
+
+    /** Mounts the volume (read only), lists its root and reads the first file in it. */
+    private void browse(UsbDrive drive) {
+        long fs = Udf.mount(drive, true);
+        if (fs < 0) {
+            say("  mount: " + Udf.error((int) fs));
+            return;
+        }
+        try {
+            long[] st = Udf.statfs(fs);
+            if (st != null)
+                say(String.format("  UDF volume: %.1f GB, %.1f GB free", st[0] * st[1] / 1e9, st[0] * st[2] / 1e9));
+            Udf.Entry[] root = Udf.entries(fs, Udf.ROOT);
+            if (root == null) {
+                say("  cannot list the root");
+                return;
+            }
+            say("  / (" + root.length + " entries):");
+            Udf.Entry first = null;
+            for (Udf.Entry e : root) {
+                say(String.format("    %s %12d  %s", e.isDirectory() ? "d" : "-", e.size, e.name));
+                if (first == null && !e.isDirectory() && e.size > 0)
+                    first = e;
+            }
+            if (first != null) {
+                java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                byte[] b = new byte[1 << 20];
+                long t0 = System.nanoTime(), off = 0;
+                Udf.open(fs, first.ino);
+                int n;
+                while ((n = Udf.read(fs, first.ino, b, off, b.length)) > 0) {
+                    crc.update(b, 0, n);
+                    off += n;
+                }
+                Udf.release(fs, first.ino);
+                double s = (System.nanoTime() - t0) / 1e9;
+                say(String.format("  read %s: %d bytes, CRC32 %08x, %.1f s (%.1f MB/s)%s", first.name, off,
+                                  crc.getValue(), s, off / 1e6 / s, n < 0 ? " error " + Udf.error(n) : ""));
+            }
+        } finally {
+            Udf.unmount(fs);
+        }
+    }
+
     private void probe(UsbDevice d) {
         new Thread(() -> {
             try (UsbDrive drive = new UsbDrive(usb, d)) {
@@ -112,6 +233,10 @@ public class MainActivity extends Activity {
                 byte[] avdp = drive.read(256, 1);         /* the anchor of a UDF volume */
                 int tagId = (avdp[0] & 0xFF) | (avdp[1] & 0xFF) << 8;
                 say("  block 256: " + (tagId == 2 ? "UDF anchor (AVDP)" : "tag " + tagId));
+                if (tagId == 2 && getIntent().getBooleanExtra("write", false))
+                    writeTest(drive);
+                if (tagId == 2)
+                    browse(drive);
             } catch (Exception e) {
                 say("  error: " + e.getMessage());
                 Log.w(TAG, e);

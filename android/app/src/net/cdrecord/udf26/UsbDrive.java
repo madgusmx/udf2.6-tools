@@ -73,6 +73,15 @@ public final class UsbDrive implements AutoCloseable {
             conn.close();
             throw new IOException("cannot claim the interface");
         }
+        drain();
+    }
+
+    /** What an earlier user left in the pipe (a process killed mid-command): read and dropped. */
+    private void drain() {
+        byte[] b = new byte[16384];
+        for (int i = 0; i < 256 && conn.bulkTransfer(in, b, b.length, 200) > 0; i++)
+            ;
+        resetRecovery();
     }
 
     @Override
@@ -81,17 +90,12 @@ public final class UsbDrive implements AutoCloseable {
         conn.close();
     }
 
-    private void bulk(UsbEndpoint e, byte[] b, int off, int len) throws IOException {
+    private void bulk(UsbEndpoint e, byte[] b, int off, int len, int timeout) throws IOException {
         while (len > 0) {
-            int n = Math.min(len, 16384);
-            byte[] chunk = off == 0 && n == b.length ? b : new byte[n];
-            if (e == out && chunk != b)
-                System.arraycopy(b, off, chunk, 0, n);
-            int r = conn.bulkTransfer(e, chunk, n, TIMEOUT_MS);
+            int n = Math.min(len, 16384);                /* (before Android 9, at most 16 KB a call) */
+            int r = conn.bulkTransfer(e, b, off, n, timeout);
             if (r < 0)
                 throw new IOException("USB transfer failed");
-            if (e == in && chunk != b)
-                System.arraycopy(chunk, 0, b, off, r);
             off += r;
             len -= r;
             if (e == in && r < n)
@@ -101,32 +105,92 @@ public final class UsbDrive implements AutoCloseable {
 
     /** CDB to the drive; DATA is read (IN) or written; returns how many bytes moved. */
     public int command(byte[] cdb, byte[] data, int len, boolean dataIn) throws IOException {
+        return command(cdb, data, len, dataIn, TIMEOUT_MS);
+    }
+
+    public synchronized int command(byte[] cdb, byte[] data, int len, boolean dataIn, int timeout)
+            throws IOException {
         ByteBuffer cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN);
         int t = tag++;
         cbw.putInt(CBW_SIGNATURE).putInt(t).putInt(len)
            .put((byte) (dataIn ? 0x80 : 0)).put((byte) 0).put((byte) cdb.length).put(cdb);
-        bulk(out, cbw.array(), 0, 31);
+        try {
+            bulk(out, cbw.array(), 0, 31, TIMEOUT_MS);
+        } catch (IOException e) {
+            resetRecovery();                         /* the drive did not take the command */
+            bulk(out, cbw.array(), 0, 31, TIMEOUT_MS);
+        }
         if (len > 0) {
-            if (dataIn)
-                bulk(in, data, 0, len);
-            else
-                bulk(out, data, 0, len);
+            try {
+                bulk(dataIn ? in : out, data, 0, len, timeout);
+            } catch (IOException e) {
+                clearHalt(dataIn ? in : out);        /* the drive stalled the data: its status follows */
+            }
         }
         byte[] csw = new byte[13];
-        bulk(in, csw, 0, 13);
+        try {
+            bulk(in, csw, 0, 13, timeout);
+        } catch (IOException e) {
+            clearHalt(in);
+            try {
+                bulk(in, csw, 0, 13, timeout);
+            } catch (IOException again) {
+                resetRecovery();
+                throw again;
+            }
+        }
         ByteBuffer c = ByteBuffer.wrap(csw).order(ByteOrder.LITTLE_ENDIAN);
-        if (c.getInt(0) != CSW_SIGNATURE || c.getInt(4) != t)
+        for (int stale = 0; stale < 4 && c.getInt(0) == CSW_SIGNATURE && c.getInt(4) != t; stale++) {
+            bulk(in, csw, 0, 13, timeout);           /* the status of an earlier command: the next one */
+            c = ByteBuffer.wrap(csw).order(ByteOrder.LITTLE_ENDIAN);
+        }
+        if (c.getInt(0) != CSW_SIGNATURE || c.getInt(4) != t) {
+            resetRecovery();
             throw new IOException("bad CSW");
+        }
         int residue = c.getInt(8), status = csw[12];
         if (status == 1) {
             byte[] s = new byte[18];
             byte[] rs = { 0x03, 0, 0, 0, 18, 0 };
-            command(rs, s, 18, true);
+            command(rs, s, 18, true, TIMEOUT_MS);
             throw new CheckCondition(cdb[0] & 0xFF, s[2] & 0x0F, s[12] & 0xFF, s[13] & 0xFF);
         }
-        if (status != 0)
+        if (status != 0) {
+            resetRecovery();                         /* phase error */
             throw new IOException("phase error");
+        }
         return len - residue;
+    }
+
+    /** CLEAR_FEATURE(ENDPOINT_HALT) on E. */
+    private void clearHalt(UsbEndpoint e) {
+        conn.controlTransfer(0x02, 0x01, 0, e.getAddress(), null, 0, TIMEOUT_MS);
+    }
+
+    /** Bulk-Only Mass Storage Reset, then both endpoints cleared: the drive waits for a new CBW. */
+    private void resetRecovery() {
+        conn.controlTransfer(0x21, 0xFF, 0, intf.getId(), null, 0, TIMEOUT_MS);
+        clearHalt(in);
+        clearHalt(out);
+    }
+
+    /**
+     * For the engine (udf26_jni.c): DIR 0 no data, 1 from the drive, 2 to it.
+     * Returns 0, -5 (EIO: SENSE holds key, ASC, ASCQ) or -19 (ENODEV: the drive is gone).
+     */
+    public int scsi(byte[] cdb, byte[] data, int len, int dir, int timeoutMs, byte[] sense) {
+        try {
+            command(cdb, data, dir == 0 ? 0 : len, dir != 2, Math.max(timeoutMs, 1000));
+            return 0;
+        } catch (CheckCondition e) {
+            sense[0] = (byte) e.key;
+            sense[1] = (byte) e.asc;
+            sense[2] = (byte) e.ascq;
+            return -5;
+        } catch (IOException e) {
+            android.util.Log.w("udf26", String.format("command %02Xh (%d bytes): %s", cdb[0] & 0xFF, len, e.getMessage()));
+            return -19;
+        }
     }
 
     public String inquiry() throws IOException {
