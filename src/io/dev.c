@@ -2085,9 +2085,18 @@ int udf_dev_eject(const char *path)
 
 int udf_dev_remove_spare(const char *path, const char *who)
 {
-    if (!optical_path(path))
+#ifdef UDF_USBHOST
+    bool usbhost = udf_usbhost_path(path);     /* the app's own drive (Android) */
+#else
+    bool usbhost = false;
+#endif
+    if (!usbhost && !optical_path(path))
         return 0;                               /* not an optical drive (the caller says what is wrong) */
+#ifdef UDF_USBHOST
+    int fd = usbhost ? udf_usbhost_open() : open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+#else
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+#endif
     if (fd < 0)
         return 0;
     udf_mmc_info_t m;

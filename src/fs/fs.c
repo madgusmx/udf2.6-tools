@@ -194,6 +194,22 @@ int udf_fs_unmount(udf_fs_t *fs)
 }
 
 bool udf_fs_writable(const udf_fs_t *fs) { return fs->rw; }
+
+bool udf_fs_can_close(const udf_fs_t *fs)
+{
+    const udf_vol_t *v = fs->vol;
+    return fs->rw && v->dev.have_mmc && (v->dev.seq_grow || v->dev.write_once);
+}
+
+bool udf_fs_unclean(const udf_fs_t *fs)
+{
+    return !fs->rw && fs->vol->lvid_open;
+}
+
+void udf_fs_close_at_unmount(udf_fs_t *fs, bool on)
+{
+    fs->vol->close_disc = on;
+}
 uint32_t udf_fs_block_size(const udf_fs_t *fs) { return fs->bs; }
 
 /* ------------------------------------------------------------------------- */

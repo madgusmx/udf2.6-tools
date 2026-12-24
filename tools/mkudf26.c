@@ -262,6 +262,12 @@ static void spare_done(void)
     udf_dev_spare_done(g_spare_path, "mkudf26", g_noeject);
 }
 
+/* The Android app runs this same program as a function (UDF_MKUDF26_ENTRY names it): it
+ * then leaves the process alone at the end, and the next mount reads the disc anew. */
+#ifdef UDF_MKUDF26_ENTRY
+#define main UDF_MKUDF26_ENTRY
+int main(int argc, char **argv);
+#endif
 int main(int argc, char **argv)
 {
     static const struct option lo[] = {
@@ -457,10 +463,12 @@ int main(int argc, char **argv)
         int r = udf_dev_remove_spare(path, "mkudf26");
         if (r < 0)
             return 1;
+#ifndef UDF_MKUDF26_ENTRY
         if (r > 0) {
             g_spare_path = path;
             atexit(spare_done);
         }
+#endif
     }
 
     udf_surface_range_t dmg[64];

@@ -36,4 +36,22 @@ mounted disc or image as a storage location, through a DocumentsProvider.
 - **Memory**: what is not on the disc yet waits in RAM (a tenth of the phone's memory, at
   least 128 MB), then in the app's cache folder.
 - **New files have no owner** (written as "unspecified"), so every system reads them.
-- **Unmount before unplugging**, or the last changes may not be on the disc.
+- **Format** (plain or encrypted) a BD-RE, DVD-RW, DVD+RW, CD-RW, DVD-RAM or an image file as
+  UDF 2.60: the label is optional; ticking **Encrypt** asks for the passphrase twice (LUKS2, the
+  memory it needs is chosen from the phone's RAM). It erases everything on the disc. A BD-RE
+  takes about 7 minutes (the surface is checked), a DVD-RW under a minute, a CD-RW 3 minutes.
+- **Unmount before unplugging**: Unmount first writes everything still waiting in memory, and
+  says **Safe to unplug** when it is all on the disc. If that write fails, the disc stays
+  mounted: nothing is lost, try again. The line above the status shows what is still to be
+  written, how fast, about how long, and how much was read back and checked.
+- **A DVD-RW written in order** (quick format) keeps its session open: only udf26 reads it like
+  that. Unmount asks whether to **close** it (a minute or two): closed, Windows, macOS and Linux
+  read it too, and it can still be written later.
+- **A disc unplugged while it was being written** opens read-only, and the app offers to
+  **repair** it (fsck.udf26, a few seconds). Two seconds after the last write the disc is
+  marked clean again, so unplugging once the line says everything is on the disc needs no
+  repair.
+- **Bliss OS / Android-x86**: its kernel can mount a disc in a USB optical drive by itself, and
+  then System UI may keep stopping (an Android bug in its storage notification, seen with a UDF
+  CD-RW), which also hides udf26's USB permission dialog. Eject that disc in Settings → Storage
+  (the drive stays connected), then open udf26.

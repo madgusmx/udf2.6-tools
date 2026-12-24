@@ -31,6 +31,7 @@ import android.widget.Spinner;
 import android.widget.TextView;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.DateFormat;
@@ -48,7 +49,12 @@ public class MainActivity extends Activity {
     private static final int PICK_IMAGE = 1, PICK_FILES = 2, SAVE_FILE = 3;
 
     private UsbManager usb;
-    private final ExecutorService work = Executors.newSingleThreadExecutor();
+    /* One worker for the whole app, not one per activity: Android recreates the
+     * activity (a rotation, a new screen size) while a format or a write is
+     * still running, and two jobs must never talk to the drive at once. */
+    private static final ExecutorService work = Executors.newSingleThreadExecutor();
+    private static final String[] TEST_EXTRAS = { "format", "label", "fmtpass", "pass", "write", "links",
+        "tree", "close", "unmount", "repair", "monlog", "xferkb", "formatimage", "sizemb", "image", "rw" };
     private final List<Volumes.Volume> shown = new ArrayList<>();
     private Volumes.Volume vol;
     private String dir = "";                    /* the folder shown, a path in vol */
@@ -56,9 +62,17 @@ public class MainActivity extends Activity {
     private Volumes.Item saving;                /* what SAVE_FILE copies out */
 
     private Spinner volumes;
-    private TextView path, status;
+    private TextView path, status, activity;
+    /* the activity line: what the volume shown (or the one being unmounted) still has to write */
+    private final java.util.concurrent.ScheduledExecutorService ticker =
+            Executors.newSingleThreadScheduledExecutor();
+    private volatile Volumes.Volume leaving;
+    private Volumes.Volume ticked;
+    private long lastWritten, lastVerified, lastTick, verifyBase;
+    private double rate, vrate;                 /* bytes per second written, read back; smoothed */
     private ArrayAdapter<String> volumeNames, rows;
-    private Button add, newFolder, charset, unmount;
+    private Button add, newFolder, charset, unmount, format;
+    private UsbDevice lastDrive;                /* the drive last seen: what Format formats */
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
@@ -92,6 +106,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null)                      /* recreated: the tests already ran (or run) */
+            for (String k : TEST_EXTRAS)
+                getIntent().removeExtra(k);
         usb = (UsbManager) getSystemService(USB_SERVICE);
         Udf.cacheDir(getCacheDir().getAbsolutePath());
         LinearLayout root = new LinearLayout(this);
@@ -106,6 +123,7 @@ public class MainActivity extends Activity {
         newFolder = button(bar, R.string.new_folder, v -> askNewFolder());
         charset = button(bar, R.string.charset, v -> askCharset());
         unmount = button(bar, R.string.unmount, v -> unmountShown());
+        format = button(bar, R.string.format, v -> askFormat());
         root.addView(scroll);
 
         volumes = new Spinner(this);
@@ -141,9 +159,14 @@ public class MainActivity extends Activity {
         });
         root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
+        activity = new TextView(this);
+        activity.setPadding(8, 8, 8, 0);
+        activity.setVisibility(View.GONE);
+        root.addView(activity);
         status = new TextView(this);
         status.setPadding(8, 8, 8, 8);
         root.addView(status);
+        ticker.scheduleWithFixedDelay(this::tick, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
         setContentView(root);
         keepClearOfBars(root);
 
@@ -168,6 +191,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ticker.shutdownNow();
         unregisterReceiver(receiver);
         super.onDestroy();
     }
@@ -260,6 +284,7 @@ public class MainActivity extends Activity {
         newFolder.setEnabled(w);
         charset.setEnabled(v != null && v.isIso());
         unmount.setEnabled(v != null);
+        format.setEnabled(lastDrive != null);
         if (v == null) {
             path.setText(R.string.nothing_mounted);
             rows.clear();
@@ -320,8 +345,155 @@ public class MainActivity extends Activity {
     }
 
     private void mount(final UsbDevice d) {
+        lastDrive = d;
+        runOnUiThread(() -> format.setEnabled(true));
+        if (getIntent().getBooleanExtra("format", false)) {           /* (tests) */
+            getIntent().removeExtra("format");
+            String fp = getIntent().getStringExtra("fmtpass");
+            formatDrive(d, getIntent().getStringExtra("label"), fp == null ? null : fp.toCharArray());
+            return;
+        }
         String p = getIntent().getStringExtra("pass");                 /* (tests) */
         mount(d, p == null ? null : p.toCharArray());
+    }
+
+    /* --- formatting --- */
+
+    /** Asks what the new volume is called and whether it is encrypted, then formats the drive. */
+    private void askFormat() {
+        final UsbDevice d = lastDrive;
+        if (d == null)
+            return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(48, 16, 48, 0);
+        final EditText label = new EditText(this);
+        label.setHint(R.string.format_label);
+        label.setSingleLine(true);
+        box.addView(label);
+        final android.widget.CheckBox enc = new android.widget.CheckBox(this);
+        enc.setText(R.string.format_encrypt);
+        box.addView(enc);
+        final EditText p1 = new EditText(this), p2 = new EditText(this);
+        for (EditText e : new EditText[] { p1, p2 }) {
+            e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                           | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            e.setVisibility(View.GONE);
+            box.addView(e);
+        }
+        p1.setHint(R.string.format_pass);
+        p2.setHint(R.string.format_pass_again);
+        final TextView note = new TextView(this);
+        note.setText(R.string.format_encrypt_note);
+        note.setVisibility(View.GONE);
+        box.addView(note);
+        enc.setOnCheckedChangeListener((b, on) -> {
+            int vis = on ? View.VISIBLE : View.GONE;
+            p1.setVisibility(vis);
+            p2.setVisibility(vis);
+            note.setVisibility(vis);
+        });
+        String name = d.getProductName() != null ? d.getProductName() : d.getDeviceName();
+        new AlertDialog.Builder(this).setTitle(R.string.format_title)
+                .setMessage(getString(R.string.format_warning, name)).setView(box)
+                .setPositiveButton(R.string.format, (dl, w) -> {
+                    char[] pass = null;
+                    if (enc.isChecked()) {
+                        android.text.Editable a = p1.getText(), b = p2.getText();
+                        if (a.length() == 0 || !a.toString().equals(b.toString())) {
+                            int why = a.length() == 0 ? R.string.format_no_pass : R.string.format_pass_differ;
+                            a.clear();
+                            b.clear();
+                            say(getString(why));
+                            return;
+                        }
+                        pass = new char[a.length()];
+                        a.getChars(0, pass.length, pass, 0);
+                        a.clear();
+                        b.clear();
+                    }
+                    formatDrive(d, label.getText().toString().trim(), pass);
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    /** Formats the disc in D (PASS not null: encrypted), then mounts the new volume. */
+    private void formatDrive(final UsbDevice d, final String label, final char[] pass) {
+        say(getString(R.string.formatting));
+        work.execute(() -> {
+            char[] again = pass == null ? null : pass.clone();   /* (Udf.format wipes PASS) */
+            long t0 = System.nanoTime();
+            try {
+                Udf.Result f = Volumes.formatUsb(this, usb, d, label == null || label.isEmpty() ? null : label,
+                                                    pass);
+                refreshVolumes();
+                String last = lastLine(f.said);
+                Log.i(TAG, String.format("format: status %d in %.0f s", f.status, (System.nanoTime() - t0) / 1e9));
+                if (f.status != 0) {
+                    say(getString(R.string.format_failed, last));
+                    showSaid(f.said);
+                    if (again != null)
+                        java.util.Arrays.fill(again, '\0');
+                    return;
+                }
+                say(getString(R.string.formatted));
+                mount(d, again);
+            } catch (Exception e) {
+                if (again != null)
+                    java.util.Arrays.fill(again, '\0');
+                say(getString(R.string.format_failed, e.getMessage()));
+                Log.w(TAG, e);
+            }
+        });
+    }
+
+    /** The disc was not closed cleanly (unplugged, or the app stopped while it wrote). */
+    private void offerRepair(final UsbDevice d, final char[] pass) {
+        runOnUiThread(() -> new AlertDialog.Builder(this).setTitle(R.string.repair_title)
+                .setMessage(R.string.repair_why)
+                .setPositiveButton(R.string.repair, (dl, w) -> repairDrive(d, pass))
+                .setNegativeButton(R.string.repair_later, (dl, w) -> {
+                    if (pass != null)
+                        java.util.Arrays.fill(pass, '\0');
+                }).show());
+    }
+
+    /** Repairs the volume on the disc in D (as fsck.udf26 -y), then mounts it again. */
+    private void repairDrive(final UsbDevice d, final char[] pass) {
+        say(getString(R.string.repairing));
+        work.execute(() -> {
+            char[] again = pass == null ? null : pass.clone();
+            long t0 = System.nanoTime();
+            try {
+                Udf.Result r = Volumes.repairUsb(this, usb, d, pass);
+                refreshVolumes();
+                Log.i(TAG, String.format("repair: status %d in %.0f s", r.status, (System.nanoTime() - t0) / 1e9));
+                if (r.status > 1) {
+                    say(getString(R.string.repair_failed, lastLine(r.said)));
+                    showSaid(r.said);
+                    if (again != null)
+                        java.util.Arrays.fill(again, '\0');
+                    return;
+                }
+                say(getString(r.status == 1 ? R.string.repaired : R.string.repair_clean));
+                mount(d, again);
+            } catch (Exception e) {
+                if (again != null)
+                    java.util.Arrays.fill(again, '\0');
+                say(getString(R.string.repair_failed, e.getMessage()));
+                Log.w(TAG, e);
+            }
+        });
+    }
+
+    private static String lastLine(String s) {
+        String t = s.trim();
+        int i = t.lastIndexOf('\n');
+        return i < 0 ? t : t.substring(i + 1);
+    }
+
+    private void showSaid(final String said) {
+        runOnUiThread(() -> new AlertDialog.Builder(this).setTitle(R.string.format_title).setMessage(said)
+                .setPositiveButton(android.R.string.ok, null).show());
     }
 
     /** (java.util.function is Android 7 on; the app runs from 5.0) */
@@ -356,17 +528,39 @@ public class MainActivity extends Activity {
                     say(getString(R.string.unlocking));
                     Udf.passphrase(pass);
                 }
+                char[] again = pass == null ? null : pass.clone();     /* (for a repair) */
                 Volumes.Volume v = Volumes.mountUsb(this, usb, d, Udf.CS_AUTO);
                 vol = v;
                 dir = "";
                 say(getString(R.string.mounted, v.title, v.kind));
                 refreshVolumes();
+                boolean unclean;
+                synchronized (v) {
+                    unclean = Udf.needsRepair(v.fs);
+                }
+                if (unclean) {
+                    if (getIntent().getBooleanExtra("repair", false)) {     /* (tests) */
+                        getIntent().removeExtra("repair");
+                        repairDrive(d, again);
+                        return;
+                    }
+                    offerRepair(d, again);
+                } else if (again != null) {
+                    java.util.Arrays.fill(again, '\0');
+                }
                 if (getIntent().getBooleanExtra("write", false))
                     SelfTest.write(v);
                 if (getIntent().getBooleanExtra("links", false))
                     SelfTest.links(v);
                 if (getIntent().getBooleanExtra("tree", false))
                     SelfTest.tree(v);
+                if (getIntent().getBooleanExtra("close", false)) {      /* (tests) */
+                    synchronized (v) {
+                        Log.i(TAG, "close: " + (Udf.canClose(v.fs) ? "the session is closed at unmount"
+                                                                     : "nothing to close"));
+                        Udf.closeAtUnmount(v.fs, true);
+                    }
+                }
                 if (getIntent().getBooleanExtra("unmount", false))
                     Volumes.unmount(this, v);
             } catch (Volumes.Locked e) {
@@ -384,12 +578,138 @@ public class MainActivity extends Activity {
         final Volumes.Volume v = vol;
         if (v == null)
             return;
-        say(getString(R.string.unmounting));
+        boolean can;
+        synchronized (v) {
+            can = Udf.canClose(v.fs);
+        }
+        if (!can) {
+            unmountShown(v, false);
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(R.string.close_title).setMessage(R.string.close_why)
+                .setPositiveButton(R.string.close_disc, (d, w) -> unmountShown(v, true))
+                .setNeutralButton(R.string.unmount_only, (d, w) -> unmountShown(v, false))
+                .setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    /** Unmounts V; CLOSE: its session is closed first, so that other systems read the disc. */
+    /**
+     * The safe unmount: everything waiting is written first (the activity line shows how much is
+     * left and when it ends), then the session is closed if asked, and only then is the user told
+     * the drive can be unplugged.
+     */
+    private void unmountShown(final Volumes.Volume v, final boolean close) {
+        if (close) {
+            synchronized (v) {
+                Udf.closeAtUnmount(v.fs, true);
+            }
+        }
+        say(getString(R.string.writing_before_unmount));
+        leaving = v;
         work.execute(() -> {
-            int err = Volumes.unmount(this, v);
-            say(err < 0 ? getString(R.string.unmount_failed, Udf.error(err)) : getString(R.string.unmounted));
+            int err = 0;
+            if (v.writable) {
+                synchronized (v) {
+                    err = Udf.sync(v.fs);
+                }
+            }
+            if (err < 0) {
+                leaving = null;
+                say(getString(R.string.unmount_failed, Udf.error(err)));
+                return;                         /* still mounted: nothing is lost, it can be tried again */
+            }
+            say(getString(close ? R.string.closing : R.string.unmounting));
+            err = Volumes.unmount(this, v);     /* (stops the activity line's questions first) */
+            leaving = null;
+            final int e = err;
+            say(e < 0 ? getString(R.string.unmount_failed, Udf.error(e)) : getString(R.string.unmounted));
             refreshVolumes();
+            if (e == 0 && v.drive != null)
+                runOnUiThread(() -> new AlertDialog.Builder(this).setTitle(R.string.safe_title)
+                        .setMessage(R.string.safe_unplug).setPositiveButton(android.R.string.ok, null).show());
         });
+    }
+
+    /* --- the activity line (as udf26top: what is left to write, how fast, when it ends) --- */
+
+    private void tick() {
+        try {
+            tickOnce();
+        } catch (RuntimeException e) {         /* (an exception would end the schedule) */
+            Log.w(TAG, "activity line", e);
+        }
+    }
+
+    private void tickOnce() {
+        Volumes.Volume v = leaving != null ? leaving : vol;
+        final String text = v == null || !v.writable ? null : describe(v);
+        runOnUiThread(() -> {
+            activity.setVisibility(text == null ? View.GONE : View.VISIBLE);
+            if (text != null)
+                activity.setText(text);
+        });
+    }
+
+    private String describe(Volumes.Volume v) {
+        Volumes.Progress p = v.progress();
+        if (p == null)
+            return null;
+        if (getIntent().getBooleanExtra("monlog", false))                  /* (tests) */
+            Log.i(TAG, "monitor: pending " + p.pending + " committing " + p.committing + " written " + p.written
+                       + " verified " + p.verified + " ram " + p.ramBytes + " spill " + p.spillBytes);
+        long now = System.nanoTime();
+        if (v != ticked) {
+            ticked = v;
+            lastWritten = p.written;
+            lastVerified = verifyBase = p.verified;
+            lastTick = now;
+            rate = vrate = 0;
+        } else if (now > lastTick) {
+            double sec = (now - lastTick) / 1e9;
+            double r = (p.written - lastWritten) * (double) p.blockSize / sec;
+            double q = (p.verified - lastVerified) * (double) p.blockSize / sec;
+            rate = rate == 0 ? r : 0.7 * rate + 0.3 * r;
+            vrate = vrate == 0 ? q : 0.7 * vrate + 0.3 * q;
+            lastWritten = p.written;
+            lastVerified = p.verified;
+            lastTick = now;
+        }
+        if (p.committing == 0)
+            verifyBase = p.verified;            /* (the next commit's read-back counts from here) */
+        if (p.absent)
+            return getString(R.string.act_absent);
+        StringBuilder b = new StringBuilder();
+        if (p.pending == 0 && p.committing > 0 && p.verify) {
+            long left = Math.max(p.committing - (p.verified - verifyBase), 0) * p.blockSize;
+            b.append(getString(R.string.act_checking, Formatter.formatShortFileSize(this, left)));
+            if (vrate >= 1024)
+                b.append(" · ").append(getString(R.string.act_eta, Formatter.formatShortFileSize(this, (long) vrate),
+                                                 duration((long) (left / vrate))));
+        } else if (p.pending == 0 && p.committing > 0) {
+            b.append(getString(R.string.act_finishing));
+        } else if (p.pending == 0) {
+            b.append(getString(R.string.act_done));
+        } else {
+            long left = p.pending * p.blockSize;
+            b.append(getString(R.string.act_writing, Formatter.formatShortFileSize(this, left)));
+            b.append(" · ").append(rate < 1024 ? getString(R.string.act_starting)
+                    : getString(R.string.act_eta, Formatter.formatShortFileSize(this, (long) rate),
+                                duration((long) (left / rate))));
+        }
+        if (p.verify && p.verified > 0)
+            b.append(" · ").append(getString(R.string.act_verified,
+                    Formatter.formatShortFileSize(this, p.verified * p.blockSize), p.verifyErrors));
+        if (p.errors > 0)
+            b.append(" · ").append(getString(R.string.act_errors, p.errors));
+        return b.toString();
+    }
+
+    private String duration(long s) {
+        if (s < 60)
+            return s + " s";
+        if (s < 3600)
+            return (s / 60) + " min " + (s % 60) + " s";
+        return (s / 3600) + " h " + (s % 3600 / 60) + " min";
     }
 
     /* --- images --- */
@@ -400,7 +720,30 @@ public class MainActivity extends Activity {
     }
 
     /** Tests: an image in the app's own files, named by the extra "image" (it is mounted and listed). */
+    /** (tests) --es formatimage NAME --ei sizemb N [--es fmtpass P] [--es label L]: a new image. */
+    private void testFormatImage() {
+        final String name = getIntent().getStringExtra("formatimage");
+        if (name == null)
+            return;
+        getIntent().removeExtra("formatimage");
+        final File f = new File(getFilesDir(), name);
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "rw")) {
+            r.setLength((long) getIntent().getIntExtra("sizemb", 64) << 20);
+            String fp = getIntent().getStringExtra("fmtpass");
+            try (ParcelFileDescriptor pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_WRITE)) {
+                long t0 = System.nanoTime();
+                Udf.Result x = Volumes.formatImage(pfd, getIntent().getStringExtra("label"),
+                                                      fp == null ? null : fp.toCharArray());
+                Log.i(TAG, String.format("format: status %d in %.1f s: %s", x.status,
+                                         (System.nanoTime() - t0) / 1e9, lastLine(x.said)));
+            }
+        } catch (IOException e) {
+            Log.w(TAG, e);
+        }
+    }
+
     private void testImage() {
+        testFormatImage();
         final String name = getIntent().getStringExtra("image");
         if (name == null)
             return;

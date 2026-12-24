@@ -30,6 +30,8 @@ public final class Volumes {
         final UsbDrive drive;               /* or */
         final ParcelFileDescriptor image;
         public int charset;
+        private final Object watch = new Object();  /* monitor() against unmount */
+        private boolean leaving;
 
         Volume(String id, String title, String kind, long fs, boolean writable, UsbDrive drive,
                ParcelFileDescriptor image, int charset) {
@@ -45,6 +47,59 @@ public final class Volumes {
 
         public boolean isIso() {
             return !kind.startsWith("UDF");
+        }
+
+        /** What it is doing (udf_fs_monitor), or null once it is being unmounted. Never waits. */
+        public Progress progress() {
+            synchronized (watch) {
+                if (leaving)
+                    return null;
+                String m = Udf.monitor(fs);
+                return m == null ? null : new Progress(m);
+            }
+        }
+
+        void leave() {
+            synchronized (watch) {                  /* (waits for a monitor() under way) */
+                leaving = true;
+            }
+        }
+    }
+
+    /** One look at a volume's counters, as udf26top shows them. */
+    public static final class Progress {
+        public final long blockSize, pending, committing, written, verified, verifyErrors, errors, ramBytes,
+                spillBytes;
+        public final boolean verify, absent;
+
+        Progress(String m) {
+            java.util.HashMap<String, String> k = new java.util.HashMap<>();
+            for (String line : m.split("\n")) {
+                int sp = line.indexOf(' ');
+                if (sp > 0)
+                    k.put(line.substring(0, sp), line.substring(sp + 1));
+            }
+            blockSize = num(k, "block_size", 2048);
+            long frozen = num(k, "frozen_blocks", 0) - num(k, "frozen_written", 0);
+            pending = num(k, "dirty_blocks", 0) + Math.max(frozen, 0);
+            committing = num(k, "frozen_blocks", 0);    /* written, perhaps still being read back */
+            written = num(k, "blocks_written", 0);
+            verified = num(k, "blocks_verified", 0);
+            verifyErrors = num(k, "verify_errors", 0);
+            errors = num(k, "errors", 0) + num(k, "commit_errors", 0);
+            ramBytes = num(k, "ram_dirty_bytes", 0);
+            spillBytes = num(k, "spill_bytes", 0);
+            verify = num(k, "verify", 0) != 0;
+            absent = num(k, "absent", 0) != 0;
+        }
+
+        private static long num(java.util.Map<String, String> k, String key, long dflt) {
+            try {
+                String v = k.get(key);
+                return v == null ? dflt : Long.parseLong(v.trim());
+            } catch (NumberFormatException e) {
+                return dflt;
+            }
         }
     }
 
@@ -126,6 +181,57 @@ public final class Volumes {
         return add(c, id, name, fs, drive, null, charset);
     }
 
+    /**
+     * Formats the disc in drive D (unmounted first, if it was mounted): everything on it is lost.
+     * PASS not null: encrypted with it.
+     */
+    public static Udf.Result formatUsb(Context c, UsbManager m, UsbDevice d, String label, char[] pass)
+            throws IOException {
+        Volume old = get(usbId(d));
+        if (old != null) {
+            int err = unmount(c, old);
+            if (err < 0)
+                throw new IOException(Udf.error(err));
+        }
+        UsbDrive drive = new UsbDrive(m, d);
+        try {
+            drive.inquiry();
+            for (int i = 0; i < 40 && !drive.ready(); i++)
+                Thread.sleep(500);                       /* a disc spinning up */
+            Log.i(TAG, "format: " + usbId(d) + (pass != null ? ", encrypted" : ""));
+            return Udf.format(drive, null, label, pass);
+        } catch (InterruptedException e) {
+            throw new IOException("interrupted");
+        } finally {
+            drive.close();
+        }
+    }
+
+    /** Repairs the volume on the disc in drive D (unmounted first): fsck.udf26 -y. */
+    public static Udf.Result repairUsb(Context c, UsbManager m, UsbDevice d, char[] pass) throws IOException {
+        Volume old = get(usbId(d));
+        if (old != null)
+            unmount(c, old);                        /* (read only: nothing to commit) */
+        UsbDrive drive = new UsbDrive(m, d);
+        try {
+            drive.inquiry();
+            for (int i = 0; i < 40 && !drive.ready(); i++)
+                Thread.sleep(500);
+            Log.i(TAG, "repair: " + usbId(d));
+            return Udf.repair(drive, null, pass);
+        } catch (InterruptedException e) {
+            throw new IOException("interrupted");
+        } finally {
+            drive.close();
+        }
+    }
+
+    /** Formats the image file behind PFD (left open for the caller to close). */
+    public static Udf.Result formatImage(ParcelFileDescriptor pfd, String label, char[] pass) {
+        Log.i(TAG, "format: image" + (pass != null ? ", encrypted" : ""));
+        return Udf.format(null, "/proc/self/fd/" + pfd.getFd(), label, pass);
+    }
+
     /** Mounts the image file behind PFD (kept open while mounted). */
     public static Volume mountImage(Context c, ParcelFileDescriptor pfd, String name, boolean rw, int charset)
             throws IOException {
@@ -166,6 +272,7 @@ public final class Volumes {
             if (!volumes.remove(v))
                 return 0;
         }
+        v.leave();
         synchronized (v) {
             err = Udf.unmount(v.fs);
         }

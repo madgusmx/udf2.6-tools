@@ -11,6 +11,7 @@
  */
 #include <android/log.h>
 #include <errno.h>
+#include <getopt.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -33,6 +34,25 @@ static jmethodID scsi_method;
 
 /* --- the engine's stderr, to the log --- */
 
+/* The lines kept for the screen (what mkudf26 said while it formatted) */
+static pthread_mutex_t said_lock = PTHREAD_MUTEX_INITIALIZER;
+static char said[8192];
+static size_t said_len;
+static bool said_keep;
+
+static void keep_line(const char *line)
+{
+    pthread_mutex_lock(&said_lock);
+    size_t n = strlen(line);
+    if (said_keep && said_len + n + 2 < sizeof(said)) {
+        memcpy(said + said_len, line, n);
+        said_len += n;
+        said[said_len++] = '\n';
+        said[said_len] = 0;
+    }
+    pthread_mutex_unlock(&said_lock);
+}
+
 static void *log_pump(void *arg)
 {
     int fd = (int)(intptr_t)arg;
@@ -44,6 +64,7 @@ static void *log_pump(void *arg)
             if (buf[i] == '\n' || used == sizeof(line) - 1) {
                 line[used] = 0;
                 __android_log_write(ANDROID_LOG_INFO, TAG, line);
+                keep_line(line);
                 used = 0;
                 if (buf[i] == '\n')
                     continue;
@@ -62,7 +83,9 @@ __attribute__((visibility("default"))) JNIEXPORT jint JNI_OnLoad(JavaVM *jvm, vo
     pthread_t t;
     if (pipe(p) == 0) {
         setvbuf(stderr, NULL, _IOLBF, 0);
+        setvbuf(stdout, NULL, _IOLBF, 0);       /* (mkudf26 prints its summary there) */
         dup2(p[1], STDERR_FILENO);
+        dup2(p[1], STDOUT_FILENO);
         close(p[1]);
         if (pthread_create(&t, NULL, log_pump, (void *)(intptr_t)p[0]) == 0)
             pthread_detach(t);
@@ -367,6 +390,162 @@ EXPORT jlong JNICALL Java_net_cdrecord_udf26_Udf_mount(JNIEnv *env, jclass cls, 
     return h;
 }
 
+/* --- formatting and repair: mkudf26 and fsck.udf26 themselves, run as functions --- */
+
+int udf_mkudf26_main(int argc, char **argv);
+int udf_fsck_main(int argc, char **argv);
+
+/* The memory of the passphrase derivation for a new encryption: the phone that opens the
+ * disc later needs as much, so a phone of 2-3 GB gets less than a computer (1024 MiB). */
+static unsigned argon_mib(void)
+{
+    uint64_t phys = (uint64_t)sysconf(_SC_PHYS_PAGES) * (uint64_t)sysconf(_SC_PAGESIZE);
+    return phys >= (6ull << 30) ? 1024 : phys >= (3ull << 30) ? 512 : 256;
+}
+
+/* PASS into a pipe; KEYFILE gets its /proc/self/fd/N (the passphrase never goes to a file).
+ * 0, or -errno; *fd is the read end to close afterwards (-1: no passphrase). */
+static int pass_pipe(JNIEnv *env, jbyteArray pass, char keyfile[32], int *fd)
+{
+    int kp[2];
+    *fd = -1;
+    if (!pass)
+        return 0;
+    jsize n = (*env)->GetArrayLength(env, pass);
+    jbyte *b = (*env)->GetByteArrayElements(env, pass, NULL);
+    if (!b || n <= 0 || n > 4096 || pipe(kp) < 0) {
+        if (b)
+            (*env)->ReleaseByteArrayElements(env, pass, b, JNI_ABORT);
+        return -EINVAL;
+    }
+    ssize_t w = write(kp[1], b, (size_t)n);
+    memset(b, 0, (size_t)n);
+    (*env)->ReleaseByteArrayElements(env, pass, b, 0);
+    close(kp[1]);
+    if (w != n) {
+        close(kp[0]);
+        return -EIO;
+    }
+    snprintf(keyfile, 32, "/proc/self/fd/%d", kp[0]);
+    *fd = kp[0];
+    return 0;
+}
+
+/* Runs a tool's main on the drive USB (its path "usb:") or on a file, as a new process would. */
+static int run_tool(JNIEnv *env, int (*tool)(int, char **), jobject usb, int argc, char **argv)
+{
+    if (usb) {
+        jclass k = (*env)->GetObjectClass(env, usb);
+        scsi_method = (*env)->GetMethodID(env, k, "scsi", "([B[BIII[B)I");
+        if (drive)
+            (*env)->DeleteGlobalRef(env, drive);
+        drive = (*env)->NewGlobalRef(env, usb);
+        udf_usbhost_set(to_java, NULL);
+    }
+    pthread_mutex_lock(&said_lock);
+    said_len = 0, said[0] = 0, said_keep = true;
+    pthread_mutex_unlock(&said_lock);
+    optind = 1;                             /* getopt from the start, as in a new process */
+#ifdef __BIONIC__
+    optreset = 1;
+#endif
+    argv[argc] = NULL;
+    int r = tool(argc, argv);
+    fflush(stdout), fflush(stderr);
+    if (usb) {
+        udf_usbhost_set(NULL, NULL);
+        (*env)->DeleteGlobalRef(env, drive);
+        drive = NULL;
+    }
+    return r;
+}
+
+/* Formats the disc in the drive USB, or the image file IMAGE (/proc/self/fd/N) when USB is
+ * null: UDF 2.60, as mkudf26 does on a computer (a BD-RE loses its spare areas, a new DVD+RW
+ * is formatted, a sequential DVD-RW becomes restricted overwrite). PASS not null: encrypted
+ * with it (LUKS2); null: plain, also when it was encrypted before. 0 or mkudf26's exit
+ * status; what it said comes from Udf.said(). */
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_format(JNIEnv *env, jclass cls, jobject usb, jbyteArray image,
+                                                      jbyteArray label, jbyteArray pass)
+{
+    (void)cls;
+    char *img = image ? utf8_of(env, image) : NULL, *lab = label ? utf8_of(env, label) : NULL;
+    char mem[16], keyfile[32] = "";
+    int kfd = -1, err;
+    if ((image && !img) || (label && !lab) || (err = pass_pipe(env, pass, keyfile, &kfd))) {
+        free(img), free(lab);
+        return (image && !img) || (label && !lab) ? -ENOMEM : err;
+    }
+    snprintf(mem, sizeof(mem), "%u", argon_mib());
+    char *argv[16];
+    int argc = 0;
+    argv[argc++] = "mkudf26";
+    argv[argc++] = "-f";                    /* (the app unmounted it; "mounted" means something else here) */
+    argv[argc++] = "--noeject";
+    if (lab && lab[0]) {
+        argv[argc++] = "-l";
+        argv[argc++] = lab;
+    }
+    if (!pass)
+        argv[argc++] = "--plain";           /* "Encrypt" unticked: a plain disc, even one encrypted before */
+    else {
+        argv[argc++] = "-e";
+        argv[argc++] = "--key-file";
+        argv[argc++] = keyfile;
+        argv[argc++] = "--argon-memory";
+        argv[argc++] = mem;
+    }
+    argv[argc++] = usb ? (char *)UDF_USBHOST_PATH : img;
+    int r = run_tool(env, udf_mkudf26_main, usb, argc, argv);
+    if (kfd >= 0)
+        close(kfd);
+    free(img), free(lab);
+    return r;
+}
+
+/* Repairs the volume on the disc in USB, or in the image IMAGE, as fsck.udf26 -y does (a
+ * volume not closed cleanly mounts read-only until then). PASS: an encrypted medium's. 0
+ * (clean, or repaired) or fsck.udf26's exit status; what it said comes from Udf.said(). */
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_repair(JNIEnv *env, jclass cls, jobject usb, jbyteArray image,
+                                                      jbyteArray pass)
+{
+    (void)cls;
+    char *img = image ? utf8_of(env, image) : NULL, keyfile[32] = "";
+    int kfd = -1, err;
+    if ((image && !img) || (err = pass_pipe(env, pass, keyfile, &kfd))) {
+        free(img);
+        return image && !img ? -ENOMEM : err;
+    }
+    char *argv[8];
+    int argc = 0;
+    argv[argc++] = "fsck.udf26";
+    argv[argc++] = "-y";
+    if (pass) {
+        argv[argc++] = "--key-file";
+        argv[argc++] = keyfile;
+    }
+    argv[argc++] = usb ? (char *)UDF_USBHOST_PATH : img;
+    int r = run_tool(env, udf_fsck_main, usb, argc, argv);
+    if (kfd >= 0)
+        close(kfd);
+    free(img);
+    return r;
+}
+
+/* What mkudf26 or fsck.udf26 said in the last format or repair (UTF-8 bytes); the log pump may still be a line behind. */
+EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_said(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    usleep(200000);
+    pthread_mutex_lock(&said_lock);
+    said_keep = false;
+    jbyteArray a = (*env)->NewByteArray(env, (jsize)said_len);
+    if (a)
+        (*env)->SetByteArrayRegion(env, a, 0, (jsize)said_len, (const jbyte *)said);
+    pthread_mutex_unlock(&said_lock);
+    return a;
+}
+
 /* An image file (PATH: its descriptor as /proc/self/fd/N, from the document the user picked). */
 EXPORT jlong JNICALL Java_net_cdrecord_udf26_Udf_mountImage(JNIEnv *env, jclass cls, jbyteArray path, jboolean ro,
                                                            jint charset)
@@ -622,6 +801,49 @@ EXPORT jstring JNICALL Java_net_cdrecord_udf26_Udf_error(JNIEnv *env, jclass cls
 }
 
 /* --- writing (UDF only) --- */
+
+/* What the volume is doing, as udf26top shows it: "key value" lines (udf_fs_monitor, which
+ * never waits for the drive). Not while it is being unmounted: the caller stops asking first. */
+EXPORT jstring JNICALL Java_net_cdrecord_udf26_Udf_monitor(JNIEnv *env, jclass cls, jlong h)
+{
+    (void)cls;
+    vol_t *v = V(h);
+    GONE(h, NULL);
+    if (!v->udf)
+        return NULL;
+    char buf[4096];
+    buf[0] = 0;
+    udf_fs_monitor(v->udf, buf, sizeof(buf));
+    return (*env)->NewStringUTF(env, buf);
+}
+
+/* A disc written in order whose session can be closed (other systems read it then). */
+EXPORT jboolean JNICALL Java_net_cdrecord_udf26_Udf_canClose(JNIEnv *env, jclass cls, jlong h)
+{
+    (void)env, (void)cls;
+    vol_t *v = V(h);
+    GONE(h, JNI_FALSE);
+    return v->udf && udf_fs_can_close(v->udf);
+}
+
+/* Read-only because it was not closed cleanly: Udf.repair makes it writable again. */
+EXPORT jboolean JNICALL Java_net_cdrecord_udf26_Udf_needsRepair(JNIEnv *env, jclass cls, jlong h)
+{
+    (void)env, (void)cls;
+    vol_t *v = V(h);
+    GONE(h, JNI_FALSE);
+    return v->udf && udf_fs_unclean(v->udf);
+}
+
+/* Close that session at the next unmount. */
+EXPORT void JNICALL Java_net_cdrecord_udf26_Udf_closeAtUnmount(JNIEnv *env, jclass cls, jlong h, jboolean on)
+{
+    (void)env, (void)cls;
+    vol_t *v = V(h);
+    GONE(h, );
+    if (v->udf)
+        udf_fs_close_at_unmount(v->udf, on);
+}
 
 EXPORT jboolean JNICALL Java_net_cdrecord_udf26_Udf_writable(JNIEnv *env, jclass cls, jlong h)
 {

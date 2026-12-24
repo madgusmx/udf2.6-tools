@@ -117,6 +117,70 @@ public final class Udf {
 
     public static native int unmount(long fs);
 
+    private static native int format(UsbDrive drive, byte[] image, byte[] label, byte[] pass);
+
+    private static native byte[] said();
+
+    private static native int repair(UsbDrive drive, byte[] image, byte[] pass);
+
+    /** Mounted read-only because it was not closed cleanly (repair() makes it writable again). */
+    public static native boolean needsRepair(long fs);
+
+    private static byte[] bytes(char[] pass) {
+        if (pass == null)
+            return null;
+        java.nio.ByteBuffer b = StandardCharsets.UTF_8.encode(java.nio.CharBuffer.wrap(pass));
+        byte[] p = new byte[b.remaining()];
+        b.get(p);
+        java.util.Arrays.fill(pass, '\0');
+        if (b.hasArray())
+            java.util.Arrays.fill(b.array(), (byte) 0);
+        return p;
+    }
+
+    /**
+     * Repairs the volume on the disc in DRIVE, or in the image at IMAGE when DRIVE is null, as
+     * fsck.udf26 -y does; status 0 (clean) or 1 (repaired) is good. PASS: of an encrypted medium.
+     */
+    public static Result repair(UsbDrive drive, String image, char[] pass) {
+        byte[] p = bytes(pass);
+        int r = repair(drive, image == null ? null : utf8(image), p);
+        if (p != null)
+            java.util.Arrays.fill(p, (byte) 0);
+        return new Result(r, new String(said(), StandardCharsets.UTF_8));
+    }
+
+    /** The result of a format or repair: the tool's exit status and what it said. */
+    public static final class Result {
+        public final int status;
+        public final String said;
+
+        Result(int status, String said) {
+            this.status = status;
+            this.said = said;
+        }
+    }
+
+    /**
+     * Formats the disc in DRIVE, or the image at IMAGE (/proc/self/fd/N) when DRIVE is null, as
+     * mkudf26 does (UDF 2.60). PASS not null: encrypted with it (LUKS2); the array is wiped.
+     */
+    public static Result format(UsbDrive drive, String image, String label, char[] pass) {
+        byte[] p = null;
+        if (pass != null) {
+            java.nio.ByteBuffer b = StandardCharsets.UTF_8.encode(java.nio.CharBuffer.wrap(pass));
+            p = new byte[b.remaining()];
+            b.get(p);
+            java.util.Arrays.fill(pass, '\0');
+            if (b.hasArray())
+                java.util.Arrays.fill(b.array(), (byte) 0);
+        }
+        int r = format(drive, image == null ? null : utf8(image), label == null ? null : utf8(label), p);
+        if (p != null)
+            java.util.Arrays.fill(p, (byte) 0);
+        return new Result(r, new String(said(), StandardCharsets.UTF_8));
+    }
+
     private static native byte[] kind(long fs);
 
     /** { "UDF" or the kind of ISO 9660, its label }. */
@@ -152,6 +216,15 @@ public final class Udf {
     public static native String error(int err);
 
     public static native boolean writable(long fs);
+
+    /** "key value" lines about what the volume is doing (as udf26top shows); null for an ISO. */
+    public static native String monitor(long fs);
+
+    /** A disc written in order (a quick-formatted DVD-RW, a write-once disc) whose session can be closed. */
+    public static native boolean canClose(long fs);
+
+    /** Close that session at the next unmount, so that other systems read the disc (it stays writable). */
+    public static native void closeAtUnmount(long fs, boolean on);
 
     private static native byte[] create(long fs, long parent, byte[] name, boolean dir);
 
