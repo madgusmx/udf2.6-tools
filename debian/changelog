@@ -1,3 +1,10 @@
+udf26 (0.5.26-1) trixie; urgency=medium
+
+  * Faster reading from optical discs: the read-ahead of a file no longer
+    made its own next read wait (up to 1 s every 4.5 MB).
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Wed, 23 Dec 2026 23:06:23 -0600
+
 udf26 (0.5.25-1) trixie; urgency=medium
 
   * New: udf26-tools, to read and write a UDF disc or image without the
