@@ -209,6 +209,9 @@ typedef struct udf_vol {
     size_t         npending, cap_pending;
     bool           changed;         /* something changed since mount */
     bool           lvid_marked_open;
+    uint64_t       change_gen;      /* bumped by every change (udf_vol_mark_changed) */
+    uint64_t       snap_gen;        /* change_gen written out by the last snapshot */
+    uint64_t       closed_gen;      /* change_gen when the volume was last marked closed while idle */
     bool           closing;
     bool           finished;        /* udf_vol_finish was done */
     bool             close_disc;    /* close the DVD-RW at unmount */
@@ -341,6 +344,14 @@ void     udf_vol_touch(udf_vol_t *vol);
 /* Internal: block cache callbacks installed by udf_vol_open(). */
 void     udf_vol_snapshot_cb(udf_bcache_t *bc, void *arg);
 void     udf_vol_committed_cb(void *arg, uint64_t epoch);
+void     udf_vol_idle_cb(void *arg);
+
+/* Something changed on the volume that the next commit must record. */
+static inline void udf_vol_mark_changed(udf_vol_t *vol)
+{
+    vol->changed = true;
+    vol->change_gen++;
+}
 int      udf_vol_space_init(udf_vol_t *vol);
 void     udf_vol_space_fini(udf_vol_t *vol);
 int      udf_vol_write_lvid(udf_vol_t *vol, bool close);

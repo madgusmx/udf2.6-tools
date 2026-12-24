@@ -244,7 +244,7 @@ static int virt_target(udf_vol_t *vol, udf_pmap_t *pm, uint32_t v, bool full, ud
     if (vol->nwa >= p->length)
         return -ENOSPC;
     uint32_t np = vol->nwa++;
-    vol->changed = true;
+    udf_vol_mark_changed(vol);
     if (!full) {
         uint8_t *b = calloc(1, vol->bs);
         if (!b)
@@ -1090,6 +1090,8 @@ int udf_vol_open(const char *path, const udf_vol_options_t *opt, udf_vol_t **out
     cfg.snapshot_arg = vol;
     cfg.on_committed = udf_vol_committed_cb;
     cfg.on_committed_arg = vol;
+    cfg.on_idle = udf_vol_idle_cb;
+    cfg.on_idle_arg = vol;
     if (!cfg.on_error) {
         cfg.on_error = udf_vol_write_failed_cb;
         cfg.on_error_arg = vol;
@@ -1227,13 +1229,15 @@ int udf_vol_finish(udf_vol_t *vol)
          * nothing was committed yet, the medium still says closed from before:
          * a first commit marks it open (a cut must not go unnoticed). */
         pthread_mutex_lock(&vol->fs_lock);
-        bool first = vol->changed && !vol->lvid_marked_open && !vol->append;
+        bool unrecorded = vol->changed && vol->change_gen != vol->closed_gen;
+        bool first = unrecorded && !vol->lvid_marked_open && !vol->append;
         pthread_mutex_unlock(&vol->fs_lock);
         if (first)
             udf_bc_sync(vol->bc);               /* (if it fails, the final commit tries again) */
         pthread_mutex_lock(&vol->fs_lock);
         vol->closing = true;
-        if (vol->changed || vol->lvid_marked_open)
+        unrecorded = vol->changed && vol->change_gen != vol->closed_gen;
+        if (unrecorded || vol->lvid_marked_open)
             udf_vol_write_lvid(vol, true);
         pthread_mutex_unlock(&vol->fs_lock);
     }

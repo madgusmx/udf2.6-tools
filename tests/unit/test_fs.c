@@ -96,6 +96,7 @@ static udf_fs_t *mount_fs(const char *path)
     udf_bc_default_config(&g_cache);
     g_cache.idle_ms = 3600000;              /* commits only when asked */
     g_cache.max_age_ms = 3600000;
+    g_cache.close_idle_ms = 300;            /* idle close soon (test_idle_close) */
     if (g_retry_ms)
         g_cache.retry_min_ms = g_cache.retry_max_ms = g_retry_ms;
     udf_fs_options_t o = { .uid = 1000, .gid = 1000, .cache = &g_cache };
@@ -1362,6 +1363,47 @@ static void test_monitor(void)
     free(d);
 }
 
+/* Idle close: once nothing was written for close_idle_ms after a commit,
+ * the volume on the medium says closed (a medium pulled out without
+ * unmounting needs no repair), with the free count of a real unmount; the
+ * next change marks it open again before anything else is written. */
+static void test_idle_close(void)
+{
+    char img[512], integ[32];
+    make_image(img, sizeof(img), "idleclose", &FORMATS[2], 64ull << 20);
+    udf_fs_t *fs = mount_fs(img);
+    if (!fs)
+        return;
+    uint8_t *d = malloc(1 << 20);
+    pattern(d, 1 << 20, 7);
+    for (int round = 0; round < 3; round++) {
+        struct stat st;
+        char name[16];
+        snprintf(name, sizeof(name), "f%d", round);
+        CHECK_OK(udf_fs_mknod(fs, &CTX, UDF_FS_ROOT_INO, name, S_IFREG | 0644, &st));
+        CHECK(udf_fs_write(fs, st.st_ino, d, 1 << 20, 0) == 1 << 20, "write");
+        udf_fs_forget(fs, st.st_ino, 1);
+        CHECK_OK(udf_fs_sync(fs));
+        udfinfo_free(img, integ, sizeof(integ));
+        CHECK(!strcmp(integ, "opened"), "round %d: integrity '%s' right after a commit", round, integ);
+        unsigned long long fr = fs_free(fs);
+        long long fb = -1;
+        for (int i = 0; i < 100; i++) {         /* close_idle_ms (300) and its commit */
+            usleep(50000);
+            fb = udfinfo_free(img, integ, sizeof(integ));
+            if (!strcmp(integ, "closed"))
+                break;
+        }
+        CHECK(!strcmp(integ, "closed"), "round %d: integrity '%s' after being idle", round, integ);
+        CHECK(fb >= 0 && (unsigned long long)fb >= fr && (unsigned long long)fb - fr <= g_free_slack,
+              "round %d: free blocks %lld on the medium, %llu mounted", round, fb, fr);
+    }
+    free(d);
+    unsigned long long fr = fs_free(fs);
+    CHECK_OK(udf_fs_unmount(fs));
+    check_closed(img, fr);
+}
+
 /* ------------------------------------------------------------------------- */
 
 static const struct { const char *name; void (*fn)(void); } tests[] = {
@@ -1378,6 +1420,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
     { "foreign",   test_foreign },
     { "relocate",  test_relocate },
     { "monitor",   test_monitor },
+    { "idleclose", test_idle_close },
 };
 
 int main(int argc, char **argv)
