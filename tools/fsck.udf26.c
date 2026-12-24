@@ -112,6 +112,11 @@ static int failed(const char *path, int err)
     return EXIT_ERROR;
 }
 
+/* The Android app runs this same program as a function (UDF_FSCK_ENTRY names it). */
+#ifdef UDF_FSCK_ENTRY
+#define main UDF_FSCK_ENTRY
+int main(int argc, char **argv);
+#endif
 int main(int argc, char **argv)
 {
     static const struct option lo[] = {

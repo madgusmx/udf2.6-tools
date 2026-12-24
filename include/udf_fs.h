@@ -98,6 +98,13 @@ int  udf_fs_unmount(udf_fs_t *fs);          /* commits everything */
 void udf_fs_set_wait_medium(udf_fs_t *fs, unsigned seconds);
 void udf_fs_stop_waiting(udf_fs_t *fs);
 bool udf_fs_writable(const udf_fs_t *fs);
+/* A disc written in order (a quick-formatted DVD-RW, or a write-once disc) whose session
+ * can be closed, so that other systems read it; it stays writable (a new session). */
+bool udf_fs_can_close(const udf_fs_t *fs);
+/* Mounted read-only because it was not closed cleanly (fsck.udf26 repairs it). */
+bool udf_fs_unclean(const udf_fs_t *fs);
+/* Close that session when the volume is unmounted (as the mount option close_disc). */
+void udf_fs_close_at_unmount(udf_fs_t *fs, bool on);
 uint32_t udf_fs_block_size(const udf_fs_t *fs);
 
 int  udf_fs_lookup(udf_fs_t *fs, uint64_t parent, const char *name, udf_stat_t *st);
