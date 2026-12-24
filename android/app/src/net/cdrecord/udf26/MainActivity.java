@@ -145,6 +145,7 @@ public class MainActivity extends Activity {
         status.setPadding(8, 8, 8, 8);
         root.addView(status);
         setContentView(root);
+        keepClearOfBars(root);
 
         IntentFilter f = new IntentFilter(ACTION_PERMISSION);
         f.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
@@ -171,15 +172,60 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    @Override
-    public void onBackPressed() {
-        if (vol != null && !dir.isEmpty()) {
-            int s = dir.lastIndexOf('/');
-            dir = s < 0 ? "" : dir.substring(0, s);
-            load();
-        } else {
-            super.onBackPressed();
+    /* Back goes up a folder. From Android 13 on (always when targeting 16) the system asks
+     * first whether the app wants it (predictive back: onBackPressed is no longer called):
+     * a callback registered only while inside a folder; at the top, back leaves the app. */
+    private Object backCallback;
+
+    private void up() {
+        int s = dir.lastIndexOf('/');
+        dir = s < 0 ? "" : dir.substring(0, s);
+        load();
+    }
+
+    private void backWanted(boolean inFolder) {
+        if (Build.VERSION.SDK_INT < 33)
+            return;
+        android.window.OnBackInvokedDispatcher d = getOnBackInvokedDispatcher();
+        if (inFolder && backCallback == null) {
+            android.window.OnBackInvokedCallback c = this::up;
+            d.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, c);
+            backCallback = c;
+        } else if (!inFolder && backCallback != null) {
+            d.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) backCallback);
+            backCallback = null;
         }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {                       /* (before Android 13) */
+        if (vol != null && !dir.isEmpty())
+            up();
+        else
+            super.onBackPressed();
+    }
+
+    /* Android 15 on draws the window under the status and navigation bars (16: always, when
+     * targeting it): the screen keeps clear of them, and of a display cutout. */
+    @SuppressWarnings("deprecation")
+    private void keepClearOfBars(final View root) {
+        final int pad = root.getPaddingLeft();
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            int l, t, r, b;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets i = in.getInsets(android.view.WindowInsets.Type.systemBars()
+                                                         | android.view.WindowInsets.Type.displayCutout()
+                                                         | android.view.WindowInsets.Type.ime());
+                l = i.left; t = i.top; r = i.right; b = i.bottom;
+            } else {
+                l = in.getSystemWindowInsetLeft(); t = in.getSystemWindowInsetTop();
+                r = in.getSystemWindowInsetRight(); b = in.getSystemWindowInsetBottom();
+            }
+            v.setPadding(pad + l, pad + t, pad + r, pad + b);
+            return in;
+        });
+        root.requestApplyInsets();
     }
 
     private void say(String s) {
@@ -208,6 +254,7 @@ public class MainActivity extends Activity {
     private void load() {
         final Volumes.Volume v = vol;
         final String d = dir;
+        backWanted(v != null && !d.isEmpty());
         boolean w = v != null && v.writable;
         add.setEnabled(w);
         newFolder.setEnabled(w);
