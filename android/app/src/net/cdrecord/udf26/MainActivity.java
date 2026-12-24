@@ -231,8 +231,8 @@ public class MainActivity extends Activity {
             Arrays.sort(shownItems, (a, b) -> a.isDirectory() != b.isDirectory() ? (a.isDirectory() ? -1 : 1)
                                                                                   : a.name.compareToIgnoreCase(b.name));
             runOnUiThread(() -> {
-                if (v != vol || !d.equals(dir))
-                    return;
+                if (v != vol || !d.equals(dir) || Volumes.get(v.id) != v)
+                    return;                     /* (another folder by now, or unmounted) */
                 items = shownItems;
                 rows.clear();
                 DateFormat df = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT);

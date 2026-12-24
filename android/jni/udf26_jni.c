@@ -136,6 +136,9 @@ typedef struct {
 } vol_t;
 
 #define V(h) ((vol_t *)(intptr_t)(h))
+/* An unmounted volume keeps its (small) handle, with nothing in it: a call racing the unmount
+ * (another app reading, the screen refreshing) then gets ENODEV, not freed memory. */
+#define GONE(h, r) do { if (!V(h)->udf && !V(h)->iso) return r; } while (0)
 
 static void seen(vol_t *v, uint64_t ino)
 {
@@ -280,6 +283,7 @@ EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_unmount(JNIEnv *env, jclass cls,
     (void)cls;
     vol_t *v = V(h);
     int err = 0;
+    GONE(h, 0);
     if (v->udf) {
         forget_all(v);                      /* (frees what was removed while looked up) */
         err = udf_fs_unmount(v->udf);
@@ -293,7 +297,7 @@ EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_unmount(JNIEnv *env, jclass cls,
             drive = NULL;
         }
     }
-    free(v);
+    v->udf = NULL, v->iso = NULL;           /* (kept, not freed: see GONE) */
     return err;
 }
 
@@ -301,6 +305,7 @@ EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_unmount(JNIEnv *env, jclass cls,
 EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_kind(JNIEnv *env, jclass cls, jlong h)
 {
     (void)cls;
+    GONE(h, NULL);
     vol_t *v = V(h);
     char b[200];
     if (v->udf)
@@ -367,6 +372,7 @@ static int iso_fill(void *ctx, const udf_iso_entry_t *e)
 EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_list(JNIEnv *env, jclass cls, jlong h, jlong ino, jobject list)
 {
     (void)cls;
+    GONE(h, -ENODEV);
     vol_t *v = V(h);
     list_t l = { env, list, (*env)->GetMethodID(env, (*env)->GetObjectClass(env, list), "add", "(Ljava/lang/Object;)Z") };
     if (v->iso)
@@ -391,6 +397,7 @@ EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_lookup(JNIEnv *env, jclass
                                                             jbyteArray name)
 {
     (void)cls;
+    GONE(h, NULL);
     vol_t *v = V(h);
     char *n = utf8_of(env, name);
     jbyteArray r = NULL;
@@ -416,6 +423,7 @@ EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_lookup(JNIEnv *env, jclass
 EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_readlink(JNIEnv *env, jclass cls, jlong h, jlong ino, jint dummy)
 {
     (void)cls, (void)dummy;
+    GONE(h, NULL);
     char b[4096];
     int r = V(h)->udf ? udf_fs_readlink(V(h)->udf, (uint64_t)ino, b, sizeof(b))
                       : udf_iso_readlink(V(h)->iso, (uint64_t)ino, b, sizeof(b));
@@ -442,6 +450,7 @@ EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_read(JNIEnv *env, jclass cls, jl
                                                     jlong off, jint len)
 {
     (void)cls;
+    GONE(h, -ENODEV);
     void *b = malloc(len > 0 ? (size_t)len : 1);
     if (!b)
         return -ENOMEM;
@@ -457,6 +466,7 @@ EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_read(JNIEnv *env, jclass cls, jl
 EXPORT jlongArray JNICALL Java_net_cdrecord_udf26_Udf_statfs(JNIEnv *env, jclass cls, jlong h)
 {
     (void)cls;
+    GONE(h, NULL);
     jlong r[3];
     if (V(h)->udf) {
         struct statvfs s;
