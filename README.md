@@ -449,6 +449,18 @@ in. `udf26fs` also opens media formatted by `cryptsetup luksFormat`. See
 `mount -t udf26 /dev/sr0 /mnt/disc` asks for the passphrase of an encrypted
 disc and mounts any other directly; fstab lines work too.
 
+Two things to know:
+
+- **`cryptsetup luksFormat` on an image file** encrypts in 4096-byte units,
+  which do not fit the 2048-byte blocks of an optical disc's UDF; udf26 then
+  refuses to open it ("the encryption unit (4096 bytes) ... does not fit").
+  Give `--sector-size 2048` (mkudf26 --encrypt does that by itself).
+- **A disc to open on a phone**: the passphrase is turned into the key with
+  Argon2id, which takes as much memory as it was made with: 1 GiB by default
+  (as cryptsetup). A phone with 2 GB opens it, slower (7 s on a 2 GB Android,
+  2 s on 4 GB), closing other apps to make room. For a disc meant for phones,
+  format it with `mkudf26 --encrypt --argon-memory 256`.
+
 ### Optical drives that refuse large reads
 
 Some drives (or the bridge in front of them) refuse a READ of 128 blocks

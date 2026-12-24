@@ -394,6 +394,10 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         uint32_t chunk = 32;
         int maxsect = 0;
         unsigned hwkb = hw_sectors_kb(st.st_rdev);
+#ifdef UDF_USBHOST
+        if (udf_usbhost_fd(fd))
+            hwkb = udf_usbhost_max_kb();
+#endif
         if (hwkb)
             chunk = hwkb / 2u;
         else if (ioctl(fd, BLKSECTGET, &maxsect) == 0 && maxsect > 0)
