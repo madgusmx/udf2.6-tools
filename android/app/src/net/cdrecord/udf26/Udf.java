@@ -72,6 +72,39 @@ public final class Udf {
         return s.getBytes(StandardCharsets.UTF_8);
     }
 
+    /** What an encrypted medium answers: no passphrase given, or not this one. */
+    public static final int ENOKEY = -126, EACCES = -13;
+
+    private static native void passphrase(byte[] pass);
+
+    /** For the next mount of an encrypted disc or image; null forgets it. The array is wiped. */
+    public static void passphrase(char[] pass) {
+        if (pass == null) {
+            passphrase((byte[]) null);
+            return;
+        }
+        java.nio.ByteBuffer b = StandardCharsets.UTF_8.encode(java.nio.CharBuffer.wrap(pass));
+        byte[] a = new byte[b.remaining()];
+        b.get(a);
+        java.util.Arrays.fill(pass, '\0');
+        if (b.hasArray())
+            java.util.Arrays.fill(b.array(), (byte) 0);
+        passphrase(a);
+        java.util.Arrays.fill(a, (byte) 0);
+    }
+
+    public static native String cryptWhy();
+
+    private static native void cacheDir(byte[] dir);
+
+    /** Where changes that do not fit in RAM wait (the app's cache folder); before mounting. */
+    public static void cacheDir(String dir) {
+        cacheDir(utf8(dir));
+    }
+
+    /** The most KiB one command to a drive moves, for the next mount (0: the default). */
+    public static native void maxTransfer(int kb);
+
     /** The disc in DRIVE: a handle, or -errno. */
     public static native long mount(UsbDrive drive, boolean readOnly, int charset);
 

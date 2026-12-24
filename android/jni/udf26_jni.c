@@ -16,8 +16,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "udf_bcache.h"
+#include "udf_dev.h"
 #include "udf_fs.h"
 #include "udf_iso.h"
 #include "udf_usbhost.h"
@@ -69,52 +72,108 @@ __attribute__((visibility("default"))) JNIEXPORT jint JNI_OnLoad(JavaVM *jvm, vo
 
 /* --- SCSI commands, to Java --- */
 
-static JNIEnv *env_of_thread(bool *attached)
+/* Per engine thread: attached to the VM once (a detach at every command cost 25 ms each:
+ * a Java thread made and dropped), with its arrays kept from one command to the next. */
+typedef struct {
+    JNIEnv    *env;
+    bool       attached;
+    jbyteArray cdb[17];         /* by length: the CBW takes the CDB's own length */
+    jbyteArray data, sense;
+    size_t     cap;
+} jthread_t;
+
+static pthread_key_t  jkey;
+static pthread_once_t jonce = PTHREAD_ONCE_INIT;
+
+static void jthread_end(void *p)
 {
-    JNIEnv *env = NULL;
-    *attached = false;
-    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK)
-        return env;
-    if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK)
+    jthread_t *t = p;
+    JNIEnv *env = t->env;
+    if (env) {
+        for (int i = 0; i < 17; i++)
+            if (t->cdb[i])
+                (*env)->DeleteGlobalRef(env, t->cdb[i]);
+        if (t->data)
+            (*env)->DeleteGlobalRef(env, t->data);
+        if (t->sense)
+            (*env)->DeleteGlobalRef(env, t->sense);
+    }
+    if (t->attached)
+        (*vm)->DetachCurrentThread(vm);
+    free(t);
+}
+
+static void jkey_make(void)
+{
+    pthread_key_create(&jkey, jthread_end);
+}
+
+static jthread_t *jthread(void)
+{
+    pthread_once(&jonce, jkey_make);
+    jthread_t *t = pthread_getspecific(jkey);
+    if (t)
+        return t;
+    if (!(t = calloc(1, sizeof(*t))))
         return NULL;
-    *attached = true;
-    return env;
+    if ((*vm)->GetEnv(vm, (void **)&t->env, JNI_VERSION_1_6) != JNI_OK) {
+        if ((*vm)->AttachCurrentThread(vm, &t->env, NULL) != JNI_OK) {
+            free(t);
+            return NULL;
+        }
+        t->attached = true;             /* (detached when the thread ends: jthread_end) */
+    }
+    pthread_setspecific(jkey, t);
+    return t;
+}
+
+static jbyteArray keep(JNIEnv *env, jsize n)
+{
+    jbyteArray l = (*env)->NewByteArray(env, n);
+    if (!l)
+        return NULL;
+    jbyteArray g = (*env)->NewGlobalRef(env, l);
+    (*env)->DeleteLocalRef(env, l);
+    return g;
 }
 
 static int to_java(void *ctx, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len,
                    unsigned timeout_ms, uint8_t sense[3])
 {
     (void)ctx;
-    bool attached;
-    JNIEnv *env = env_of_thread(&attached);
-    if (!env || !drive) {
+    jthread_t *t = jthread();
+    JNIEnv *env = t ? t->env : NULL;
+    if (!env || !drive || cdb_len > 16) {
         __android_log_print(ANDROID_LOG_WARN, TAG, "command %02Xh: no %s", cdb[0], env ? "drive" : "JNI thread");
         return -ENODEV;
     }
-    int r = -ENOMEM;
-    jbyteArray c = (*env)->NewByteArray(env, (jsize)cdb_len);
-    jbyteArray d = (*env)->NewByteArray(env, (jsize)len);
-    jbyteArray s = (*env)->NewByteArray(env, 3);
-    if (c && d && s) {
-        (*env)->SetByteArrayRegion(env, c, 0, (jsize)cdb_len, (const jbyte *)cdb);
-        if (dir == 2 && len)
-            (*env)->SetByteArrayRegion(env, d, 0, (jsize)len, (const jbyte *)buf);
-        r = (*env)->CallIntMethod(env, drive, scsi_method, c, d, (jint)len, (jint)dir, (jint)timeout_ms, s);
-        if ((*env)->ExceptionCheck(env)) {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
-            r = -EIO;
-        }
-        if (r == 0 && dir == 1 && len)
-            (*env)->GetByteArrayRegion(env, d, 0, (jsize)len, (jbyte *)buf);
-        if (r == -EIO && sense)
-            (*env)->GetByteArrayRegion(env, s, 0, 3, (jbyte *)sense);
+    if (!t->cdb[cdb_len])
+        t->cdb[cdb_len] = keep(env, (jsize)cdb_len);
+    if (!t->sense)
+        t->sense = keep(env, 3);
+    if (len > t->cap || !t->data) {
+        size_t cap = len < 65536 ? 65536 : len;
+        if (t->data)
+            (*env)->DeleteGlobalRef(env, t->data);
+        t->data = keep(env, (jsize)cap);
+        t->cap = t->data ? cap : 0;
     }
-    if (c) (*env)->DeleteLocalRef(env, c);
-    if (d) (*env)->DeleteLocalRef(env, d);
-    if (s) (*env)->DeleteLocalRef(env, s);
-    if (attached)
-        (*vm)->DetachCurrentThread(vm);
+    jbyteArray c = t->cdb[cdb_len], d = t->data, s = t->sense;
+    if (!c || !d || !s)
+        return -ENOMEM;
+    (*env)->SetByteArrayRegion(env, c, 0, (jsize)cdb_len, (const jbyte *)cdb);
+    if (dir == 2 && len)
+        (*env)->SetByteArrayRegion(env, d, 0, (jsize)len, (const jbyte *)buf);
+    int r = (*env)->CallIntMethod(env, drive, scsi_method, c, d, (jint)len, (jint)dir, (jint)timeout_ms, s);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        r = -EIO;
+    }
+    if (r == 0 && dir == 1 && len)
+        (*env)->GetByteArrayRegion(env, d, 0, (jsize)len, (jbyte *)buf);
+    if (r == -EIO && sense)
+        (*env)->GetByteArrayRegion(env, s, 0, 3, (jbyte *)sense);
     return r;
 }
 
@@ -220,6 +279,42 @@ static jbyteArray iso_entry(JNIEnv *env, const char *name, const udf_iso_entry_t
     return entry(env, name, e->ino, e->mode, (int64_t)e->size, e->mtime);
 }
 
+/* The app's cache folder (Context.getCacheDir): where changes that do not fit in RAM wait. */
+static char spill_dir[1024];
+
+EXPORT void JNICALL Java_net_cdrecord_udf26_Udf_cacheDir(JNIEnv *env, jclass cls, jbyteArray dir)
+{
+    (void)cls;
+    char *d = utf8_of(env, dir);
+    if (d) {
+        snprintf(spill_dir, sizeof(spill_dir), "%s", d);
+        free(d);
+    }
+}
+
+/* A phone has 2 to 8 GB, shared with every app, and Android stops the app using most when
+ * memory runs short (what it held in RAM, not yet on the disc, is then lost): changes wait in
+ * RAM up to a tenth of it, without the engine's 512 MiB floor (at least 128 MiB), the rest in
+ * a staging file in the app's cache folder, up to half of the space free there. */
+static void phone_cache(udf_bc_config_t *c)
+{
+    udf_bc_default_config(c);
+    long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && psz > 0) {
+        uint64_t tenth = (uint64_t)pages * (uint64_t)psz / 10, floor = 128ull << 20;
+        c->ram_limit = (size_t)(tenth < floor ? floor : tenth);
+    }
+    struct statvfs st;
+    if (spill_dir[0] && statvfs(spill_dir, &st) == 0) {
+        uint64_t half = (uint64_t)st.f_bavail * st.f_frsize / 2;
+        c->spill_dir = spill_dir;
+        if (half < c->spill_limit)
+            c->spill_limit = half;
+    }
+    fprintf(stderr, "udf: changes wait in RAM up to %zu MiB, then in %s up to %llu MiB\n", c->ram_limit >> 20,
+            c->spill_dir ? c->spill_dir : "(nowhere)", (unsigned long long)(c->spill_dir ? c->spill_limit >> 20 : 0));
+}
+
 static jlong mount_path(const char *path, bool ro, int charset, bool usb)
 {
     vol_t *v = calloc(1, sizeof(*v));
@@ -231,7 +326,14 @@ static jlong mount_path(const char *path, bool ro, int charset, bool usb)
     o.read_only = ro;
     o.uid = getuid();
     o.gid = getgid();
+    udf_bc_config_t cache;
+    phone_cache(&cache);
+    o.cache = &cache;
     int err = udf_fs_mount(path, &o, &v->udf);
+    if (err == -ENOKEY || err == -EACCES) { /* encrypted: no passphrase, or not this one */
+        free(v);
+        return err;
+    }
     if (err) {                              /* not UDF (or not a UDF this engine mounts): ISO 9660 */
         v->udf = NULL;
         int ierr = udf_iso_mount(path, &v->iso);
@@ -299,6 +401,38 @@ EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_unmount(JNIEnv *env, jclass cls,
     }
     v->udf = NULL, v->iso = NULL;           /* (kept, not freed: see GONE) */
     return err;
+}
+
+/* The passphrase for the next mount of an encrypted medium (LUKS2); null forgets it. The
+ * volume key found stays in this process for that medium, so the passphrase is not kept. */
+EXPORT void JNICALL Java_net_cdrecord_udf26_Udf_passphrase(JNIEnv *env, jclass cls, jbyteArray pass)
+{
+    (void)cls;
+    if (!pass) {
+        udf_dev_set_passphrase(NULL, 0);
+        return;
+    }
+    jsize n = (*env)->GetArrayLength(env, pass);
+    jbyte *b = (*env)->GetByteArrayElements(env, pass, NULL);
+    if (b) {
+        udf_dev_set_passphrase((const char *)b, (size_t)n);
+        memset(b, 0, (size_t)n);
+        (*env)->ReleaseByteArrayElements(env, pass, b, 0);
+    }
+}
+
+/* Why an encrypted medium did not open (empty if it is not that). */
+EXPORT jstring JNICALL Java_net_cdrecord_udf26_Udf_cryptWhy(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    return (*env)->NewStringUTF(env, udf_dev_crypt_why());
+}
+
+/* The most KiB per command to the drive, for the next mount (0: the default). */
+EXPORT void JNICALL Java_net_cdrecord_udf26_Udf_maxTransfer(JNIEnv *env, jclass cls, jint kb)
+{
+    (void)env, (void)cls;
+    udf_usbhost_set_max_kb(kb > 0 ? (unsigned)kb : 0);
 }
 
 /* "UDF" or the kind of ISO 9660, then a tab and the label (UTF-8 bytes). */

@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         usb = (UsbManager) getSystemService(USB_SERVICE);
+        Udf.cacheDir(getCacheDir().getAbsolutePath());
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(16, 16, 16, 16);
@@ -272,9 +273,42 @@ public class MainActivity extends Activity {
     }
 
     private void mount(final UsbDevice d) {
+        String p = getIntent().getStringExtra("pass");                 /* (tests) */
+        mount(d, p == null ? null : p.toCharArray());
+    }
+
+    /** (java.util.function is Android 7 on; the app runs from 5.0) */
+    private interface WithPass {
+        void accept(char[] pass);
+    }
+
+    /** Asks for the passphrase of an encrypted disc or image, then runs AGAIN with it. */
+    private void askPassphrase(String title, boolean wrong, final WithPass again) {
+        runOnUiThread(() -> {
+            final EditText pass = new EditText(this);
+            pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                              | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            new AlertDialog.Builder(this).setTitle(title)
+                    .setMessage(wrong ? R.string.pass_wrong : R.string.pass_ask).setView(pass)
+                    .setPositiveButton(android.R.string.ok, (dl, w) -> {
+                        android.text.Editable e = pass.getText();
+                        char[] c = new char[e.length()];
+                        e.getChars(0, c.length, c, 0);
+                        e.clear();
+                        again.accept(c);
+                    }).setNegativeButton(android.R.string.cancel, null).show();
+        });
+    }
+
+    private void mount(final UsbDevice d, final char[] pass) {
         say(getString(R.string.reading_disc));
         work.execute(() -> {
             try {
+                Udf.maxTransfer(getIntent().getIntExtra("xferkb", 0));     /* (tests) */
+                if (pass != null) {
+                    say(getString(R.string.unlocking));
+                    Udf.passphrase(pass);
+                }
                 Volumes.Volume v = Volumes.mountUsb(this, usb, d, Udf.CS_AUTO);
                 vol = v;
                 dir = "";
@@ -282,8 +316,16 @@ public class MainActivity extends Activity {
                 refreshVolumes();
                 if (getIntent().getBooleanExtra("write", false))
                     SelfTest.write(v);
+                if (getIntent().getBooleanExtra("links", false))
+                    SelfTest.links(v);
                 if (getIntent().getBooleanExtra("tree", false))
                     SelfTest.tree(v);
+                if (getIntent().getBooleanExtra("unmount", false))
+                    Volumes.unmount(this, v);
+            } catch (Volumes.Locked e) {
+                say(getString(R.string.cannot_mount, e.getMessage() + " " + Udf.cryptWhy()));
+                getIntent().removeExtra("pass");
+                askPassphrase(getString(R.string.encrypted_disc), e.wrong, c -> mount(d, c));
             } catch (Exception e) {
                 say(getString(R.string.cannot_mount, e.getMessage()));
                 Log.w(TAG, e);
@@ -322,10 +364,23 @@ public class MainActivity extends Activity {
             try {
                 ParcelFileDescriptor pfd = ParcelFileDescriptor.open(f, rw ? ParcelFileDescriptor.MODE_READ_WRITE
                                                                            : ParcelFileDescriptor.MODE_READ_ONLY);
+                String p = getIntent().getStringExtra("pass");
+                if (p != null) {
+                    long t0 = System.nanoTime();
+                    Udf.passphrase(p.toCharArray());
+                    Log.i(TAG, "unlock: passphrase given");
+                    getIntent().putExtra("t0", t0);
+                }
                 Volumes.Volume v = Volumes.mountImage(this, pfd, name, rw, Udf.CS_AUTO);
+                long t0 = getIntent().getLongExtra("t0", 0);
+                if (t0 != 0)
+                    Log.i(TAG, String.format("unlock: mounted in %.1f s (key derivation included)",
+                                             (System.nanoTime() - t0) / 1e9));
                 vol = v;
                 dir = "";
                 refreshVolumes();
+                if (getIntent().getBooleanExtra("write", false))
+                    SelfTest.write(v);
                 SelfTest.tree(v);
                 if (getIntent().getBooleanExtra("links", false)) {
                     SelfTest.links(v);
@@ -333,6 +388,9 @@ public class MainActivity extends Activity {
                 }
                 if (getIntent().getBooleanExtra("unmount", false))
                     Volumes.unmount(this, v);
+            } catch (Volumes.Locked e) {
+                Log.i(TAG, "unlock: " + (e.wrong ? "WRONG" : "NEEDED") + " " + Udf.cryptWhy());
+                say(getString(R.string.cannot_mount, e.getMessage()));
             } catch (Exception e) {
                 say(getString(R.string.cannot_mount, e.getMessage()));
             }
@@ -352,6 +410,10 @@ public class MainActivity extends Activity {
     }
 
     private void mountImage(final Uri u) {
+        mountImage(u, null);
+    }
+
+    private void mountImage(final Uri u, final char[] pass) {
         final String name = displayName(u);
         say(getString(R.string.reading_image, name));
         work.execute(() -> {
@@ -364,11 +426,18 @@ public class MainActivity extends Activity {
                     rw = false;
                     pfd = getContentResolver().openFileDescriptor(u, "r");
                 }
+                if (pass != null) {
+                    say(getString(R.string.unlocking));
+                    Udf.passphrase(pass);
+                }
                 Volumes.Volume v = Volumes.mountImage(this, pfd, name, rw, Udf.CS_AUTO);
                 vol = v;
                 dir = "";
                 say(getString(R.string.mounted, v.title, v.kind));
                 refreshVolumes();
+            } catch (Volumes.Locked e) {
+                say(getString(R.string.cannot_mount, e.getMessage()));
+                askPassphrase(name, e.wrong, c -> mountImage(u, c));
             } catch (Exception e) {
                 say(getString(R.string.cannot_mount, e.getMessage()));
             }

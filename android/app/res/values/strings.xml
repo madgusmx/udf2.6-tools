@@ -33,4 +33,8 @@
     <string name="copy_failed">Cannot copy %1$s: %2$s</string>
     <string name="cannot_create">Cannot create %1$s (is it there already?)</string>
     <string name="writing_disc">Writing to the disc…</string>
+    <string name="encrypted_disc">Encrypted disc</string>
+    <string name="pass_ask">This disc is encrypted. Its passphrase:</string>
+    <string name="pass_wrong">That passphrase does not open it. Try again:</string>
+    <string name="unlocking">Unlocking (this takes a few seconds and memory)…</string>
 </resources>

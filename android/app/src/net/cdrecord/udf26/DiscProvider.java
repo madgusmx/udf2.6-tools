@@ -45,6 +45,7 @@ public class DiscProvider extends DocumentsProvider {
 
     @Override
     public boolean onCreate() {
+        Udf.cacheDir(getContext().getCacheDir().getAbsolutePath());     /* (started before the screen) */
         io = new HandlerThread("udf26-documents");
         io.start();
         ioHandler = new Handler(io.getLooper());

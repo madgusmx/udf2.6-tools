@@ -24,6 +24,9 @@ void udf_usbhost_set(udf_usbhost_cmd_t cmd, void *ctx);
 bool udf_usbhost_path(const char *path);
 int  udf_usbhost_open(void);         /* a stand-in descriptor for the device layer */
 bool udf_usbhost_fd(int fd);
+/* The most KiB one command moves (the device layer's chunk; it halves when the drive refuses). */
+void     udf_usbhost_set_max_kb(unsigned kb);
+unsigned udf_usbhost_max_kb(void);
 int  udf_usbhost_cmd(const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len,
                      unsigned timeout_ms, uint8_t sense[3]);
 

@@ -80,6 +80,21 @@ public final class Volumes {
                              serial == null ? d.getDeviceName().replace('/', '_') : serial);
     }
 
+    /** An encrypted disc or image: a passphrase is needed (wrong: the last one was not it). */
+    public static final class Locked extends IOException {
+        public final boolean wrong;
+
+        Locked(boolean wrong) {
+            super(wrong ? "wrong passphrase" : "encrypted: a passphrase is needed");
+            this.wrong = wrong;
+        }
+    }
+
+    private static void locked(long fs) throws Locked {
+        if (fs == Udf.ENOKEY || fs == Udf.EACCES)
+            throw new Locked(fs == Udf.EACCES);
+    }
+
     /** Mounts the disc in drive D (permission given): read-write if it can be written. */
     public static Volume mountUsb(Context c, UsbManager m, UsbDevice d, int charset) throws IOException {
         String id = usbId(d);
@@ -100,10 +115,12 @@ public final class Volumes {
             throw e;
         }
         long fs = Udf.mount(drive, false, charset);
-        if (fs < 0)
+        if (fs < 0 && fs != Udf.ENOKEY && fs != Udf.EACCES)
             fs = Udf.mount(drive, true, charset);        /* (a volume this engine only reads) */
+        Udf.passphrase((char[]) null);
         if (fs < 0) {
             drive.close();
+            locked(fs);
             throw new IOException(Udf.error((int) fs));
         }
         return add(c, id, name, fs, drive, null, charset);
@@ -114,10 +131,12 @@ public final class Volumes {
             throws IOException {
         String path = "/proc/self/fd/" + pfd.getFd();
         long fs = Udf.mountImage(path, !rw, charset);
-        if (fs < 0 && rw)
+        if (fs < 0 && rw && fs != Udf.ENOKEY && fs != Udf.EACCES)
             fs = Udf.mountImage(path, true, charset);
+        Udf.passphrase((char[]) null);
         if (fs < 0) {
             pfd.close();
+            locked(fs);
             throw new IOException(Udf.error((int) fs));
         }
         String id;

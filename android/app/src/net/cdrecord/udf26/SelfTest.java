@@ -31,10 +31,18 @@ final class SelfTest {
                 return null;
             try {
                 int n;
-                while ((n = Udf.read(v.fs, ino, b, off, b.length)) > 0) {
+                long inRead = 0, calls = 0, t;
+                while (true) {
+                    t = System.nanoTime();
+                    n = Udf.read(v.fs, ino, b, off, b.length);
+                    inRead += System.nanoTime() - t;
+                    calls++;
+                    if (n <= 0)
+                        break;
                     c.update(b, 0, n);
                     off += n;
                 }
+                Log.i(TAG, String.format("read: %d calls, %.2f s in Udf.read", calls, inRead / 1e9));
                 if (n < 0)
                     return null;
             } finally {
@@ -46,12 +54,14 @@ final class SelfTest {
 
     /** Every file of V, as "tree: CRC32 SIZE PATH" (links: "tree: LINK PATH -> TARGET"), to compare with the host. */
     static void tree(Volumes.Volume v) {
+        UsbDrive.stats();
         long t0 = System.nanoTime();
         long[] total = { 0, 0 };
         walk(v, "", total, 0);
         double s = (System.nanoTime() - t0) / 1e9;
         Log.i(TAG, String.format("tree: done, %d files, %d bytes, %.1f s, %.1f MB/s", total[0], total[1], s,
                                  total[1] / 1e6 / s));
+        Log.i(TAG, "tree: drive " + UsbDrive.stats());
     }
 
     private static void walk(Volumes.Volume v, String dir, long[] total, int depth) {
@@ -104,6 +114,7 @@ final class SelfTest {
         java.util.Random r = new java.util.Random(size);
         byte[] b = new byte[1 << 20];
         long t0 = System.nanoTime();
+        UsbDrive.stats();
         synchronized (v) {
             Udf.open(v.fs, f.ino);
             for (long off = 0; off < size; off += b.length) {
@@ -123,6 +134,7 @@ final class SelfTest {
             err = Udf.sync(v.fs);
         }
         double s = (System.nanoTime() - t0) / 1e9;
+        Log.i(TAG, "write: drive " + UsbDrive.stats());
         check(err == 0, String.format("write: android-test/%s, %d MB, CRC32 %08x, %.1f s (%.1f MB/s)%s", name,
                                       size >> 20, crc.getValue(), s, size / 1e6 / s,
                                       err < 0 ? ", sync: " + Udf.error(err) : ""));

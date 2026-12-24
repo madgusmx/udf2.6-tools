@@ -686,6 +686,11 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
         }
         uint64_t gen = bc->evict_gen;
         uint64_t fs = lba + i, fe = lba + j + ra;
+        /* The stream holding the drive reaches as far as it reads ahead: else, its read-ahead
+         * used up, its next read starts past turn_end + read_near and is taken for another
+         * stream, which waits up to read_idle_ms for it (measured: 1 s every 4.5 MB). */
+        if (bc->turn_held && fs <= bc->turn_end && fe > bc->turn_end)
+            bc->turn_end = fe;
         bool flying = bc->ninflight < MAX_INFLIGHT;
         if (flying) {
             bc->inflight[bc->ninflight].s = fs;

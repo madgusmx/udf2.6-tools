@@ -58,3 +58,17 @@ int udf_usbhost_cmd(const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, si
     return r;
 }
 #endif
+
+/* 128 KiB: what Linux's usb-storage gives most bridges is 120 (max_sectors 240), the power of
+ * two above it is taken by the bridges tried (they refuse, and the size halves, if not). */
+static unsigned max_kb = 128;
+
+void udf_usbhost_set_max_kb(unsigned kb)
+{
+    max_kb = kb ? kb : 128;
+}
+
+unsigned udf_usbhost_max_kb(void)
+{
+    return max_kb;
+}

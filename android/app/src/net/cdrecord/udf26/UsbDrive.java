@@ -92,7 +92,9 @@ public final class UsbDrive implements AutoCloseable {
 
     private void bulk(UsbEndpoint e, byte[] b, int off, int len, int timeout) throws IOException {
         while (len > 0) {
-            int n = Math.min(len, 16384);                /* (before Android 9, at most 16 KB a call) */
+            /* Before Android 9, at most 16 KB a call (each one a round trip of its own); from 9
+             * on, the whole transfer in one: the kernel queues its pieces back to back. */
+            int n = Math.min(len, android.os.Build.VERSION.SDK_INT >= 28 ? 1 << 20 : 16384);
             int r = conn.bulkTransfer(e, b, off, n, timeout);
             if (r < 0)
                 throw new IOException("USB transfer failed");
@@ -178,11 +180,55 @@ public final class UsbDrive implements AutoCloseable {
      * For the engine (udf26_jni.c): DIR 0 no data, 1 from the drive, 2 to it.
      * Returns 0, -5 (EIO: SENSE holds key, ASC, ASCQ) or -19 (ENODEV: the drive is gone).
      */
+    /* (tests) per opcode: commands, bytes, nanoseconds; see stats() */
+    private static final long[][] stat = new long[256][3];
+    private static long engineNs, lastEnd;
+
+    /** What the engine asked of the drives since the last call, a line per opcode; then cleared. */
+    public static synchronized String stats() {
+        StringBuilder b = new StringBuilder();
+        long all = 0;
+        for (int i = 0; i < 256; i++) {
+            if (stat[i][0] == 0)
+                continue;
+            all += stat[i][2];
+            b.append(String.format("%02Xh: %d commands, %.1f MB, %.2f s, %.2f ms each, %d KB each; ", i, stat[i][0],
+                                   stat[i][1] / 1e6, stat[i][2] / 1e9, stat[i][2] / 1e6 / stat[i][0],
+                                   stat[i][1] / 1024 / stat[i][0]));
+            stat[i][0] = stat[i][1] = stat[i][2] = 0;
+        }
+        b.append(String.format("in USB %.2f s, between commands %.2f s", all / 1e9, engineNs / 1e9));
+        if (!senses.isEmpty())
+            b.append("; refused: ").append(senses);
+        senses.clear();
+        engineNs = 0;
+        lastEnd = 0;
+        return b.toString();
+    }
+
+    private static final java.util.TreeMap<String, Integer> senses = new java.util.TreeMap<>();
+
+    private static synchronized void senseCount(int op, int key, int asc, int ascq) {
+        senses.merge(String.format("%02Xh %X/%02X/%02X", op, key, asc, ascq), 1, Integer::sum);
+    }
+
+    private static synchronized void count(int op, int len, long t0, long t1) {
+        stat[op][0]++;
+        stat[op][1] += len;
+        stat[op][2] += t1 - t0;
+        if (lastEnd != 0)
+            engineNs += t0 - lastEnd;
+        lastEnd = t1;
+    }
+
     public int scsi(byte[] cdb, byte[] data, int len, int dir, int timeoutMs, byte[] sense) {
+        long t0 = System.nanoTime();
         try {
             command(cdb, data, dir == 0 ? 0 : len, dir != 2, Math.max(timeoutMs, 1000));
+            count(cdb[0] & 0xFF, dir == 0 ? 0 : len, t0, System.nanoTime());
             return 0;
         } catch (CheckCondition e) {
+            senseCount(cdb[0] & 0xFF, e.key, e.asc, e.ascq);
             sense[0] = (byte) e.key;
             sense[1] = (byte) e.asc;
             sense[2] = (byte) e.ascq;

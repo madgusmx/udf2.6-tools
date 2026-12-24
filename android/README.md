@@ -25,5 +25,15 @@ mounted disc or image as a storage location, through a DocumentsProvider.
   the app makes, renames and removes both kinds. **An absolute link (`/a/b`) is taken from the
   root of the disc**: on Android there is no other root to follow it to. On Linux the same link
   points into the computer's own folders.
+- **Encrypted discs and images (LUKS2)**, made by `mkudf26 --encrypt` or by `cryptsetup
+  luksFormat --sector-size 2048`: the app asks for the passphrase, reads and writes them, and
+  Linux opens what it wrote with `cryptsetup open`. The passphrase is not kept. Unlocking takes
+  as much memory as the disc was made with (1 GiB by default): on a 2 GB phone Android closes
+  other apps to make room, and it takes a few seconds more.
+- **Speed**: reading as fast as the drive goes (about 10 MB/s on a BD drive over USB 2); writing
+  an optical disc is slower, as every write is read back and checked (1.5 MB/s on a BD-RE at
+  its slowest speed).
+- **Memory**: what is not on the disc yet waits in RAM (a tenth of the phone's memory, at
+  least 128 MB), then in the app's cache folder.
 - **New files have no owner** (written as "unspecified"), so every system reads them.
 - **Unmount before unplugging**, or the last changes may not be on the disc.
