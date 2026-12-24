@@ -125,6 +125,8 @@ struct udf_bcache {
     uint64_t         evict_gen;     /* bumped whenever an entry leaves the hash */
     unsigned         throttled;
     bool             stop, kick, in_snapshot, writer_exited;
+    bool             idle_due;      /* on_idle is owed once idle_at_ms passes quietly */
+    uint64_t         idle_at_ms;
     bool             append;        /* write-once medium: commit in address order */
     bool             ext_pending;   /* filesystem changes not yet serialized */
 
@@ -1349,6 +1351,16 @@ static void *writer_main(void *arg)
             bc->kick = false;
             if (bc->stop)
                 break;
+            if (bc->idle_due && bc->cfg.on_idle) {
+                if (now >= bc->idle_at_ms) {
+                    bc->idle_due = false;
+                    pthread_mutex_unlock(&bc->mu);
+                    bc->cfg.on_idle(bc->cfg.on_idle_arg);
+                    pthread_mutex_lock(&bc->mu);
+                    continue;
+                }
+                deadline = bc->idle_at_ms;
+            }
         } else if (bc->stop) {
             due = true;                 /* final commit: ignore back-off */
         } else {
@@ -1418,6 +1430,8 @@ static void *writer_main(void *arg)
                                                                        : bc->backoff_ms * 2;
         } else {
             bc->committed_epoch = epoch;
+            bc->idle_due = true;
+            bc->idle_at_ms = now_ms() + bc->cfg.close_idle_ms;
             bc->failing = false;
             bc->fail_streak = 0;
             bc->backoff_ms = bc->cfg.retry_min_ms;
@@ -1479,6 +1493,7 @@ void udf_bc_default_config(udf_bc_config_t *cfg)
     cfg->spill_limit = 16 * GiB;
     cfg->idle_ms = 5000;
     cfg->max_age_ms = 30000;
+    cfg->close_idle_ms = 2000;
     cfg->dirty_trigger = 256 * MiB;
     cfg->max_run = 4 * MiB;
     cfg->retry_min_ms = 5000;

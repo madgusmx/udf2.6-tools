@@ -134,8 +134,11 @@ Working and tested on disks, USB sticks and image files:
   links, symbolic links, FIFOs and sockets, permissions, owners, timestamps
 - rename (including `RENAME_NOREPLACE`), unlink of open files, `fsync`
 - the metadata partition grows on demand (as Windows does)
-- volumes are marked open while mounted and closed on unmount; a volume left
-  open by a crash mounts read-only until `fsck.udf26 -y` repairs it (or `-o force`)
+- volumes are marked open while changes are being written, and closed again
+  on unmount or after about 2 seconds with nothing left to write; a volume left
+  open by a crash or by unplugging during a write mounts read-only until
+  `fsck.udf26 -y` repairs it (or `-o force`). Unmounting is still the safe way:
+  it writes what is waiting in memory
 
 Interoperability checked by the automated tests: volumes written by
 `udf26fs` and `mkudf26` are read correctly by the Linux kernel and pass

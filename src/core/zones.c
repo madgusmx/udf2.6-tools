@@ -493,7 +493,7 @@ static int spare_packet(udf_vol_t *vol, udf_pmap_t *pm, uint64_t lba, uint32_t *
         pm->stable_old[pm->nstable_old++] = pm->stable;
     pm->stable = t;                                             /* (else the old one leaks; 8 moves is plenty) */
     pm->stable_dirty = true;
-    vol->changed = true;
+    udf_vol_mark_changed(vol);
 
     udf_bc_discard(vol->bc, from, P);
     int err = udf_bc_write(vol->bc, dest, P, data, UDF_BC_DATA);

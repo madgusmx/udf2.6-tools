@@ -101,7 +101,7 @@ void udf_vol_space_fini(udf_vol_t *vol)
 /* Something changed that only the snapshot callback writes out. */
 static void changed(udf_vol_t *vol)
 {
-    vol->changed = true;
+    udf_vol_mark_changed(vol);
     udf_bc_note_pending(vol->bc);
 }
 
@@ -313,7 +313,7 @@ static int append_alloc(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t 
         }
         *got = (uint32_t)(stop - vol->nwa < want ? stop - vol->nwa : want);
         vol->nwa += *got;
-        vol->changed = true;
+        udf_vol_mark_changed(vol);
         return 0;
     }
     /* virtual: a run of entries freed in this session (not those found unused
@@ -326,7 +326,7 @@ static int append_alloc(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t 
                 pm->vat[k] = UDF_VAT_NEW;
             *lbn = i + 1 - want;
             *got = want;
-            vol->changed = true;
+            udf_vol_mark_changed(vol);
             return 0;
         }
     }
@@ -339,7 +339,7 @@ static int append_alloc(udf_vol_t *vol, udf_space_t sp, uint32_t want, uint32_t 
     *lbn = pm->vat_n;
     *got = want;
     pm->vat_n += want;
-    vol->changed = true;
+    udf_vol_mark_changed(vol);
     return 0;
 }
 
@@ -679,7 +679,7 @@ int udf_vol_free(udf_vol_t *vol, udf_space_t sp, uint32_t lbn, uint32_t count)
         if (sp == UDF_SPACE_META)
             for (uint32_t i = 0; i < count && lbn + i < pm->vat_n; i++)
                 pm->vat[lbn + i] = UDF_VAT_FREED;
-        vol->changed = true;
+        udf_vol_mark_changed(vol);
         return 0;
     }
     if (!bm->bits || (uint64_t)lbn + count > bm->nbits)
@@ -998,14 +998,40 @@ void udf_vol_snapshot_cb(udf_bcache_t *bc, void *arg)
         write_meta_fes(vol);
         write_bitmap(vol, &vol->phys_bm);
         write_bitmap(vol, &vol->meta_bm);
+        bool unrecorded = vol->changed && vol->change_gen != vol->closed_gen;
         if (vol->closing) {
-            if (vol->changed || vol->lvid_marked_open)
+            if (unrecorded || vol->lvid_marked_open)
                 udf_vol_write_lvid(vol, true);
-        } else if (vol->changed && !vol->lvid_marked_open) {
+        } else if (unrecorded && !vol->lvid_marked_open) {
             if (udf_vol_write_lvid(vol, false) == 0)
                 vol->lvid_marked_open = true;
         }
+        vol->snap_gen = vol->change_gen;
     }
     udf_bc_freeze(bc);
     pthread_mutex_unlock(&vol->fs_lock);
+}
+
+/*
+ * The cache has had nothing to write for a while after a commit: mark the
+ * volume closed now, as an unmount would. A medium pulled out without
+ * unmounting (a USB drive, a phone) then needs no repair. The next change
+ * marks it open again before its metadata is written. Only when nothing
+ * changed since the last snapshot: what is on the medium is then the whole
+ * volume. A volume found open at mount stays open until it is repaired.
+ */
+void udf_vol_idle_cb(void *arg)
+{
+    udf_vol_t *vol = arg;
+    bool wrote = false;
+    pthread_mutex_lock(&vol->fs_lock);
+    if (vol->rw && !vol->append && !vol->closing && !vol->lvid_open && vol->lvid_marked_open &&
+        vol->change_gen == vol->snap_gen && udf_vol_write_lvid(vol, true) == 0) {
+        vol->lvid_marked_open = false;
+        vol->closed_gen = vol->change_gen;
+        wrote = true;
+    }
+    pthread_mutex_unlock(&vol->fs_lock);
+    if (wrote)
+        udf_bc_kick(vol->bc);           /* one small commit, now */
 }

@@ -105,6 +105,16 @@ typedef struct udf_bc_config {
     void      (*on_committed)(void *arg, uint64_t epoch);
     void       *on_committed_arg;
 
+    /*
+     * Called by the writer thread, without any cache lock held, once nothing
+     * was written for close_idle_ms after a successful commit (once per such
+     * quiet spell). A filesystem uses it to mark itself clean; what it writes
+     * there is committed at once if it kicks the cache.
+     */
+    void      (*on_idle)(void *arg);
+    void       *on_idle_arg;
+    unsigned    close_idle_ms;  /* default 2000 */
+
     /* Read every write back from the medium and compare (FUA on optical
      * drives): 1 on, 0 off, -1 (default) on for optical media. A block that
      * reads back wrong counts as a failed write. UDF_BC_VERIFY_ONERROR: off
