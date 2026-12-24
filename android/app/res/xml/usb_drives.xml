@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Any USB mass storage device: optical drives on a USB bridge are class 8 -->
+<resources>
+    <usb-device class="8" />
+</resources>
