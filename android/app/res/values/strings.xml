@@ -1,4 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">udf26</string>
+    <string name="open_image">Open image</string>
+    <string name="add_files">Add files</string>
+    <string name="new_folder">New folder</string>
+    <string name="charset">Names</string>
+    <string name="unmount">Unmount</string>
+    <string name="read_only">read only</string>
+    <string name="nothing_mounted">Plug in a drive with a disc, or open an image file (.iso, .udf).</string>
+    <string name="plug_drive">No USB drive found.</string>
+    <string name="unplugged">The drive was unplugged.</string>
+    <string name="no_permission">No permission for the drive.</string>
+    <string name="reading_disc">Reading the disc…</string>
+    <string name="reading_image">Reading %1$s…</string>
+    <string name="mounted">%1$s: %2$s</string>
+    <string name="cannot_mount">Cannot read it: %1$s</string>
+    <string name="unmounting">Writing what is left and letting it go…</string>
+    <string name="unmounted">Done: it can be taken out.</string>
+    <string name="unmount_failed">Unmount failed: %1$s</string>
+    <string name="cannot_list">Cannot read this folder.</string>
+    <string name="items">%1$d items</string>
+    <string name="free">, %1$s free</string>
+    <string name="broken_link">A broken link: %1$s</string>
+    <string name="no_app">No app opens this kind of file.</string>
+    <string name="copy_out">Copy to…</string>
+    <string name="rename">Rename</string>
+    <string name="delete">Delete</string>
+    <string name="delete_ask">Delete it (a folder: and everything in it)?</string>
+    <string name="copying">%1$s: %2$s</string>
+    <string name="copied">Copied %1$s: %2$s</string>
+    <string name="copied_n">Copied %1$d files: %2$s</string>
+    <string name="copy_failed">Cannot copy %1$s: %2$s</string>
+    <string name="cannot_create">Cannot create %1$s (is it there already?)</string>
+    <string name="writing_disc">Writing to the disc…</string>
 </resources>

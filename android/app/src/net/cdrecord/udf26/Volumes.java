@@ -1,0 +1,314 @@
+package net.cdrecord.udf26;
+
+import android.content.Context;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.util.Log;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * What is mounted: discs in USB drives and image files. Shared by the screen
+ * and by DiscProvider (other apps), in the app's one process. Every call into
+ * the engine for a volume holds that volume's lock.
+ */
+public final class Volumes {
+    private static final String TAG = "udf26";
+
+    /** One mounted volume. */
+    public static final class Volume {
+        public final String id;             /* "usb-VID-PID-SERIAL" or "image-N" */
+        public final String title;          /* what the user sees: label, or the drive or file */
+        public final String kind;           /* "UDF", "ISO 9660, Joliet"... */
+        public final long fs;
+        public final boolean writable;
+        final UsbDrive drive;               /* or */
+        final ParcelFileDescriptor image;
+        public int charset;
+
+        Volume(String id, String title, String kind, long fs, boolean writable, UsbDrive drive,
+               ParcelFileDescriptor image, int charset) {
+            this.id = id;
+            this.title = title;
+            this.kind = kind;
+            this.fs = fs;
+            this.writable = writable;
+            this.drive = drive;
+            this.image = image;
+            this.charset = charset;
+        }
+
+        public boolean isIso() {
+            return !kind.startsWith("UDF");
+        }
+    }
+
+    private static final List<Volume> volumes = new ArrayList<>();
+    private static int images;
+
+    private Volumes() {
+    }
+
+    public static synchronized List<Volume> all() {
+        return new ArrayList<>(volumes);
+    }
+
+    public static synchronized Volume get(String id) {
+        for (Volume v : volumes)
+            if (v.id.equals(id))
+                return v;
+        return null;
+    }
+
+    private static void changed(Context c) {
+        c.getContentResolver().notifyChange(DocumentsContract.buildRootsUri(DiscProvider.AUTHORITY), null);
+    }
+
+    public static String usbId(UsbDevice d) {
+        String serial = null;
+        try {
+            serial = d.getSerialNumber();
+        } catch (SecurityException e) {
+            /* (before permission) */
+        }
+        return String.format("usb-%04x-%04x-%s", d.getVendorId(), d.getProductId(),
+                             serial == null ? d.getDeviceName().replace('/', '_') : serial);
+    }
+
+    /** Mounts the disc in drive D (permission given): read-write if it can be written. */
+    public static Volume mountUsb(Context c, UsbManager m, UsbDevice d, int charset) throws IOException {
+        String id = usbId(d);
+        Volume old = get(id);
+        if (old != null)
+            return old;
+        UsbDrive drive = new UsbDrive(m, d);
+        String name;
+        try {
+            name = drive.inquiry();
+            for (int i = 0; i < 40 && !drive.ready(); i++)
+                Thread.sleep(500);                       /* a disc spinning up */
+        } catch (InterruptedException e) {
+            drive.close();
+            throw new IOException("interrupted");
+        } catch (IOException e) {
+            drive.close();
+            throw e;
+        }
+        long fs = Udf.mount(drive, false, charset);
+        if (fs < 0)
+            fs = Udf.mount(drive, true, charset);        /* (a volume this engine only reads) */
+        if (fs < 0) {
+            drive.close();
+            throw new IOException(Udf.error((int) fs));
+        }
+        return add(c, id, name, fs, drive, null, charset);
+    }
+
+    /** Mounts the image file behind PFD (kept open while mounted). */
+    public static Volume mountImage(Context c, ParcelFileDescriptor pfd, String name, boolean rw, int charset)
+            throws IOException {
+        String path = "/proc/self/fd/" + pfd.getFd();
+        long fs = Udf.mountImage(path, !rw, charset);
+        if (fs < 0 && rw)
+            fs = Udf.mountImage(path, true, charset);
+        if (fs < 0) {
+            pfd.close();
+            throw new IOException(Udf.error((int) fs));
+        }
+        String id;
+        synchronized (Volumes.class) {
+            id = "image-" + (++images);
+        }
+        return add(c, id, name, fs, null, pfd, charset);
+    }
+
+    private static Volume add(Context c, String id, String name, long fs, UsbDrive drive, ParcelFileDescriptor pfd,
+                              int charset) {
+        String[] k = Udf.describe(fs);
+        String title = k[1].isEmpty() ? name : k[1] + " (" + name + ")";
+        Volume v = new Volume(id, title, k[0], fs, Udf.writable(fs), drive, pfd, charset);
+        synchronized (Volumes.class) {
+            volumes.add(v);
+        }
+        Log.i(TAG, "mounted " + id + ": " + k[0] + " " + title + (v.writable ? ", read-write" : ", read only"));
+        changed(c);
+        return v;
+    }
+
+    /** Commits what was written and lets the volume go. */
+    public static int unmount(Context c, Volume v) {
+        int err;
+        synchronized (Volumes.class) {
+            if (!volumes.remove(v))
+                return 0;
+        }
+        synchronized (v) {
+            err = Udf.unmount(v.fs);
+        }
+        if (v.drive != null)
+            v.drive.close();
+        if (v.image != null) {
+            try {
+                v.image.close();
+            } catch (IOException e) {
+                /* gone already */
+            }
+        }
+        Log.i(TAG, "unmounted " + v.id + (err < 0 ? ": " + Udf.error(err) : ""));
+        changed(c);
+        return err;
+    }
+
+    /** The drive was unplugged: what it held is gone (nothing more can be committed). */
+    public static void gone(Context c, UsbDevice d) {
+        Volume v = get(usbId(d));
+        if (v != null)
+            unmount(c, v);
+    }
+
+    public static void setCharset(Context c, Volume v, int charset) {
+        synchronized (v) {
+            v.charset = charset;
+            Udf.charset(v.fs, charset);
+        }
+        c.getContentResolver().notifyChange(DocumentsContract.buildChildDocumentsUri(DiscProvider.AUTHORITY,
+                                                                                    v.id + "/"), null);
+    }
+
+    /** A document of volume V: "ID/" is its root, "ID/a/b" a path in it. */
+    public static Uri uri(Volume v, String path) {
+        return DocumentsContract.buildDocumentUri(DiscProvider.AUTHORITY, v.id + "/" + path);
+    }
+
+    /** An entry as it is shown: its own name, and for a symbolic link its text and what it leads to. */
+    public static final class Item {
+        public final String name;
+        public final Udf.Entry entry;       /* itself (a link: the link) */
+        public final String link;           /* a link: where it points; else null */
+        public final Udf.Entry target;      /* what it is or leads to (a link: null if broken) */
+
+        Item(String name, Udf.Entry entry, String link, Udf.Entry target) {
+            this.name = name;
+            this.entry = entry;
+            this.link = link;
+            this.target = target;
+        }
+
+        public boolean isDirectory() {
+            return target != null && target.isDirectory();
+        }
+    }
+
+    private static final int MAX_LINKS = 40;            /* as Linux: more is a loop */
+
+    /**
+     * The entry PATH leads to in V ("" the root), symbolic links followed: a relative one from
+     * its own folder, an absolute one from the root of the volume. Null: not there, or a link
+     * broken or in a loop. Holds V's lock.
+     */
+    public static Udf.Entry resolve(Volume v, String path) {
+        synchronized (v) {
+            java.util.ArrayDeque<String> todo = new java.util.ArrayDeque<>(java.util.Arrays.asList(path.split("/")));
+            java.util.ArrayList<Udf.Entry> stack = new java.util.ArrayList<>();
+            stack.add(Udf.Entry.root());
+            int links = 0;
+            while (!todo.isEmpty()) {
+                String part = todo.pollFirst();
+                if (part.isEmpty() || part.equals("."))
+                    continue;
+                if (part.equals("..")) {
+                    if (stack.size() > 1)
+                        stack.remove(stack.size() - 1);
+                    continue;
+                }
+                Udf.Entry dir = stack.get(stack.size() - 1);
+                if (!dir.isDirectory())
+                    return null;
+                Udf.Entry e = Udf.find(v.fs, dir.ino, part);
+                if (e == null)
+                    return null;
+                if (e.isLink()) {
+                    String t = Udf.readlink(v.fs, e.ino);
+                    if (t == null || ++links > MAX_LINKS)
+                        return null;
+                    if (t.startsWith("/")) {
+                        stack.clear();
+                        stack.add(Udf.Entry.root());
+                    }
+                    String[] parts = t.split("/");
+                    for (int i = parts.length - 1; i >= 0; i--)
+                        todo.addFirst(parts[i]);
+                    continue;
+                }
+                stack.add(e);
+            }
+            return stack.get(stack.size() - 1);
+        }
+    }
+
+    /** The entries of folder PATH, links resolved; null if it is not there. */
+    public static Item[] list(Volume v, String path) {
+        synchronized (v) {
+            Udf.Entry d = resolve(v, path);
+            if (d == null || !d.isDirectory())
+                return null;
+            Udf.Entry[] l = Udf.entries(v.fs, d.ino);
+            if (l == null)
+                return null;
+            Item[] out = new Item[l.length];
+            for (int i = 0; i < l.length; i++) {
+                Udf.Entry e = l[i];
+                if (e.isLink()) {
+                    String t = Udf.readlink(v.fs, e.ino);
+                    out[i] = new Item(e.name, e, t == null ? "?" : t,
+                                      t == null ? null : resolve(v, path.isEmpty() ? e.name : path + "/" + e.name));
+                } else {
+                    out[i] = new Item(e.name, e, null, e);
+                }
+            }
+            return out;
+        }
+    }
+
+    /** The entry PATH names itself (a link: the link, not followed); null if not there. */
+    public static Udf.Entry walk(Volume v, String path) {
+        synchronized (v) {
+            int s = path.lastIndexOf('/');
+            Udf.Entry d = resolve(v, s < 0 ? "" : path.substring(0, s));
+            return d == null || !d.isDirectory() ? null : Udf.find(v.fs, d.ino, path.substring(s + 1));
+        }
+    }
+
+    /** The inode of the folder PATH leads to ("" the root), or -1. */
+    public static long dirIno(Volume v, String path) {
+        Udf.Entry e = resolve(v, path);
+        return e != null && e.isDirectory() ? e.ino : -1;
+    }
+
+    private static int removeTree(Volume v, long parent, Udf.Entry e) {
+        if (e.isDirectory()) {                      /* (a link is removed itself, never what it leads to) */
+            Udf.Entry[] l = Udf.entries(v.fs, e.ino);
+            if (l != null)
+                for (Udf.Entry c : l) {
+                    int err = removeTree(v, e.ino, c);
+                    if (err < 0)
+                        return err;
+                }
+        }
+        return Udf.remove(v.fs, parent, e.name, e.isDirectory());
+    }
+
+    /** Removes NAME from folder DIR: a file or a link, or a folder and all in it. */
+    public static int delete(Volume v, String dir, String name) {
+        synchronized (v) {
+            long parent = dirIno(v, dir);
+            Udf.Entry e = parent < 0 ? null : Udf.find(v.fs, parent, name);
+            return e == null ? -2 : removeTree(v, parent, e);
+        }
+    }
+}

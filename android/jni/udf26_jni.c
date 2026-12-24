@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "udf_fs.h"
+#include "udf_iso.h"
 #include "udf_usbhost.h"
 
 #define TAG "udf26-engine"
@@ -117,11 +118,131 @@ static int to_java(void *ctx, const uint8_t *cdb, unsigned cdb_len, int dir, voi
     return r;
 }
 
-/* --- the file system --- */
+/* --- the file system: UDF (read and write, the engine) or ISO 9660 (read only) --- */
 
-#define FS(h) ((udf_fs_t *)(intptr_t)(h))
+typedef struct {
+    uint64_t ino, n;
+} seen_t;
 
-__attribute__((visibility("default"))) JNIEXPORT jlong JNICALL Java_net_cdrecord_udf26_Udf_mount(JNIEnv *env, jclass cls, jobject usb, jboolean ro)
+typedef struct {
+    udf_fs_t  *udf;
+    udf_iso_t *iso;
+    bool       usb;             /* on the drive (else an image file) */
+    /* every lookup the engine counted (a lookup, a creation, a link), handed back with
+     * udf_fs_forget before unmounting, as FUSE does: else a file removed while looked up
+     * stays an orphan and its blocks are never freed. An open-addressing table. */
+    seen_t    *seen;
+    size_t     nseen, capseen;
+} vol_t;
+
+#define V(h) ((vol_t *)(intptr_t)(h))
+
+static void seen(vol_t *v, uint64_t ino)
+{
+    if (v->nseen * 2 >= v->capseen) {
+        size_t cap = v->capseen ? v->capseen * 2 : 1024;
+        seen_t *t = calloc(cap, sizeof(*t));
+        if (!t)
+            return;                         /* (an orphan more, at worst) */
+        for (size_t i = 0; i < v->capseen; i++)
+            if (v->seen[i].ino) {
+                size_t j = v->seen[i].ino % cap;
+                while (t[j].ino)
+                    j = (j + 1) % cap;
+                t[j] = v->seen[i];
+            }
+        free(v->seen);
+        v->seen = t, v->capseen = cap;
+    }
+    size_t j = ino % v->capseen;
+    while (v->seen[j].ino && v->seen[j].ino != ino)
+        j = (j + 1) % v->capseen;
+    if (!v->seen[j].ino)
+        v->seen[j].ino = ino, v->nseen++;
+    v->seen[j].n++;
+}
+
+static void forget_all(vol_t *v)
+{
+    for (size_t i = 0; i < v->capseen; i++)
+        if (v->seen[i].ino)
+            udf_fs_forget(v->udf, v->seen[i].ino, v->seen[i].n);
+    free(v->seen);
+    v->seen = NULL, v->nseen = v->capseen = 0;
+}
+#define EXPORT __attribute__((visibility("default"))) JNIEXPORT
+
+/* Names cross to Java as UTF-8 bytes, never through NewStringUTF (modified UTF-8:
+ * what it does with 4-byte sequences and invalid bytes differs between versions). */
+static char *utf8_of(JNIEnv *env, jbyteArray a)
+{
+    jsize n = (*env)->GetArrayLength(env, a);
+    char *s = malloc((size_t)n + 1);
+    if (s) {
+        (*env)->GetByteArrayRegion(env, a, 0, n, (jbyte *)s);
+        s[n] = 0;
+    }
+    return s;
+}
+
+static jbyteArray bytes_of(JNIEnv *env, const char *s)
+{
+    jsize n = (jsize)strlen(s);
+    jbyteArray a = (*env)->NewByteArray(env, n);
+    if (a)
+        (*env)->SetByteArrayRegion(env, a, 0, n, (const jbyte *)s);
+    return a;
+}
+
+/* An entry for Java: "INODE\tMODE(octal)\tSIZE\tMTIME\tNAME", as UTF-8 bytes. */
+static jbyteArray entry(JNIEnv *env, const char *name, uint64_t ino, unsigned mode, int64_t size, int64_t mtime)
+{
+    size_t n = strlen(name) + 96;
+    char *b = malloc(n);
+    if (!b)
+        return NULL;
+    snprintf(b, n, "%llu\t%o\t%lld\t%lld\t%s", (unsigned long long)ino, mode, (long long)size, (long long)mtime, name);
+    jbyteArray a = bytes_of(env, b);
+    free(b);
+    return a;
+}
+
+static jbyteArray udf_entry(JNIEnv *env, const char *name, const udf_stat_t *st)
+{
+    return entry(env, name, st->st_ino, (unsigned)st->st_mode, st->st_size, UDF_ST_TIME(st, m).tv_sec);
+}
+
+static jbyteArray iso_entry(JNIEnv *env, const char *name, const udf_iso_entry_t *e)
+{
+    return entry(env, name, e->ino, e->mode, (int64_t)e->size, e->mtime);
+}
+
+static jlong mount_path(const char *path, bool ro, int charset, bool usb)
+{
+    vol_t *v = calloc(1, sizeof(*v));
+    if (!v)
+        return -ENOMEM;
+    v->usb = usb;
+    udf_fs_options_t o;
+    memset(&o, 0, sizeof(o));
+    o.read_only = ro;
+    o.uid = getuid();
+    o.gid = getgid();
+    int err = udf_fs_mount(path, &o, &v->udf);
+    if (err) {                              /* not UDF (or not a UDF this engine mounts): ISO 9660 */
+        v->udf = NULL;
+        int ierr = udf_iso_mount(path, &v->iso);
+        if (ierr) {
+            free(v);
+            return err == -EINVAL || err == -ENOENT ? ierr : err;
+        }
+        udf_iso_set_charset(v->iso, charset);
+    }
+    return (jlong)(intptr_t)v;
+}
+
+/* The disc in the drive USB (a UsbDrive): a handle, or -errno. */
+EXPORT jlong JNICALL Java_net_cdrecord_udf26_Udf_mount(JNIEnv *env, jclass cls, jobject usb, jboolean ro, jint charset)
 {
     (void)cls;
     jclass k = (*env)->GetObjectClass(env, usb);
@@ -132,115 +253,200 @@ __attribute__((visibility("default"))) JNIEXPORT jlong JNICALL Java_net_cdrecord
         (*env)->DeleteGlobalRef(env, drive);
     drive = (*env)->NewGlobalRef(env, usb);
     udf_usbhost_set(to_java, NULL);
-    udf_fs_options_t o;
-    memset(&o, 0, sizeof(o));
-    o.read_only = ro;
-    o.uid = getuid();
-    o.gid = getgid();
-    udf_fs_t *fs = NULL;
-    int err = udf_fs_mount(UDF_USBHOST_PATH, &o, &fs);
-    return err ? err : (jlong)(intptr_t)fs;
-}
-
-__attribute__((visibility("default"))) JNIEXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_unmount(JNIEnv *env, jclass cls, jlong h)
-{
-    (void)cls;
-    int err = udf_fs_unmount(FS(h));
-    udf_usbhost_set(NULL, NULL);
-    if (drive) {
+    jlong h = mount_path(UDF_USBHOST_PATH, ro, charset, true);
+    if (h < 0) {
+        udf_usbhost_set(NULL, NULL);
         (*env)->DeleteGlobalRef(env, drive);
         drive = NULL;
     }
+    return h;
+}
+
+/* An image file (PATH: its descriptor as /proc/self/fd/N, from the document the user picked). */
+EXPORT jlong JNICALL Java_net_cdrecord_udf26_Udf_mountImage(JNIEnv *env, jclass cls, jbyteArray path, jboolean ro,
+                                                           jint charset)
+{
+    (void)cls;
+    char *p = utf8_of(env, path);
+    if (!p)
+        return -ENOMEM;
+    jlong h = mount_path(p, ro, charset, false);
+    free(p);
+    return h;
+}
+
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_unmount(JNIEnv *env, jclass cls, jlong h)
+{
+    (void)cls;
+    vol_t *v = V(h);
+    int err = 0;
+    if (v->udf) {
+        forget_all(v);                      /* (frees what was removed while looked up) */
+        err = udf_fs_unmount(v->udf);
+    }
+    else
+        udf_iso_unmount(v->iso);
+    if (v->usb) {
+        udf_usbhost_set(NULL, NULL);
+        if (drive) {
+            (*env)->DeleteGlobalRef(env, drive);
+            drive = NULL;
+        }
+    }
+    free(v);
     return err;
 }
 
-/* An entry for Java: name, inode, mode (octal), size, mtime, tab-separated. */
-static jstring entry(JNIEnv *env, const char *name, const udf_stat_t *st)
+/* "UDF" or the kind of ISO 9660, then a tab and the label (UTF-8 bytes). */
+EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_kind(JNIEnv *env, jclass cls, jlong h)
 {
-    char b[1024];
-    snprintf(b, sizeof(b), "%s\t%llu\t%o\t%lld\t%lld", name, (unsigned long long)st->st_ino,
-             (unsigned)st->st_mode, (long long)st->st_size, (long long)UDF_ST_TIME(st, m).tv_sec);
-    return (*env)->NewStringUTF(env, b);
+    (void)cls;
+    vol_t *v = V(h);
+    char b[200];
+    if (v->udf)
+        snprintf(b, sizeof(b), "UDF\t");
+    else
+        snprintf(b, sizeof(b), "%s\t%s", udf_iso_kind(v->iso), udf_iso_label(v->iso));
+    return bytes_of(env, b);
+}
+
+EXPORT void JNICALL Java_net_cdrecord_udf26_Udf_charset(JNIEnv *env, jclass cls, jlong h, jint charset)
+{
+    (void)env, (void)cls;
+    if (V(h)->iso)
+        udf_iso_set_charset(V(h)->iso, charset);
 }
 
 typedef struct {
     JNIEnv *env;
-    jobjectArray out;
-    jsize n, cap;
+    jobject list;               /* java.util.ArrayList */
+    jmethodID add;
 } list_t;
 
-static int fill(void *ctx, const char *name, const udf_stat_t *st, off_t next)
+static void add(list_t *l, jbyteArray a)
 {
-    (void)next;
-    list_t *l = ctx;
+    if (!a)
+        return;
+    (*l->env)->CallBooleanMethod(l->env, l->list, l->add, a);
+    (*l->env)->DeleteLocalRef(l->env, a);
+}
+
+/* readdir gives only the inode and its type, and an inode can be opened only once looked up:
+ * the names are gathered here, then each one is looked up (below, outside the engine's lock). */
+typedef struct {
+    char  **name;
+    size_t  n, cap;
+} names_t;
+
+static int udf_fill(void *ctx, const char *name, const udf_stat_t *st, off_t next)
+{
+    (void)st, (void)next;
+    names_t *l = ctx;
     if (!strcmp(name, ".") || !strcmp(name, ".."))
         return 0;
-    if (l->n == l->cap)
+    if (l->n == l->cap) {
+        size_t cap = l->cap ? l->cap * 2 : 64;
+        char **p = realloc(l->name, cap * sizeof(*p));
+        if (!p)
+            return 1;
+        l->name = p, l->cap = cap;
+    }
+    if (!(l->name[l->n] = strdup(name)))
         return 1;
-    jstring s = entry(l->env, name, st);
-    (*l->env)->SetObjectArrayElement(l->env, l->out, l->n++, s);
-    (*l->env)->DeleteLocalRef(l->env, s);
+    l->n++;
     return 0;
 }
 
-/* The entries of directory INO (null: error), each as entry() writes it. */
-__attribute__((visibility("default"))) JNIEXPORT jobjectArray JNICALL Java_net_cdrecord_udf26_Udf_list(JNIEnv *env, jclass cls, jlong h, jlong ino)
+static int iso_fill(void *ctx, const udf_iso_entry_t *e)
 {
-    (void)cls;
-    jclass str = (*env)->FindClass(env, "java/lang/String");
-    udf_stat_t st;
-    if (udf_fs_getattr(FS(h), (uint64_t)ino, &st))
-        return NULL;
-    /* entries counted first: an upper bound from the directory's own link count is not reliable */
-    jsize cap = 4096;
-    list_t l = { env, (*env)->NewObjectArray(env, cap, str, NULL), 0, cap };
-    if (!l.out)
-        return NULL;
-    if (udf_fs_readdir(FS(h), (uint64_t)ino, 0, fill, &l) < 0)
-        return NULL;
-    jobjectArray out = (*env)->NewObjectArray(env, l.n, str, NULL);
-    for (jsize i = 0; i < l.n; i++) {
-        jobject o = (*env)->GetObjectArrayElement(env, l.out, i);
-        (*env)->SetObjectArrayElement(env, out, i, o);
-        (*env)->DeleteLocalRef(env, o);
-    }
-    return out;
+    add(ctx, iso_entry(((list_t *)ctx)->env, e->name, e));
+    return 0;
 }
 
-/* NAME in directory PARENT, as entry() writes it (null: not there). */
-__attribute__((visibility("default"))) JNIEXPORT jstring JNICALL Java_net_cdrecord_udf26_Udf_lookup(JNIEnv *env, jclass cls, jlong h, jlong parent,
-                                                             jstring name)
+/* The entries of directory INO into LIST (an ArrayList of byte[], as entry() writes them); 0 or -errno. */
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_list(JNIEnv *env, jclass cls, jlong h, jlong ino, jobject list)
 {
     (void)cls;
-    const char *n = (*env)->GetStringUTFChars(env, name, NULL);
-    udf_stat_t st;
-    int err = udf_fs_lookup(FS(h), (uint64_t)parent, n, &st);
-    jstring r = err ? NULL : entry(env, n, &st);
-    (*env)->ReleaseStringUTFChars(env, name, n);
+    vol_t *v = V(h);
+    list_t l = { env, list, (*env)->GetMethodID(env, (*env)->GetObjectClass(env, list), "add", "(Ljava/lang/Object;)Z") };
+    if (v->iso)
+        return udf_iso_readdir(v->iso, (uint64_t)ino, iso_fill, &l);
+    names_t names = { 0 };
+    int err = udf_fs_readdir(v->udf, (uint64_t)ino, 0, udf_fill, &names);
+    for (size_t i = 0; i < names.n; i++) {
+        udf_stat_t st;
+        /* (the reference a lookup adds is kept, as in lookup() below) */
+        if (err >= 0 && udf_fs_lookup(v->udf, (uint64_t)ino, names.name[i], &st) == 0) {
+            seen(v, st.st_ino);
+            add(&l, udf_entry(env, names.name[i], &st));
+        }
+        free(names.name[i]);
+    }
+    free(names.name);
+    return err < 0 ? err : 0;
+}
+
+/* NAME (UTF-8 bytes) in directory PARENT, as entry() writes it (null: not there). */
+EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_lookup(JNIEnv *env, jclass cls, jlong h, jlong parent,
+                                                            jbyteArray name)
+{
+    (void)cls;
+    vol_t *v = V(h);
+    char *n = utf8_of(env, name);
+    jbyteArray r = NULL;
+    if (!n)
+        return NULL;
+    if (v->iso) {
+        udf_iso_entry_t e;
+        if (udf_iso_lookup(v->iso, (uint64_t)parent, n, &e) == 0)
+            r = iso_entry(env, n, &e);
+    } else {
+        udf_stat_t st;
+        /* (the reference a lookup adds is kept: Java may open the inode at any time later) */
+        if (udf_fs_lookup(v->udf, (uint64_t)parent, n, &st) == 0) {
+            seen(v, st.st_ino);
+            r = udf_entry(env, n, &st);
+        }
+    }
+    free(n);
     return r;
 }
 
-__attribute__((visibility("default"))) JNIEXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_open(JNIEnv *env, jclass cls, jlong h, jlong ino)
+/* Where symbolic link INO points (UTF-8 bytes), or null. */
+EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_readlink(JNIEnv *env, jclass cls, jlong h, jlong ino, jint dummy)
 {
-    (void)env, (void)cls;
-    return udf_fs_open(FS(h), (uint64_t)ino, false);
+    (void)cls, (void)dummy;
+    char b[4096];
+    int r = V(h)->udf ? udf_fs_readlink(V(h)->udf, (uint64_t)ino, b, sizeof(b))
+                      : udf_iso_readlink(V(h)->iso, (uint64_t)ino, b, sizeof(b));
+    if (r < 0)
+        return NULL;
+    b[sizeof(b) - 1] = 0;
+    return bytes_of(env, b);
 }
 
-__attribute__((visibility("default"))) JNIEXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_release(JNIEnv *env, jclass cls, jlong h, jlong ino)
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_open(JNIEnv *env, jclass cls, jlong h, jlong ino)
 {
     (void)env, (void)cls;
-    return udf_fs_release(FS(h), (uint64_t)ino);
+    return V(h)->udf ? udf_fs_open(V(h)->udf, (uint64_t)ino, false) : 0;
+}
+
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_release(JNIEnv *env, jclass cls, jlong h, jlong ino)
+{
+    (void)env, (void)cls;
+    return V(h)->udf ? udf_fs_release(V(h)->udf, (uint64_t)ino) : 0;
 }
 
 /* LEN bytes of file INO from OFF into BUF; bytes read or -errno. */
-__attribute__((visibility("default"))) JNIEXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_read(JNIEnv *env, jclass cls, jlong h, jlong ino,
-                                                        jbyteArray buf, jlong off, jint len)
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_read(JNIEnv *env, jclass cls, jlong h, jlong ino, jbyteArray buf,
+                                                    jlong off, jint len)
 {
     (void)cls;
     void *b = malloc(len > 0 ? (size_t)len : 1);
     if (!b)
         return -ENOMEM;
-    ssize_t n = udf_fs_read(FS(h), (uint64_t)ino, b, (size_t)len, (off_t)off);
+    ssize_t n = V(h)->udf ? udf_fs_read(V(h)->udf, (uint64_t)ino, b, (size_t)len, (off_t)off)
+                          : udf_iso_read(V(h)->iso, (uint64_t)ino, b, (size_t)len, (uint64_t)off);
     if (n > 0)
         (*env)->SetByteArrayRegion(env, buf, 0, (jsize)n, b);
     free(b);
@@ -248,82 +454,147 @@ __attribute__((visibility("default"))) JNIEXPORT jint JNICALL Java_net_cdrecord_
 }
 
 /* { block size, blocks, free blocks } of the volume. */
-__attribute__((visibility("default"))) JNIEXPORT jlongArray JNICALL Java_net_cdrecord_udf26_Udf_statfs(JNIEnv *env, jclass cls, jlong h)
+EXPORT jlongArray JNICALL Java_net_cdrecord_udf26_Udf_statfs(JNIEnv *env, jclass cls, jlong h)
 {
     (void)cls;
-    struct statvfs s;
-    if (udf_fs_statfs(FS(h), &s))
-        return NULL;
-    jlong v[3] = { (jlong)s.f_frsize, (jlong)s.f_blocks, (jlong)s.f_bavail };
+    jlong r[3];
+    if (V(h)->udf) {
+        struct statvfs s;
+        if (udf_fs_statfs(V(h)->udf, &s))
+            return NULL;
+        r[0] = (jlong)s.f_frsize, r[1] = (jlong)s.f_blocks, r[2] = (jlong)s.f_bavail;
+    } else {
+        r[0] = 2048, r[1] = (jlong)udf_iso_blocks(V(h)->iso), r[2] = 0;
+    }
     jlongArray a = (*env)->NewLongArray(env, 3);
-    (*env)->SetLongArrayRegion(env, a, 0, 3, v);
+    (*env)->SetLongArrayRegion(env, a, 0, 3, r);
     return a;
 }
 
-__attribute__((visibility("default"))) JNIEXPORT jstring JNICALL Java_net_cdrecord_udf26_Udf_error(JNIEnv *env, jclass cls, jint err)
+EXPORT jstring JNICALL Java_net_cdrecord_udf26_Udf_error(JNIEnv *env, jclass cls, jint err)
 {
     (void)cls;
     return (*env)->NewStringUTF(env, strerror(err < 0 ? -err : err));
 }
 
-/* --- writing --- */
+/* --- writing (UDF only) --- */
 
-static udf_fs_ctx_t ctx_of_app(void)
+EXPORT jboolean JNICALL Java_net_cdrecord_udf26_Udf_writable(JNIEnv *env, jclass cls, jlong h)
 {
-    udf_fs_ctx_t c = { getuid(), getgid(), 022 };
-    return c;
+    (void)env, (void)cls;
+    return V(h)->udf && udf_fs_writable(V(h)->udf);
 }
 
 /* A new directory (DIR true) or empty file NAME in PARENT, as entry() writes it; null: failed. */
-__attribute__((visibility("default"))) JNIEXPORT jstring JNICALL
-Java_net_cdrecord_udf26_Udf_create(JNIEnv *env, jclass cls, jlong h, jlong parent, jstring name, jboolean dir)
+EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_create(JNIEnv *env, jclass cls, jlong h, jlong parent,
+                                                            jbyteArray name, jboolean dir)
 {
     (void)cls;
-    const char *n = (*env)->GetStringUTFChars(env, name, NULL);
-    udf_fs_ctx_t c = ctx_of_app();
+    if (!V(h)->udf)
+        return NULL;
+    char *n = utf8_of(env, name);
+    if (!n)
+        return NULL;
     udf_stat_t st;
-    int err = dir ? udf_fs_mkdir(FS(h), &c, (uint64_t)parent, n, 0755, &st)
-                  : udf_fs_mknod(FS(h), &c, (uint64_t)parent, n, S_IFREG | 0644, &st);
-    jstring r = err ? NULL : entry(env, n, &st);
-    if (err)
+    /* no context: the owner is written as "unspecified", so that every system reads the file */
+    int err = dir ? udf_fs_mkdir(V(h)->udf, NULL, (uint64_t)parent, n, 0755, &st)
+                  : udf_fs_mknod(V(h)->udf, NULL, (uint64_t)parent, n, S_IFREG | 0644, &st);
+    jbyteArray r = NULL;
+    if (err) {
         fprintf(stderr, "udf: cannot create %s: %s\n", n, strerror(-err));
-    (*env)->ReleaseStringUTFChars(env, name, n);
+    } else {
+        seen(V(h), st.st_ino), r = udf_entry(env, n, &st);
+    }
+    free(n);
+    return r;
+}
+
+/* A symbolic link NAME in PARENT pointing at TARGET (a file or a folder, there or not). */
+EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_symlink(JNIEnv *env, jclass cls, jlong h, jlong parent,
+                                                             jbyteArray name, jbyteArray target)
+{
+    (void)cls;
+    if (!V(h)->udf)
+        return NULL;
+    char *n = utf8_of(env, name), *t = utf8_of(env, target);
+    jbyteArray r = NULL;
+    udf_stat_t st;
+    int err = n && t ? udf_fs_symlink(V(h)->udf, NULL, (uint64_t)parent, n, t, &st) : -ENOMEM;
+    if (err)
+        fprintf(stderr, "udf: cannot link %s -> %s: %s\n", n ? n : "?", t ? t : "?", strerror(-err));
+    else
+        seen(V(h), st.st_ino), r = udf_entry(env, n, &st);
+    free(n);
+    free(t);
+    return r;
+}
+
+/* A second name NEWNAME in NEWPARENT for file INO (a hard link). */
+EXPORT jbyteArray JNICALL Java_net_cdrecord_udf26_Udf_link(JNIEnv *env, jclass cls, jlong h, jlong ino,
+                                                          jlong newparent, jbyteArray newname)
+{
+    (void)cls;
+    if (!V(h)->udf)
+        return NULL;
+    char *n = utf8_of(env, newname);
+    if (!n)
+        return NULL;
+    udf_stat_t st;
+    jbyteArray r = NULL;
+    int err = udf_fs_link(V(h)->udf, (uint64_t)ino, (uint64_t)newparent, n, &st);
+    if (err)
+        fprintf(stderr, "udf: cannot link %s: %s\n", n, strerror(-err));
+    else
+        seen(V(h), st.st_ino), r = udf_entry(env, n, &st);
+    free(n);
     return r;
 }
 
 /* LEN bytes of BUF into file INO at OFF; bytes written or -errno. */
-__attribute__((visibility("default"))) JNIEXPORT jint JNICALL
-Java_net_cdrecord_udf26_Udf_write(JNIEnv *env, jclass cls, jlong h, jlong ino, jbyteArray buf, jlong off, jint len)
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_write(JNIEnv *env, jclass cls, jlong h, jlong ino, jbyteArray buf,
+                                                     jlong off, jint len)
 {
     (void)cls;
+    if (!V(h)->udf)
+        return -EROFS;
     jbyte *b = (*env)->GetByteArrayElements(env, buf, NULL);
     if (!b)
         return -ENOMEM;
-    ssize_t n = udf_fs_write(FS(h), (uint64_t)ino, b, (size_t)len, (off_t)off);
+    ssize_t n = udf_fs_write(V(h)->udf, (uint64_t)ino, b, (size_t)len, (off_t)off);
     (*env)->ReleaseByteArrayElements(env, buf, b, JNI_ABORT);
     return (jint)n;
 }
 
-__attribute__((visibility("default"))) JNIEXPORT jint JNICALL
-Java_net_cdrecord_udf26_Udf_unlink(JNIEnv *env, jclass cls, jlong h, jlong parent, jstring name)
+/* Removes NAME from PARENT: a file, or (DIR) an empty directory. */
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_remove(JNIEnv *env, jclass cls, jlong h, jlong parent,
+                                                      jbyteArray name, jboolean dir)
 {
     (void)cls;
-    const char *n = (*env)->GetStringUTFChars(env, name, NULL);
-    int err = udf_fs_unlink(FS(h), (uint64_t)parent, n);
-    (*env)->ReleaseStringUTFChars(env, name, n);
+    if (!V(h)->udf)
+        return -EROFS;
+    char *n = utf8_of(env, name);
+    if (!n)
+        return -ENOMEM;
+    int err = dir ? udf_fs_rmdir(V(h)->udf, (uint64_t)parent, n) : udf_fs_unlink(V(h)->udf, (uint64_t)parent, n);
+    free(n);
     return err;
 }
 
-__attribute__((visibility("default"))) JNIEXPORT jint JNICALL
-Java_net_cdrecord_udf26_Udf_sync(JNIEnv *env, jclass cls, jlong h)
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_rename(JNIEnv *env, jclass cls, jlong h, jlong parent,
+                                                      jbyteArray name, jlong newparent, jbyteArray newname)
 {
-    (void)env, (void)cls;
-    return udf_fs_sync(FS(h));
+    (void)cls;
+    if (!V(h)->udf)
+        return -EROFS;
+    char *n = utf8_of(env, name), *nn = utf8_of(env, newname);
+    int err = n && nn ? udf_fs_rename(V(h)->udf, (uint64_t)parent, n, (uint64_t)newparent, nn, 0) : -ENOMEM;
+    free(n);
+    free(nn);
+    return err;
 }
 
-__attribute__((visibility("default"))) JNIEXPORT jboolean JNICALL
-Java_net_cdrecord_udf26_Udf_writable(JNIEnv *env, jclass cls, jlong h)
+EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_sync(JNIEnv *env, jclass cls, jlong h)
 {
     (void)env, (void)cls;
-    return udf_fs_writable(FS(h));
+    return V(h)->udf ? udf_fs_sync(V(h)->udf) : 0;
 }
