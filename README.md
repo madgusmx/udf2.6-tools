@@ -105,11 +105,15 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows ME | | ➖ | ✅ | ➖ | ✅ | ✅ | the driver of 98 and 95, from version 0.5.25 (it hung writing large files before); tested on disks and on every rewritable and write-once kind of disc but BD (VM, real drive) |
 | Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25; tested with DVD+RW and BD-RE (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 | Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25; tested with DVD+RW (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Android 13 (Bliss OS, x86) | | ✅ | 🔨 | ➖ | ➖ | ✅ | the app ([android/README.md](android/README.md)), without root: it speaks to the drive over USB itself; every rewritable kind (BD-RE, DVD-RW, DVD+RW, DVD-RAM, CD-RW) formatted (also encrypted), written, links, repaired, the DVD-RW closed at unmount, a worn disc's damaged zone set aside; each read back on Linux (VM, drives on USB); write-once discs not yet |
+| Android 16 and 10 | | ✅ | 🔨 | ➖ | ➖ | ⬜ | the app on emulators (16: memory pages of 16 KB): images, Rock Ridge, encrypted images; no drive there |
+| Android on ARM (phones, tablets) | | 🔨 | 🔨 | ➖ | ➖ | 🔜 | the same APK (arm64-v8a and armeabi-v7a); a real tablet next |
 
 ✅ tested · 🔨 builds, not run · 🔜 considered, not done yet · ⬜ not considered yet · ❌ not
 supported · ➖ does not exist (Debian 13 has no 32-bit kernel, Windows 11 no
 32-bit edition, Windows 95 to ME no 64-bit one). On Windows the module
-column means its own driver, built on the same portable core. "Tested on
+column means its own driver, built on the same portable core; Android has neither
+(the app carries the engine). "Tested on
 images" means every test that needs no drive (the module, udf26fs,
 mkudf26, the mount helper, the resilience tests, the unit tests) in
 virtual machines; "real discs" means the optical tests with real drives.
