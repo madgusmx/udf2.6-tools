@@ -365,6 +365,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
             }
         }
         udf_mmc_drive_name(fd, dev->drive, sizeof(dev->drive));
+        udf_mmc_media_id(fd, m->profile, dev->media_id, sizeof(dev->media_id));
         dev->write_unit = m->write_unit ? m->write_unit : 1;
         dev->align_shift = (dev->write_unit - m->align_base % dev->write_unit) % dev->write_unit;
         /* Size: what the drive can read, or for a DVD-RW in restricted

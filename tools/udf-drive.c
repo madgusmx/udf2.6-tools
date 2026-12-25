@@ -406,6 +406,9 @@ int main(int argc, char **argv)
     }
     udf_mmc_info_t m;
     int err = udf_mmc_probe(fd, &m);
+    char id[40] = "";
+    if (!err)
+        udf_mmc_media_id(fd, m.profile, id, sizeof(id));
     close(fd);
     if (err) {
         fprintf(stderr, "udf-drive: %s: not an MMC drive (%s)\n", argv[1], strerror(-err));
@@ -415,6 +418,8 @@ int main(int argc, char **argv)
     static const char *ss[] = { "empty", "incomplete", "reserved/damaged", "complete" };
     static const char *ft[] = { "?", "unformatted", "formatted", "no medium" };
     printf("profile          %04Xh %s\n", m.profile, udf_mmc_profile_name(m.profile));
+    if (id[0])
+        printf("media id         %s\n", id);
     printf("features         random-writable %s, restricted-overwrite %s\n",
            m.random_writable ? "yes" : "no", m.restricted_ovw ? "yes" : "no");
     printf("disc             %s, last session %s, %serasable, background format %u, %u session(s)\n",

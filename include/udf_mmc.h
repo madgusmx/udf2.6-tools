@@ -99,6 +99,10 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *info);
 
 /* "HL-DT-ST BD-RE BP40N GP01": the drive, as it names itself ("" if it does not). */
 void udf_mmc_drive_name(int fd, char *out, size_t n);
+/* The disc's media ID, as its maker recorded it (the same for a whole spindle): BD "RITEK
+ * BR3", DVD+R "CMC MAG/M01", DVD-R its pre-pit ID, CD-R/RW "ATIP 97:24:01". Empty when the
+ * drive does not say. */
+void udf_mmc_media_id(int fd, uint16_t profile, char *out, size_t n);
 
 /* Name of a profile, e.g. "BD-RE" ("unknown" if not known). */
 const char *udf_mmc_profile_name(uint16_t profile);

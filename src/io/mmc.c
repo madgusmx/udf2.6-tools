@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <stddef.h>     /* (sg.h uses size_t, and before glibc 2.14 does not say from where) */
 #include <scsi/sg.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -129,6 +130,61 @@ const char *udf_mmc_profile_name(uint16_t p)
     case MMC_PROF_BD_R_RRM:     return "BD-R (RRM)";
     case MMC_PROF_BD_RE:        return "BD-RE";
     default:                    return "unknown";
+    }
+}
+
+/* Printable bytes of P[0..LEN), spaces and NULs at the end trimmed, appended to OUT. */
+static void id_text(char *out, size_t n, const uint8_t *p, size_t len)
+{
+    while (len && (p[len - 1] == ' ' || p[len - 1] == 0))
+        len--;
+    size_t o = strlen(out);
+    for (size_t i = 0; i < len && o + 1 < n; i++)
+        out[o++] = p[i] >= 0x20 && p[i] < 0x7F ? (char)p[i] : '.';
+    out[o] = 0;
+}
+
+void udf_mmc_media_id(int fd, uint16_t profile, char *out, size_t n)
+{
+    uint8_t r[4100];
+    out[0] = 0;
+    if (n < 2)
+        return;
+    memset(r, 0, sizeof(r));
+    if (profile >= MMC_PROF_BD_ROM && profile <= MMC_PROF_BD_RE) {
+        /* READ DISC STRUCTURE, BD, disc information: the first DI unit holds the
+         * disc manufacturer ID (6 bytes at 100) and the media type ID (3 at 106) */
+        uint8_t cdb[12] = { 0xAD, 0x01, 0, 0, 0, 0, 0, 0x00, 0x10, 0x04, 0, 0 };
+        if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, sizeof(r), MMC_TIMEOUT, NULL) || r[4] != 'D' || r[5] != 'I')
+            return;
+        id_text(out, n, r + 4 + 100, 6);
+        if (strlen(out) + 1 < n)
+            strcat(out, " ");
+        id_text(out, n, r + 4 + 106, 3);
+    } else if (profile == MMC_PROF_DVD_PLUS_RW || profile == MMC_PROF_DVD_PLUS_R ||
+               profile == MMC_PROF_DVD_PLUS_R_DL) {
+        /* READ DVD STRUCTURE, ADIP information: manufacturer (8 bytes at 19), media type (3 at 27) */
+        uint8_t cdb[12] = { 0xAD, 0, 0, 0, 0, 0, 0, 0x11, 0x01, 0x04, 0, 0 };
+        if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, 260, MMC_TIMEOUT, NULL))
+            return;
+        id_text(out, n, r + 4 + 19, 8);
+        if (strlen(out) + 1 < n)
+            strcat(out, "/");
+        id_text(out, n, r + 4 + 27, 3);
+    } else if (profile == MMC_PROF_DVD_R || profile == MMC_PROF_DVD_R_DL || profile == MMC_PROF_DVD_RW_RO ||
+               profile == MMC_PROF_DVD_RW_SEQ) {
+        /* READ DVD STRUCTURE, pre-pit information: the manufacturer ID in two parts */
+        uint8_t cdb[12] = { 0xAD, 0, 0, 0, 0, 0, 0, 0x0E, 0x01, 0x04, 0, 0 };
+        if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, 260, MMC_TIMEOUT, NULL))
+            return;
+        id_text(out, n, r + 21, 6);
+        id_text(out, n, r + 29, 6);
+    } else if (profile == MMC_PROF_CD_R || profile == MMC_PROF_CD_RW) {
+        /* READ TOC/PMA/ATIP, ATIP: the start of the lead-in names the disc's maker */
+        uint8_t cdb[10] = { 0x43, 0x02, 0x04, 0, 0, 0, 0, 0, 28, 0 };
+        if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, 28, MMC_TIMEOUT, NULL) || (r[0] << 8 | r[1]) < 10)
+            return;
+        snprintf(out, n, "ATIP %02u:%02u:%02u", r[8], r[9], r[10]);
     }
 }
 
