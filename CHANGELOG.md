@@ -1,6 +1,6 @@
 # Changes
 
-## Next version
+## 0.5.27 (December 2026)
 
 - **A DVD-R written in more than one commit in a mount no longer loses the
   later ones** (every system that writes write-once discs: `udf26fs`,
