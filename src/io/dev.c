@@ -62,6 +62,7 @@ static void sleep_ns(uint64_t ns)
 }
 
 unsigned udf_dev_write_speed_x = 4;
+unsigned udf_dev_test_link_gap;
 bool     udf_dev_write_speed_auto = true;
 unsigned udf_dev_write_speed_improve = 0;
 
@@ -449,6 +450,10 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
              * empty) the end of the previous session, as READ CAPACITY says */
             dev->last_recorded = m->next_writable > m->track_start ? m->next_writable : m->capacity;
             if (!read_only && m->writable && (m->profile == MMC_PROF_DVD_R || m->profile == MMC_PROF_DVD_R_DL)) {
+                /* a DVD-R drive without lossless linking skips a linking
+                 * block (one ECC block) when it starts again after it
+                 * stopped (after SYNCHRONIZE CACHE): room for it */
+                dev->link_gap = 16;
                 uint8_t sk[3] = { 0 };
                 int e = udf_mmc_set_incremental(fd, 0, sk);
                 if (e)
@@ -969,6 +974,21 @@ static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
             }
         }
         return err;
+    }
+    if (lba > end && dev->write_once && dev->have_mmc) {
+        /* the gap may be where the drive already put a linking block: then
+         * it continues after it, and those blocks stay unrecorded (they
+         * read as zeros) */
+        uint32_t nwa;
+        if (udf_mmc_next_writable(dev->fd, dev->mmc.track, &nwa) == 0 && nwa >= dev->crypt_off &&
+            nwa - dev->crypt_off > end && nwa - dev->crypt_off <= lba) {
+            if (!dev->link_said)
+                fprintf(stderr, "udf: the drive left blocks %llu-%llu unrecorded (linking): writing goes on after them\n",
+                        (unsigned long long)end, (unsigned long long)(nwa - dev->crypt_off - 1));
+            dev->link_said = true;
+            end = nwa - dev->crypt_off;
+            atomic_store(&dev->seq_end, end);
+        }
     }
     if (lba > end) {
         uint32_t zn = atomic_load(&dev->max_xfer);
@@ -1563,6 +1583,8 @@ void udf_dev_stats(const udf_dev_t *dev, char *buf, size_t len)
 void udf_dev_set_write_once(udf_dev_t *dev, uint64_t written, uint64_t total_blocks)
 {
     dev->write_once = true;
+    if (!dev->have_mmc && udf_dev_test_link_gap)
+        dev->link_gap = udf_dev_test_link_gap;
     atomic_store(&dev->seq_end, written);
     if (total_blocks > dev->total_blocks)
         dev->total_blocks = total_blocks;

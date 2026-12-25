@@ -60,6 +60,14 @@ mounted disc or image as a storage location, through a DocumentsProvider.
   asks, and other computers see it too. It still takes more data later (a new session; on a
   BD-R that costs nothing, on a DVD-R about 56 MB the first time and 12 MB after). An encrypted
   one asks for its passphrase as any other disc.
+- **Leaving the app while a disc is mounted**: udf26 shows a notification ("udf26: 1 mounted")
+  for as long as anything is mounted, formatted or repaired, so that Android keeps it running
+  while it is not on screen; allow its notifications when asked (Android 13 and later) to see
+  it. Some phones end background apps anyway, whatever the app does: on **Xiaomi** (MIUI,
+  HyperOS) open Settings → Apps → udf26 and set **Autostart** on and **Battery saver** to
+  **No restrictions**; other makers (Huawei, Samsung, OnePlus, Oppo, Vivo) have similar
+  battery settings for an app. Otherwise the phone may close udf26 in the middle of a write:
+  the disc then opens read-only the next time and the app offers to repair it.
 - **A disc unplugged while it was being written** opens read-only, and the app offers to
   **repair** it (fsck.udf26, a few seconds). Two seconds after the last write the disc is
   marked clean again, so unplugging once the line says everything is on the disc needs no

@@ -119,6 +119,8 @@ int udf_mmc_close_session(int fd, uint8_t sense[3]);
 /* Write-once disc: close the open track, then the session; the disc stays
  * appendable (a new session can follow) and every system reads it. */
 int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3]);
+/* READ TRACK INFORMATION: TRACK's next writable address. 0, -ENODATA (none), or -errno. */
+int udf_mmc_next_writable(int fd, uint16_t track, uint32_t *nwa);
 
 /* The reverse: FORMAT UNIT 13h (quick grow) reopens a closed DVD-RW so that
  * it can be extended again; what is written stays. */

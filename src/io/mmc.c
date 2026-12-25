@@ -556,6 +556,19 @@ int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3])
     return err ? err : udf_mmc_close_session(fd, sense);
 }
 
+int udf_mmc_next_writable(int fd, uint16_t track, uint32_t *nwa)
+{
+    uint8_t cdb[10] = { 0x52, 0x01, 0, 0, (uint8_t)(track >> 8), (uint8_t)track, 0, 0, 48, 0 };
+    uint8_t r[48] = { 0 };
+    int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, sizeof(r), MMC_TIMEOUT, NULL);
+    if (err)
+        return err;
+    if (!(r[7] & 0x01))
+        return -ENODATA;
+    *nwa = be32(r + 12);
+    return 0;
+}
+
 unsigned udf_mmc_base_kbs(uint16_t profile)
 {
     return profile >= 0x40 ? 4495 : profile >= 0x10 ? 1385 : 176;

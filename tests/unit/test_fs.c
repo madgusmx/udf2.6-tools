@@ -1080,6 +1080,19 @@ static void test_random(void)
         CHECK_OK(udf_mkfs(img, &mo, NULL));
         random_run(img, 999 + (unsigned)k);
     }
+    /* again leaving a linking block's room after every commit (a DVD-R) */
+    note("wo-link");
+    {
+        char img[512];
+        snprintf(img, sizeof(img), "%s/fs-random-wo-link.img", g_workdir);
+        unlink(img);
+        udf_mkfs_opts_t mo = { .udf_rev = 0x0260, .block_size = 2048, .blocks = 262144, .create = true,
+                               .write_once = true, .uid = UINT32_MAX, .gid = UINT32_MAX, .label = "wo link" };
+        CHECK_OK(udf_mkfs(img, &mo, NULL));
+        udf_dev_test_link_gap = 16;
+        random_run(img, 1999);
+        udf_dev_test_link_gap = 0;
+    }
     g_free_slack = 0;
 }
 

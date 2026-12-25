@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.IntentFilter;
 import android.database.Cursor;
 import android.hardware.usb.UsbDevice;
@@ -364,6 +365,19 @@ public class MainActivity extends Activity {
         mount(d, p == null ? null : p.toCharArray());
     }
 
+    /* Android 13 and later: the notification that keeps udf26 running while a disc is mounted
+     * (KeepAlive) needs this permission to be seen; the service runs without it. Asked once. */
+    private void askNotifications() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+            return;
+        android.content.SharedPreferences p = getSharedPreferences("asked", MODE_PRIVATE);
+        if (p.getBoolean("notifications", false))
+            return;
+        p.edit().putBoolean("notifications", true).apply();
+        runOnUiThread(() -> requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 7));
+    }
+
     /* --- formatting --- */
 
     /** Asks what the new volume is called and whether it is encrypted, then formats the drive. */
@@ -669,6 +683,7 @@ public class MainActivity extends Activity {
                 vol = v;
                 dir = "";
                 say(getString(R.string.mounted, v.title, v.kind));
+                askNotifications();
                 refreshVolumes();
                 boolean unclean;
                 synchronized (v) {
@@ -960,6 +975,7 @@ public class MainActivity extends Activity {
                 vol = v;
                 dir = "";
                 say(getString(R.string.mounted, v.title, v.kind));
+                askNotifications();
                 refreshVolumes();
             } catch (Volumes.Locked e) {
                 say(getString(R.string.cannot_mount, e.getMessage()));

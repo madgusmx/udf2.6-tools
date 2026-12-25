@@ -125,6 +125,7 @@ public final class Volumes {
 
     private static void changed(Context c) {
         c.getContentResolver().notifyChange(DocumentsContract.buildRootsUri(DiscProvider.AUTHORITY), null);
+        KeepAlive.update(c);
     }
 
     public static String usbId(UsbDevice d) {
@@ -198,6 +199,7 @@ public final class Volumes {
                 throw new IOException(Udf.error(err));
         }
         UsbDrive drive = new UsbDrive(m, d);
+        KeepAlive.busy(c, true);
         try {
             drive.inquiry();
             for (int i = 0; i < 40 && !drive.ready(); i++)
@@ -208,6 +210,7 @@ public final class Volumes {
             throw new IOException("interrupted");
         } finally {
             drive.close();
+            KeepAlive.busy(c, false);
         }
     }
 
@@ -217,6 +220,7 @@ public final class Volumes {
         if (old != null)
             unmount(c, old);                        /* (read only: nothing to commit) */
         UsbDrive drive = new UsbDrive(m, d);
+        KeepAlive.busy(c, true);
         try {
             drive.inquiry();
             for (int i = 0; i < 40 && !drive.ready(); i++)
@@ -227,6 +231,7 @@ public final class Volumes {
             throw new IOException("interrupted");
         } finally {
             drive.close();
+            KeepAlive.busy(c, false);
         }
     }
 

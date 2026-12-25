@@ -14,6 +14,10 @@
     <string name="reading_disc">Reading the disc…</string>
     <string name="reading_image">Reading %1$s…</string>
     <string name="mounted">%1$s: %2$s</string>
+    <string name="keep_channel">Mounted discs</string>
+    <string name="keep_mounted">udf26: %1$d mounted</string>
+    <string name="keep_working">udf26: formatting or repairing a disc</string>
+    <string name="keep_text">Unmount in udf26 before unplugging the drive</string>
     <string name="cannot_mount">Cannot read it: %1$s</string>
     <string name="unmounting">Writing what is left and letting it go…</string>
     <string name="unmounted">Done: it can be taken out.</string>
