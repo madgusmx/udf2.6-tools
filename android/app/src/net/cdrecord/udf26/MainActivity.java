@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
         charset = button(bar, R.string.charset, v -> askCharset());
         unmount = button(bar, R.string.unmount, v -> unmountShown());
         format = button(bar, R.string.format, v -> askFormat());
+        button(bar, R.string.adv_title, v -> Advanced.show(this, vol != null ? vol.mediaId : null, null));
         unlock = button(bar, R.string.unlock, v -> askUnlock());
         unlock.setVisibility(View.GONE);
         root.addView(scroll);
@@ -427,9 +428,12 @@ public class MainActivity extends Activity {
             askUnlock();
             return;
         }
-        String name = d.getProductName() != null ? d.getProductName() : d.getDeviceName();
-        askFormatting(R.string.format_title, getString(R.string.format_warning, name), false,
-                      (label, pass, mb) -> formatDrive(d, label, pass));
+        final String name = d.getProductName() != null ? d.getProductName() : d.getDeviceName();
+        work.execute(() -> {                    /* the disc's media ID: its settings (Advanced) */
+            final String media = Volumes.mediaIdOf(this, usb, d);
+            runOnUiThread(() -> askFormatting(R.string.format_title, getString(R.string.format_warning, name), false,
+                                              media, (label, pass, mb) -> formatDrive(d, label, pass)));
+        });
     }
 
     /** What the format dialog asked: the label ("" for none), PASS (null: not encrypted), the size. */
@@ -438,7 +442,7 @@ public class MainActivity extends Activity {
     }
 
     /** The format dialog, for a disc or (SIZE) a new image. */
-    private void askFormatting(int title, String message, boolean size, final FormatChoice then) {
+    private void askFormatting(int title, String message, boolean size, String media, final FormatChoice then) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(48, 16, 48, 0);
@@ -470,6 +474,13 @@ public class MainActivity extends Activity {
         }
         p1.setHint(R.string.format_pass);
         p2.setHint(R.string.format_pass_again);
+        String adv = Advanced.formatSummary(this, media, size);    /* what Advanced Settings change */
+        if (adv != null) {
+            TextView a = new TextView(this);
+            a.setText(adv);
+            a.setPadding(0, 16, 0, 0);
+            box.addView(a);
+        }
         final TextView note = new TextView(this);
         note.setText(R.string.format_encrypt_note);
         note.setVisibility(View.GONE);
@@ -480,6 +491,8 @@ public class MainActivity extends Activity {
             p2.setVisibility(vis);
             note.setVisibility(vis);
         });
+        label.setText(Advanced.label(this, media));             /* what Advanced Settings start with */
+        enc.setChecked(Advanced.encrypt(this, media));
         new AlertDialog.Builder(this).setTitle(title)
                 .setMessage(message).setView(box)
                 .setPositiveButton(R.string.format, (dl, w) -> {
@@ -525,7 +538,7 @@ public class MainActivity extends Activity {
             askUnlock();
             return;
         }
-        askFormatting(R.string.new_image_title, getString(R.string.new_image_msg), true, (label, pass, mb) -> {
+        askFormatting(R.string.new_image_title, getString(R.string.new_image_msg), true, null, (label, pass, mb) -> {
             newLabel = label;
             newPass = pass;
             newMb = mb;
@@ -547,7 +560,7 @@ public class MainActivity extends Activity {
             char[] again = pass == null ? null : pass.clone();      /* (formatting wipes PASS) */
             try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "rw")) {
                 android.system.Os.ftruncate(pfd.getFileDescriptor(), bytes);
-                Udf.Result r = Volumes.formatImage(pfd, label.isEmpty() ? null : label, pass);
+                Udf.Result r = Volumes.formatImage(this, pfd, label.isEmpty() ? null : label, pass);
                 Log.i(TAG, "new image: status " + r.status);
                 if (r.status != 0) {
                     say(getString(R.string.format_failed, lastLine(r.said)));
@@ -653,6 +666,11 @@ public class MainActivity extends Activity {
 
     /** Asks for the passphrase of an encrypted disc or image, then runs AGAIN with it. */
     private void askPassphrase(String title, boolean wrong, final WithPass again) {
+        if (!Write.unlocked(this)) {            /* Google Play: encrypted discs come with the purchase */
+            say(getString(R.string.encrypted_paid));
+            runOnUiThread(this::askUnlock);
+            return;
+        }
         runOnUiThread(() -> {
             final EditText pass = new EditText(this);
             pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
@@ -682,7 +700,8 @@ public class MainActivity extends Activity {
                 Volumes.Volume v = Volumes.mountUsb(this, usb, d, Udf.CS_AUTO);
                 vol = v;
                 dir = "";
-                say(getString(R.string.mounted, v.title, v.kind));
+                String own = Advanced.profileLine(this, v.mediaId);     /* settings of its own */
+                say(getString(R.string.mounted, v.title, v.kind) + (own != null ? "\n" + own : ""));
                 askNotifications();
                 refreshVolumes();
                 boolean unclean;
@@ -733,8 +752,9 @@ public class MainActivity extends Activity {
         synchronized (v) {
             can = Udf.canClose(v.fs);
         }
-        if (!can) {
-            unmountShown(v, false);
+        int choice = Advanced.close(this, v.mediaId);
+        if (!can || choice != Advanced.CLOSE_ASK) {
+            unmountShown(v, can && choice == Advanced.CLOSE_ALWAYS);
             return;
         }
         new AlertDialog.Builder(this).setTitle(R.string.close_title).setMessage(R.string.close_why)
@@ -883,7 +903,7 @@ public class MainActivity extends Activity {
             String fp = getIntent().getStringExtra("fmtpass");
             try (ParcelFileDescriptor pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_WRITE)) {
                 long t0 = System.nanoTime();
-                Udf.Result x = Volumes.formatImage(pfd, getIntent().getStringExtra("label"),
+                Udf.Result x = Volumes.formatImage(this, pfd, getIntent().getStringExtra("label"),
                                                       fp == null ? null : fp.toCharArray());
                 Log.i(TAG, String.format("format: status %d in %.1f s: %s", x.status,
                                          (System.nanoTime() - t0) / 1e9, lastLine(x.said)));

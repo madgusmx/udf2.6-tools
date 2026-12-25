@@ -36,8 +36,9 @@ mounted disc or image as a storage location, through a DocumentsProvider.
 - **Memory**: what is not on the disc yet waits in RAM (a tenth of the phone's memory, at
   least 128 MB), then in the app's cache folder.
 - **New files have no owner** (written as "unspecified"), so every system reads them.
-- **Reading is free. Writing** (and formatting, encrypting) is free in the APK built from this
-  source; in the Google Play version it is a one-time purchase, kept with the Google account.
+- **Reading, repairing and mounting read-only are free. Writing**, formatting and encrypted
+  discs (also opening one) are free in the APK built from this source; in the Google Play
+  version they come with a one-time purchase, kept with the Google account.
   The Google Play version needs Android 6 or later (Google's purchase library); this one,
   Android 5.
 - **New image** makes a UDF 2.60 image file (plain or encrypted) where you choose, and opens it
@@ -54,12 +55,21 @@ mounted disc or image as a storage location, through a DocumentsProvider.
 - **A DVD-RW written in order** (quick format) keeps its session open: only udf26 reads it like
   that. Unmount asks whether to **close** it (a minute or two): closed, Windows, macOS and Linux
   read it too, and it can still be written later.
-- **A write-once disc** (BD-R; DVD-R, DVD+R and CD-R work the same way in udf26, not tried from
-  Android yet) is written after what is already on it, and nothing on it is ever rewritten.
+- **A write-once disc** (BD-R, DVD-R, DVD+R, CD-R; a blank one is formatted as any other) is
+  written after what is already on it, and nothing on it is ever rewritten.
   What you add stays in an open session that only udf26 reads: answer **close** when Unmount
   asks, and other computers see it too. It still takes more data later (a new session; on a
   BD-R that costs nothing, on a DVD-R about 56 MB the first time and 12 MB after). An encrypted
   one asks for its passphrase as any other disc.
+- **Advanced Settings** (a button in the bar): what udf26fs and mkudf26 take on a computer's
+  command line: write speed (also "up to 8x"), checking writes, closing the session at unmount,
+  how soon changes are written, memory for them, always read-only; for a format the UDF
+  revision, a second copy of the metadata, a sparable partition, the surface test, the memory
+  of the encryption, and the volume name and Encrypt to start with. Nobody has to change them.
+  They are **Global**, or of a **kind of disc**: its media ID, which its maker records on every
+  disc of a spindle (as "RITEK BR3"); a disc whose media ID has settings of its own takes them,
+  and Global for the rest. A faster speed, or checking writes only after a failure, is kept
+  only once a disc is written with it without a failed write: otherwise it goes back by itself.
 - **Leaving the app while a disc is mounted**: udf26 shows a notification ("udf26: 1 mounted")
   for as long as anything is mounted, formatted or repaired, so that Android keeps it running
   while it is not on screen; allow its notifications when asked (Android 13 and later) to see

@@ -117,7 +117,13 @@ public final class Udf {
 
     public static native int unmount(long fs);
 
-    private static native int format(UsbDrive drive, byte[] image, byte[] label, byte[] pass);
+    private static native int format(UsbDrive drive, byte[] image, byte[] label, byte[] pass, String[] extra);
+
+    /** Advanced Settings for the next mount or format: { speed, x, verify, commit s, RAM MiB } (Advanced.apply). */
+    public static native void settings(int[] s);
+
+    /** The media ID of the disc in DRIVE (its maker's, the same for a whole spindle), or "". */
+    public static native String mediaId(UsbDrive drive);
 
     private static native byte[] said();
 
@@ -165,7 +171,7 @@ public final class Udf {
      * Formats the disc in DRIVE, or the image at IMAGE (/proc/self/fd/N) when DRIVE is null, as
      * mkudf26 does (UDF 2.60). PASS not null: encrypted with it (LUKS2); the array is wiped.
      */
-    public static Result format(UsbDrive drive, String image, String label, char[] pass) {
+    public static Result format(UsbDrive drive, String image, String label, char[] pass, String[] extra) {
         byte[] p = null;
         if (pass != null) {
             java.nio.ByteBuffer b = StandardCharsets.UTF_8.encode(java.nio.CharBuffer.wrap(pass));
@@ -175,7 +181,7 @@ public final class Udf {
             if (b.hasArray())
                 java.util.Arrays.fill(b.array(), (byte) 0);
         }
-        int r = format(drive, image == null ? null : utf8(image), label == null ? null : utf8(label), p);
+        int r = format(drive, image == null ? null : utf8(image), label == null ? null : utf8(label), p, extra);
         if (p != null)
             java.util.Arrays.fill(p, (byte) 0);
         return new Result(r, new String(said(), StandardCharsets.UTF_8));

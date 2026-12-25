@@ -29,6 +29,8 @@ public final class Volumes {
         public final boolean writable;
         /** Mounted read-only only because writing is not unlocked (Write) */
         public final boolean forSale;
+        /** The disc's media ID (its maker's, the same for a whole spindle); "" for an image. */
+        public volatile String mediaId = "";
         final UsbDrive drive;               /* or */
         final ParcelFileDescriptor image;
         public int charset;
@@ -173,9 +175,12 @@ public final class Volumes {
             drive.close();
             throw e;
         }
+        String media = Udf.mediaId(drive);              /* its settings: Global, or its own (Advanced) */
         boolean ro = !Write.unlocked(c);                 /* reading is free; writing, a purchase (Write) */
-        long fs = Udf.mount(drive, ro, charset);
-        if (fs < 0 && !ro && fs != Udf.ENOKEY && fs != Udf.EACCES)
+        boolean mro = ro || Advanced.readOnly(c, media);
+        Advanced.apply(c, media);
+        long fs = Udf.mount(drive, mro, charset);
+        if (fs < 0 && !mro && fs != Udf.ENOKEY && fs != Udf.EACCES)
             fs = Udf.mount(drive, true, charset);        /* (a volume this engine only reads) */
         Udf.passphrase((char[]) null);
         if (fs < 0) {
@@ -183,7 +188,9 @@ public final class Volumes {
             locked(fs);
             throw new IOException(Udf.error((int) fs));
         }
-        return add(c, id, name, fs, ro, drive, null, charset);
+        Volume v = add(c, id, name, fs, ro, drive, null, charset);
+        v.mediaId = media;
+        return v;
     }
 
     /**
@@ -205,12 +212,37 @@ public final class Volumes {
             for (int i = 0; i < 40 && !drive.ready(); i++)
                 Thread.sleep(500);                       /* a disc spinning up */
             Log.i(TAG, "format: " + usbId(d) + (pass != null ? ", encrypted" : ""));
-            return Udf.format(drive, null, label, pass);
+            String media = Udf.mediaId(drive);
+            Advanced.apply(c, media);
+            return Udf.format(drive, null, label, pass, Advanced.format(c, media, false));
         } catch (InterruptedException e) {
             throw new IOException("interrupted");
         } finally {
             drive.close();
             KeepAlive.busy(c, false);
+        }
+    }
+
+    /** The media ID of the disc in drive D (as mounted, or asked of the drive), "" if none. */
+    public static String mediaIdOf(Context c, UsbManager m, UsbDevice d) {
+        Volume v = get(usbId(d));
+        if (v != null)
+            return v.mediaId;
+        UsbDrive drive;
+        try {
+            drive = new UsbDrive(m, d);
+        } catch (IOException e) {
+            return "";
+        }
+        try {
+            drive.inquiry();
+            for (int i = 0; i < 20 && !drive.ready(); i++)
+                Thread.sleep(500);
+            return Udf.mediaId(drive);
+        } catch (IOException | InterruptedException e) {
+            return "";
+        } finally {
+            drive.close();
         }
     }
 
@@ -236,9 +268,10 @@ public final class Volumes {
     }
 
     /** Formats the image file behind PFD (left open for the caller to close). */
-    public static Udf.Result formatImage(ParcelFileDescriptor pfd, String label, char[] pass) {
+    public static Udf.Result formatImage(Context c, ParcelFileDescriptor pfd, String label, char[] pass) {
         Log.i(TAG, "format: image" + (pass != null ? ", encrypted" : ""));
-        return Udf.format(null, "/proc/self/fd/" + pfd.getFd(), label, pass);
+        Advanced.apply(c, null);
+        return Udf.format(null, "/proc/self/fd/" + pfd.getFd(), label, pass, Advanced.format(c, null, true));
     }
 
     /** Mounts the image file behind PFD (kept open while mounted). */
@@ -246,8 +279,9 @@ public final class Volumes {
             throws IOException {
         String path = "/proc/self/fd/" + pfd.getFd();
         boolean forSale = rw && !Write.unlocked(c);
-        if (forSale)
+        if (forSale || Advanced.readOnly(c, null))
             rw = false;
+        Advanced.apply(c, null);
         long fs = Udf.mountImage(path, !rw, charset);
         if (fs < 0 && rw && fs != Udf.ENOKEY && fs != Udf.EACCES)
             fs = Udf.mountImage(path, true, charset);
@@ -287,10 +321,13 @@ public final class Volumes {
             if (!volumes.remove(v))
                 return 0;
         }
+        Progress before = v.progress();             /* (what was written, and how it went) */
         v.leave();
         synchronized (v) {
             err = Udf.unmount(v.fs);
         }
+        if (v.writable && before != null && before.written > 0)
+            Advanced.tried(c, v.mediaId, err >= 0 && before.errors == 0 && before.verifyErrors == 0);
         if (v.drive != null)
             v.drive.close();
         if (v.image != null) {

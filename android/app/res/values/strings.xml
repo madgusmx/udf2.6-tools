@@ -14,6 +14,68 @@
     <string name="reading_disc">Reading the disc…</string>
     <string name="reading_image">Reading %1$s…</string>
     <string name="mounted">%1$s: %2$s</string>
+    <string name="adv_title">Advanced Settings</string>
+    <string name="adv_why">What udf26fs and mkudf26 take on a computer\'s command line. Nobody has to change these: udf26 chooses by itself. They apply to the next mount or format.</string>
+    <string name="adv_writing">Writing</string>
+    <string name="adv_speed">Write speed</string>
+    <string-array name="adv_speeds">
+        <item>The slowest the disc offers (default, the safest)</item>
+        <item>One step faster</item>
+        <item>Two steps faster</item>
+        <item>The fastest the disc offers</item>
+        <item>The fastest offered up to this speed:</item>
+    </string-array>
+    <string name="adv_verify">Read writes back to check them</string>
+    <string-array name="adv_verifies">
+        <item>Always on discs (default)</item>
+        <item>Only after a write fails (faster; for new, good discs)</item>
+        <item>Never</item>
+    </string-array>
+    <string name="adv_close">Close the session at unmount (DVD-RW, BD-R, DVD±R, CD-R)</string>
+    <string-array name="adv_closes">
+        <item>Ask each time (default)</item>
+        <item>Always: other computers read the disc</item>
+        <item>Never</item>
+    </string-array>
+    <string name="adv_commit">Write changes at most this many seconds after they are made</string>
+    <string name="adv_cache">Changes kept in memory, in MB</string>
+    <string name="adv_automatic">automatic</string>
+    <string name="adv_ro">Always mount read-only</string>
+    <string name="adv_formatting">Formatting</string>
+    <string name="adv_rev">UDF revision</string>
+    <string-array name="adv_revs">
+        <item>2.60 (default)</item>
+        <item>2.50</item>
+        <item>2.01 (older systems)</item>
+    </string-array>
+    <string name="adv_dup">Keep a second copy of all metadata (2.50 and 2.60)</string>
+    <string name="adv_sparable">Sparable partition, as Windows uses on CD-RW and DVD-RW</string>
+    <string name="adv_check">Test the surface first and set damaged stretches aside (rewritable discs)</string>
+    <string name="adv_argon">Memory to unlock an encrypted disc</string>
+    <string-array name="adv_argons">
+        <item>Chosen from this phone\'s memory (default)</item>
+        <item>256 MB (opens on any phone)</item>
+        <item>512 MB</item>
+        <item>1024 MB (as on a computer)</item>
+    </string-array>
+    <string name="adv_wo_image">New image: write-once layout (as a BD-R or DVD-R)</string>
+    <string name="adv_speed_upto">Up to this speed (for the last choice above), as 8 for 8x</string>
+    <string name="adv_label">Volume name a format starts with</string>
+    <string name="adv_encrypt">A format starts with Encrypt ticked (the passphrase is always asked, never kept)</string>
+    <string name="adv_scope">Settings for</string>
+    <string name="adv_global_all">Global: every disc, and images</string>
+    <string name="adv_media">Discs like the one mounted: %1$s</string>
+    <string name="adv_as_global">As Global</string>
+    <string name="adv_global">Global</string>
+    <string name="adv_yes">Yes</string>
+    <string name="adv_no">No</string>
+    <string name="adv_none">none</string>
+    <string name="adv_profile_line">%1$s discs: settings of their own (%2$s)</string>
+    <string name="adv_failed">A disc did not write well with the faster settings of %1$s: those are back to the safe ones (Advanced Settings).</string>
+    <string name="adv_trial">A faster speed, or checking writes only after a failure, is kept only once a disc is written with it without a failed write; otherwise it goes back by itself.</string>
+    <string name="adv_save">Save</string>
+    <string name="adv_defaults">Defaults</string>
+    <string name="encrypted_paid">This disc is encrypted: opening encrypted discs comes with unlocking writing.</string>
     <string name="keep_channel">Mounted discs</string>
     <string name="keep_mounted">udf26: %1$d mounted</string>
     <string name="keep_working">udf26: formatting or repairing a disc</string>

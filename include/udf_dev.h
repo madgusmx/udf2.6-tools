@@ -111,6 +111,7 @@ typedef struct udf_dev {
     char           *path;           /* as opened */
     char            node[24];       /* where the disc is now, when it came back elsewhere ("": at path) */
     char            drive[48];      /* optical: the drive, as it names itself */
+    char            media_id[40];   /* optical: the disc's media ID (udf_mmc_media_id), or empty */
     pthread_mutex_t absent_mu;
     bool            absent_mu_ok;
     atomic_bool     absent;         /* released, waiting for the medium */
@@ -157,6 +158,7 @@ extern unsigned udf_dev_write_speed_x;
 /* Tests: a write-once image leaves this many blocks free after each commit,
  * as a DVD-R in a drive does for its linking block (0: none) */
 extern unsigned udf_dev_test_link_gap;
+
 extern bool     udf_dev_write_speed_auto;
 /* N > 0: N steps above the slowest speed offered (the 4x cap of DVD and BD
  * then does not apply; a chosen speed still does) */

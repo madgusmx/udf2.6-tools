@@ -338,6 +338,61 @@ static void phone_cache(udf_bc_config_t *c)
             c->spill_dir ? c->spill_dir : "(nowhere)", (unsigned long long)(c->spill_dir ? c->spill_limit >> 20 : 0));
 }
 
+/* Advanced Settings (Udf.settings): write speed (0 the slowest offered, 1-2 steps above it, 3
+ * the fastest, 4 the fastest offered up to set_x), verify (0 the engine's default, 1 only
+ * after a failed write, 2 never), seconds within which changes are committed and MiB of RAM
+ * for them (0: chosen here). */
+static int set_speed, set_x, set_verify, set_commit, set_cache_mb;
+
+/* The engine's speed globals, as udf26fs -o speed=, improve= set them. */
+static void apply_speed_mode(int speed, int x)
+{
+    udf_dev_write_speed_auto = speed != 3 && speed != 4;
+    udf_dev_write_speed_x = speed == 3 ? 99 : speed == 4 && x > 0 ? (unsigned)x : 4;
+    udf_dev_write_speed_improve = speed == 1 || speed == 2 ? (unsigned)speed : 0;
+}
+
+static void apply_speed(void)
+{
+    apply_speed_mode(set_speed, set_x);
+}
+
+EXPORT void JNICALL Java_net_cdrecord_udf26_Udf_settings(JNIEnv *env, jclass cls, jintArray s)
+{
+    (void)cls;
+    jint v[5] = { 0 };
+    if ((*env)->GetArrayLength(env, s) >= 5)
+        (*env)->GetIntArrayRegion(env, s, 0, 5, v);
+    set_speed = v[0], set_x = v[1], set_verify = v[2], set_commit = v[3], set_cache_mb = v[4];
+}
+
+/* The media ID of the disc in the drive USB (a UsbDrive: its maker's, the same for a whole
+ * spindle), before it is mounted or formatted: its settings depend on it. "" if none. */
+EXPORT jstring JNICALL Java_net_cdrecord_udf26_Udf_mediaId(JNIEnv *env, jclass cls, jobject usb)
+{
+    (void)cls;
+    char id[40] = "";
+    jclass k = (*env)->GetObjectClass(env, usb);
+    scsi_method = (*env)->GetMethodID(env, k, "scsi", "([B[BIII[B)I");
+    if (!scsi_method)
+        return (*env)->NewStringUTF(env, id);
+    if (drive)
+        (*env)->DeleteGlobalRef(env, drive);
+    drive = (*env)->NewGlobalRef(env, usb);
+    udf_usbhost_set(to_java, NULL);
+    int fd = udf_usbhost_open();
+    if (fd >= 0) {
+        udf_mmc_info_t m;
+        if (udf_mmc_probe(fd, &m) == 0)
+            udf_mmc_media_id(fd, m.profile, id, sizeof(id));
+        close(fd);
+    }
+    udf_usbhost_set(NULL, NULL);
+    (*env)->DeleteGlobalRef(env, drive);
+    drive = NULL;
+    return (*env)->NewStringUTF(env, id);
+}
+
 static jlong mount_path(const char *path, bool ro, int charset, bool usb)
 {
     vol_t *v = calloc(1, sizeof(*v));
@@ -351,6 +406,16 @@ static jlong mount_path(const char *path, bool ro, int charset, bool usb)
     o.gid = getgid();
     udf_bc_config_t cache;
     phone_cache(&cache);
+    if (set_cache_mb > 0)
+        cache.ram_limit = (size_t)set_cache_mb << 20;
+    if (set_verify)
+        cache.verify = set_verify == 1 ? UDF_BC_VERIFY_ONERROR : 0;
+    if (set_commit > 0) {
+        cache.max_age_ms = (unsigned)set_commit * 1000;
+        if (cache.idle_ms > cache.max_age_ms)
+            cache.idle_ms = cache.max_age_ms;
+    }
+    apply_speed();
     o.cache = &cache;
     int err = udf_fs_mount(path, &o, &v->udf);
     if (err == -ENOKEY || err == -EACCES) { /* encrypted: no passphrase, or not this one */
@@ -466,18 +531,40 @@ static int run_tool(JNIEnv *env, int (*tool)(int, char **), jobject usb, int arg
  * with it (LUKS2); null: plain, also when it was encrypted before. 0 or mkudf26's exit
  * status; what it said comes from Udf.said(). */
 EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_format(JNIEnv *env, jclass cls, jobject usb, jbyteArray image,
-                                                      jbyteArray label, jbyteArray pass)
+                                                      jbyteArray label, jbyteArray pass, jobjectArray extra)
 {
     (void)cls;
+    /* EXTRA: mkudf26 options from Advanced Settings (ASCII), before the device */
+    char *ex[16];
+    int nex = 0;
+    bool own_argon = false;
+    jsize ne = extra ? (*env)->GetArrayLength(env, extra) : 0;
+    for (jsize i = 0; i < ne && nex < 16; i++) {
+        jstring js = (jstring)(*env)->GetObjectArrayElement(env, extra, i);
+        const char *c = js ? (*env)->GetStringUTFChars(env, js, NULL) : NULL;
+        if (c) {
+            ex[nex] = strdup(c);
+            if (ex[nex] && !strcmp(ex[nex], "--argon-memory"))
+                own_argon = true;
+            if (ex[nex])
+                nex++;
+            (*env)->ReleaseStringUTFChars(env, js, c);
+        }
+        if (js)
+            (*env)->DeleteLocalRef(env, js);
+    }
+    apply_speed();
     char *img = image ? utf8_of(env, image) : NULL, *lab = label ? utf8_of(env, label) : NULL;
     char mem[16], keyfile[32] = "";
     int kfd = -1, err;
     if ((image && !img) || (label && !lab) || (err = pass_pipe(env, pass, keyfile, &kfd))) {
         free(img), free(lab);
+        for (int i = 0; i < nex; i++)
+            free(ex[i]);
         return (image && !img) || (label && !lab) ? -ENOMEM : err;
     }
     snprintf(mem, sizeof(mem), "%u", argon_mib());
-    char *argv[16];
+    char *argv[40];
     int argc = 0;
     argv[argc++] = "mkudf26";
     argv[argc++] = "-f";                    /* (the app unmounted it; "mounted" means something else here) */
@@ -492,14 +579,20 @@ EXPORT jint JNICALL Java_net_cdrecord_udf26_Udf_format(JNIEnv *env, jclass cls, 
         argv[argc++] = "-e";
         argv[argc++] = "--key-file";
         argv[argc++] = keyfile;
-        argv[argc++] = "--argon-memory";
-        argv[argc++] = mem;
+        if (!own_argon) {
+            argv[argc++] = "--argon-memory";
+            argv[argc++] = mem;
+        }
     }
+    for (int i = 0; i < nex; i++)
+        argv[argc++] = ex[i];
     argv[argc++] = usb ? (char *)UDF_USBHOST_PATH : img;
     int r = run_tool(env, udf_mkudf26_main, usb, argc, argv);
     if (kfd >= 0)
         close(kfd);
     free(img), free(lab);
+    for (int i = 0; i < nex; i++)
+        free(ex[i]);
     return r;
 }
 
