@@ -1,3 +1,11 @@
+udf26 (0.5.27-1) trixie; urgency=medium
+
+  * A DVD-R written in more than one commit in a mount no longer loses the
+    later ones: a drive without lossless linking skips 16 sectors when it
+    starts writing again; room is left for them after each commit.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Fri, 25 Dec 2026 09:29:37 -0600
+
 udf26 (0.5.26-1) trixie; urgency=medium
 
   * Faster reading from optical discs: the read-ahead of a file no longer
