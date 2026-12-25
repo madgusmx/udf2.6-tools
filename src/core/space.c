@@ -968,10 +968,14 @@ static int write_vat(udf_vol_t *vol)
 
 /* Everything allocated so far is written by the commit being frozen: never
  * rewrite it; continue at a write-unit boundary. */
-static void freeze_appended(udf_vol_t *vol)
+static void freeze_appended(udf_vol_t *vol, bool recorded)
 {
     const udf_part_t *p = &vol->parts[vol->pmaps[vol->phys_pref].part];
     vol->nwa = (uint32_t)(udf_dev_unit_up(&vol->dev, (uint64_t)p->start + vol->nwa) - p->start);
+    /* the drive may skip a linking block once it stops after this commit
+     * (DVD-R): nothing is put there; unused, it is filled with zeros */
+    if (recorded && vol->dev.link_gap && vol->nwa + vol->dev.link_gap < p->length)
+        vol->nwa += vol->dev.link_gap;
     vol->frozen_end = vol->nwa;
 }
 
@@ -984,14 +988,16 @@ void udf_vol_snapshot_cb(udf_bcache_t *bc, void *arg)
     if (vol->fs_snapshot)
         vol->fs_snapshot(vol, vol->fs_snapshot_arg);
     if (vol->rw && vol->append) {
+        bool recorded = false;
         if (vol->changed) {
             int err = vol->session_head ? write_session_head(vol) : 0;
             if (!err)
                 err = write_vat(vol);
             if (err)
                 fprintf(stderr, "udf: cannot record the VAT: %s (retrying at the next commit)\n", strerror(-err));
+            recorded = !err;
         }
-        freeze_appended(vol);
+        freeze_appended(vol, recorded);
     } else if (vol->rw) {
         udf_vol_write_zones(vol);
         udf_vol_write_sparing(vol);

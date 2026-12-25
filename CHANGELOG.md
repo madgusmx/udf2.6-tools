@@ -1,5 +1,20 @@
 # Changes
 
+## Next version
+
+- **A DVD-R written in more than one commit in a mount no longer loses the
+  later ones** (every system that writes write-once discs: `udf26fs`,
+  `udf26-tools`, Android). A drive without lossless linking skips a linking
+  block (16 sectors) when it starts writing again after it stopped; the
+  driver went on where it had left off, the drive refused it, and what was
+  written after the first commit stayed in memory and was lost at unmount
+  ("final commit failed"). Room for that block is now left after each
+  commit, and the drive is asked where it goes on. Seen with a slim DVD
+  drive on USB; DVD+R, BD-R and CD-R do not do this.
+- **Android: udf26 keeps running while a disc is mounted** (a notification
+  says so), also on phones that end apps not on screen; see the Xiaomi note
+  in android/README.md.
+
 ## 0.5.25 (December 2026)
 
 - **Windows 95, 98 and ME read every session of a write-once disc** (CD-R,

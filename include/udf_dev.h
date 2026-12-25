@@ -68,6 +68,9 @@ typedef struct udf_dev {
     bool            write_once;     /* written in order, never rewritten: DVD-R, DVD+R, BD-R (or an image of one) */
     uint64_t        last_recorded;  /* write-once disc: last readable recorded block + 1; 0 = unknown */
     uint64_t        session_start;  /* write-once disc: first block of the open session */
+    uint32_t        link_gap;       /* write-once disc: blocks left free after each commit, where the
+                                       drive may put a linking block when it stops writing (DVD-R: 16) */
+    bool            link_said;
     atomic_uint_fast64_t seq_end;   /* first block never written (seq_grow) */
     atomic_uint_fast64_t blocks_filled; /* zeros written to close gaps (seq_grow) */
 
@@ -151,6 +154,9 @@ static inline uint64_t udf_dev_unit_up(const udf_dev_t *dev, uint64_t lba)
  * udf_dev_write_speed_x (and clear _auto) to write at the fastest offered
  * speed up to it; 0 leaves the choice to the drive. */
 extern unsigned udf_dev_write_speed_x;
+/* Tests: a write-once image leaves this many blocks free after each commit,
+ * as a DVD-R in a drive does for its linking block (0: none) */
+extern unsigned udf_dev_test_link_gap;
 extern bool     udf_dev_write_speed_auto;
 /* N > 0: N steps above the slowest speed offered (the 4x cap of DVD and BD
  * then does not apply; a chosen speed still does) */
