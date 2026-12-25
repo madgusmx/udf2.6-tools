@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`udf-drive --reread` no longer loses a USB drive on Linux 2.4**: it took
+  the drive out of the kernel to have the disc read anew, and usb-storage of
+  2.4 does not take it back until it is unplugged. It now says to take the disc
+  out and put it back. `udf26-tools` adds DVD+R sessions on Debian 3.1 and SuSE
+  9.3 to 7.3 (tested; the media table says so).
 - **Android on arm64 phones and tablets mounts again**: a volume handle with a memory
   tag in its top byte (as modern Android puts on arm64) was taken for an error.
 

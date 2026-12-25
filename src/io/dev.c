@@ -2023,6 +2023,20 @@ static int reread_24(const char *path, uint64_t *bytes, unsigned *host)
         return -ENOTSUP;                        /* (an IDE drive) */
     if (host)
         *host = (unsigned)bus;
+    /* a drive on USB: usb-storage of Linux 2.4 does not take it back once it is
+     * removed (it is gone until it is plugged in again), so it is left alone */
+    DIR *ps = opendir("/proc/scsi");
+    struct dirent *e;
+    bool usb = false;
+    while (ps && !usb && (e = readdir(ps))) {
+        char f[300];
+        snprintf(f, sizeof(f), "/proc/scsi/%s/%d", e->d_name, bus);
+        usb = !strncmp(e->d_name, "usb-storage", 11) && !access(f, F_OK);
+    }
+    if (ps)
+        closedir(ps);
+    if (usb)
+        return -ENOTSUP;
     for (int add = 0; add < 2; add++) {
         snprintf(what, sizeof(what), "scsi %s-single-device %d %d %d %d\n", add ? "add" : "remove",
                  bus, at.id >> 16 & 0xFF, at.id & 0xFF, at.id >> 8 & 0xFF);
@@ -2031,8 +2045,13 @@ static int reread_24(const char *path, uint64_t *bytes, unsigned *host)
         sleep(2);
     }
     fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0)
-        return -errno;
+    if (fd < 0) {
+        int err = -errno;
+        fprintf(stderr, "udf: %s: the kernel did not take the drive back (%s): it comes back when it is\n"
+                "  unplugged and plugged in again, or with: echo 'scsi add-single-device %d %d %d %d' > /proc/scsi/scsi\n",
+                path, strerror(-err), bus, at.id >> 16 & 0xFF, at.id & 0xFF, at.id >> 8 & 0xFF);
+        return err;
+    }
     if (ioctl(fd, BLKGETSIZE, &sectors) < 0)
         sectors = 0;
     close(fd);

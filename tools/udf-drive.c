@@ -89,6 +89,10 @@ static void kernel_reread(const char *path)
     int err = udf_dev_kernel_reread(path, &bytes, &host);
     if (!err)
         printf("  the kernel read the disc anew (%s): %llu bytes\n", path, (unsigned long long)bytes);
+    else if (err == -EACCES && access("/sys/block", F_OK))     /* Linux 2.4 */
+        printf("  the kernel still has the old size and the old blocks: before anything else reads or\n"
+               "  writes the disc, as root, remove the drive and add it again in /proc/scsi/scsi\n"
+               "  (scsi remove-single-device, then add-single-device), or take the disc out and put it back\n");
     else if (err == -EACCES)
         printf("  the kernel still has the old size and the old blocks: before anything else reads or\n"
                "  writes the disc, as root: echo 1 > /sys/block/%s/device/delete; "
