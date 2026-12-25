@@ -75,4 +75,18 @@
     <string name="repaired">Repaired.</string>
     <string name="repair_clean">Checked: no problems.</string>
     <string name="repair_failed">Not repaired: %1$s</string>
+    <string name="unlock">Unlock writing</string>
+    <string name="unlock_title">Write to discs</string>
+    <string name="unlock_why">Reading is free. Writing, formatting and encrypting discs and images is unlocked with a one-time purchase, kept with your Google account on all your devices. It supports the development of udf26.</string>
+    <string name="unlock_buy">Buy</string>
+    <string name="unlock_buy_price">Buy (%1$s)</string>
+    <string name="not_now">Not now</string>
+    <string name="store_wait">Google Play has not answered yet: try again in a moment.</string>
+    <string name="unlocked_reopen">Writing unlocked: open the image again to write to it.</string>
+    <string name="new_image">New image</string>
+    <string name="new_image_title">New image</string>
+    <string name="new_image_msg">A file formatted as UDF 2.60, which this app opens like a disc (and Linux, Windows and macOS open too). Next, choose where to keep it.</string>
+    <string name="new_image_size">Size in MB</string>
+    <string name="new_image_bad_size">The size must be from 1 to 65536 MB.</string>
+    <string name="creating_image">Creating %1$s…</string>
 </resources>

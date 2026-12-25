@@ -46,7 +46,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String TAG = "udf26";
     private static final String ACTION_PERMISSION = "net.cdrecord.udf26.USB_PERMISSION";
-    private static final int PICK_IMAGE = 1, PICK_FILES = 2, SAVE_FILE = 3;
+    private static final int PICK_IMAGE = 1, PICK_FILES = 2, SAVE_FILE = 3, NEW_IMAGE = 4;
 
     private UsbManager usb;
     /* One worker for the whole app, not one per activity: Android recreates the
@@ -71,7 +71,8 @@ public class MainActivity extends Activity {
     private long lastWritten, lastVerified, lastTick, verifyBase;
     private double rate, vrate;                 /* bytes per second written, read back; smoothed */
     private ArrayAdapter<String> volumeNames, rows;
-    private Button add, newFolder, charset, unmount, format;
+    private Button add, newFolder, charset, unmount, format, unlock;
+    private final Runnable writeChanged = () -> runOnUiThread(this::writeChanged);
     private UsbDevice lastDrive;                /* the drive last seen: what Format formats */
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -119,11 +120,14 @@ public class MainActivity extends Activity {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.addView(bar);
         button(bar, R.string.open_image, v -> pickImage());
+        button(bar, R.string.new_image, v -> askNewImage());
         add = button(bar, R.string.add_files, v -> pickFiles());
         newFolder = button(bar, R.string.new_folder, v -> askNewFolder());
         charset = button(bar, R.string.charset, v -> askCharset());
         unmount = button(bar, R.string.unmount, v -> unmountShown());
         format = button(bar, R.string.format, v -> askFormat());
+        unlock = button(bar, R.string.unlock, v -> askUnlock());
+        unlock.setVisibility(View.GONE);
         root.addView(scroll);
 
         volumes = new Spinner(this);
@@ -177,6 +181,8 @@ public class MainActivity extends Activity {
         else
             registerReceiver(receiver, f);
         refreshVolumes();
+        Write.start(this, writeChanged);
+        writeChanged();
         lookForDrives();
         testImage();
     }
@@ -191,6 +197,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        Write.stop(writeChanged);
         ticker.shutdownNow();
         unregisterReceiver(receiver);
         super.onDestroy();
@@ -360,10 +367,64 @@ public class MainActivity extends Activity {
     /* --- formatting --- */
 
     /** Asks what the new volume is called and whether it is encrypted, then formats the drive. */
+    /* --- writing: free outside Google Play; there, a one-time purchase (Write) --- */
+
+    private void writeChanged() {
+        boolean locked = Write.sold() && !Write.unlocked(this);
+        unlock.setVisibility(locked ? View.VISIBLE : View.GONE);
+        if (locked)
+            return;
+        /* just bought: a disc mounted read-only because of it is mounted again, writable */
+        for (final Volumes.Volume v : Volumes.all()) {
+            if (!v.forSale)
+                continue;
+            if (v.drive == null) {
+                say(getString(R.string.unlocked_reopen));
+                continue;
+            }
+            work.execute(() -> {
+                Volumes.unmount(this, v);
+                runOnUiThread(() -> {
+                    refreshVolumes();
+                    lookForDrives();
+                });
+            });
+        }
+    }
+
+    private void askUnlock() {
+        String p = Write.price();
+        new AlertDialog.Builder(this).setTitle(R.string.unlock_title)
+                .setMessage(R.string.unlock_why)
+                .setPositiveButton(p == null ? getString(R.string.unlock_buy) : getString(R.string.unlock_buy_price, p),
+                                   (x, y) -> {
+                                       if (Write.price() == null)
+                                           say(getString(R.string.store_wait));
+                                       Write.buy(this);
+                                   })
+                .setNegativeButton(R.string.not_now, null).show();
+    }
+
     private void askFormat() {
         final UsbDevice d = lastDrive;
         if (d == null)
             return;
+        if (!Write.unlocked(this)) {
+            askUnlock();
+            return;
+        }
+        String name = d.getProductName() != null ? d.getProductName() : d.getDeviceName();
+        askFormatting(R.string.format_title, getString(R.string.format_warning, name), false,
+                      (label, pass, mb) -> formatDrive(d, label, pass));
+    }
+
+    /** What the format dialog asked: the label ("" for none), PASS (null: not encrypted), the size. */
+    private interface FormatChoice {
+        void go(String label, char[] pass, int mb);
+    }
+
+    /** The format dialog, for a disc or (SIZE) a new image. */
+    private void askFormatting(int title, String message, boolean size, final FormatChoice then) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(48, 16, 48, 0);
@@ -371,6 +432,18 @@ public class MainActivity extends Activity {
         label.setHint(R.string.format_label);
         label.setSingleLine(true);
         box.addView(label);
+        if (size) {
+            TextView sz = new TextView(this);
+            sz.setText(R.string.new_image_size);
+            sz.setPadding(0, 16, 0, 0);
+            box.addView(sz);
+        }
+        final EditText mb = new EditText(this);
+        mb.setHint(R.string.new_image_size);
+        mb.setText("512");
+        mb.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        mb.setVisibility(size ? View.VISIBLE : View.GONE);
+        box.addView(mb);
         final android.widget.CheckBox enc = new android.widget.CheckBox(this);
         enc.setText(R.string.format_encrypt);
         box.addView(enc);
@@ -393,10 +466,21 @@ public class MainActivity extends Activity {
             p2.setVisibility(vis);
             note.setVisibility(vis);
         });
-        String name = d.getProductName() != null ? d.getProductName() : d.getDeviceName();
-        new AlertDialog.Builder(this).setTitle(R.string.format_title)
-                .setMessage(getString(R.string.format_warning, name)).setView(box)
+        new AlertDialog.Builder(this).setTitle(title)
+                .setMessage(message).setView(box)
                 .setPositiveButton(R.string.format, (dl, w) -> {
+                    int megs = 0;
+                    if (size) {
+                        try {
+                            megs = Integer.parseInt(mb.getText().toString().trim());
+                        } catch (NumberFormatException e) {
+                            megs = 0;
+                        }
+                        if (megs < 1 || megs > 65536) {
+                            say(getString(R.string.new_image_bad_size));
+                            return;
+                        }
+                    }
                     char[] pass = null;
                     if (enc.isChecked()) {
                         android.text.Editable a = p1.getText(), b = p2.getText();
@@ -412,8 +496,60 @@ public class MainActivity extends Activity {
                         a.clear();
                         b.clear();
                     }
-                    formatDrive(d, label.getText().toString().trim(), pass);
+                    then.go(label.getText().toString().trim(), pass, megs);
                 }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    /* --- a new image: a file formatted as UDF, opened like a disc (for anyone without a drive) --- */
+
+    private String newLabel;
+    private char[] newPass;
+    private int newMb;
+
+    private void askNewImage() {
+        if (!Write.unlocked(this)) {
+            askUnlock();
+            return;
+        }
+        askFormatting(R.string.new_image_title, getString(R.string.new_image_msg), true, (label, pass, mb) -> {
+            newLabel = label;
+            newPass = pass;
+            newMb = mb;
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream")
+                    .putExtra(Intent.EXTRA_TITLE, (label.isEmpty() ? "udf26" : label) + ".udf");
+            startActivityForResult(i, NEW_IMAGE);
+        });
+    }
+
+    private void createImage(final Uri u) {
+        final String label = newLabel;
+        final char[] pass = newPass;
+        final long bytes = (long) newMb << 20;
+        newPass = null;
+        final String name = displayName(u);
+        say(getString(R.string.creating_image, name));
+        work.execute(() -> {
+            char[] again = pass == null ? null : pass.clone();      /* (formatting wipes PASS) */
+            try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "rw")) {
+                android.system.Os.ftruncate(pfd.getFileDescriptor(), bytes);
+                Udf.Result r = Volumes.formatImage(pfd, label.isEmpty() ? null : label, pass);
+                Log.i(TAG, "new image: status " + r.status);
+                if (r.status != 0) {
+                    say(getString(R.string.format_failed, lastLine(r.said)));
+                    showSaid(r.said);
+                    if (again != null)
+                        java.util.Arrays.fill(again, '\0');
+                    return;
+                }
+            } catch (Exception e) {
+                say(getString(R.string.format_failed, e.getMessage()));
+                if (again != null)
+                    java.util.Arrays.fill(again, '\0');
+                return;
+            }
+            mountImage(u, again);
+        });
     }
 
     /** Formats the disc in D (PASS not null: encrypted), then mounts the new volume. */
@@ -997,6 +1133,7 @@ public class MainActivity extends Activity {
 
     private void askNewFolder() {
         final EditText name = new EditText(this);
+        name.setSingleLine(true);               /* (Enter must not put a line break in the name) */
         new AlertDialog.Builder(this).setTitle(R.string.new_folder).setView(name)
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     final String n = name.getText().toString().trim();
@@ -1019,6 +1156,7 @@ public class MainActivity extends Activity {
 
     private void askRename(final Volumes.Item x) {
         final EditText name = new EditText(this);
+        name.setSingleLine(true);
         name.setText(x.name);
         new AlertDialog.Builder(this).setTitle(R.string.rename).setView(name)
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
@@ -1073,6 +1211,8 @@ public class MainActivity extends Activity {
             return;
         if (req == PICK_IMAGE && data.getData() != null) {
             mountImage(data.getData());
+        } else if (req == NEW_IMAGE && data.getData() != null) {
+            createImage(data.getData());
         } else if (req == PICK_FILES) {
             List<Uri> l = new ArrayList<>();
             ClipData c = data.getClipData();

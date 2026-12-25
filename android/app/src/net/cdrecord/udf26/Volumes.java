@@ -27,19 +27,22 @@ public final class Volumes {
         public final String kind;           /* "UDF", "ISO 9660, Joliet"... */
         public final long fs;
         public final boolean writable;
+        /** Mounted read-only only because writing is not unlocked (Write) */
+        public final boolean forSale;
         final UsbDrive drive;               /* or */
         final ParcelFileDescriptor image;
         public int charset;
         private final Object watch = new Object();  /* monitor() against unmount */
         private boolean leaving;
 
-        Volume(String id, String title, String kind, long fs, boolean writable, UsbDrive drive,
+        Volume(String id, String title, String kind, long fs, boolean writable, boolean forSale, UsbDrive drive,
                ParcelFileDescriptor image, int charset) {
             this.id = id;
             this.title = title;
             this.kind = kind;
             this.fs = fs;
             this.writable = writable;
+            this.forSale = forSale;
             this.drive = drive;
             this.image = image;
             this.charset = charset;
@@ -169,8 +172,9 @@ public final class Volumes {
             drive.close();
             throw e;
         }
-        long fs = Udf.mount(drive, false, charset);
-        if (fs < 0 && fs != Udf.ENOKEY && fs != Udf.EACCES)
+        boolean ro = !Write.unlocked(c);                 /* reading is free; writing, a purchase (Write) */
+        long fs = Udf.mount(drive, ro, charset);
+        if (fs < 0 && !ro && fs != Udf.ENOKEY && fs != Udf.EACCES)
             fs = Udf.mount(drive, true, charset);        /* (a volume this engine only reads) */
         Udf.passphrase((char[]) null);
         if (fs < 0) {
@@ -178,7 +182,7 @@ public final class Volumes {
             locked(fs);
             throw new IOException(Udf.error((int) fs));
         }
-        return add(c, id, name, fs, drive, null, charset);
+        return add(c, id, name, fs, ro, drive, null, charset);
     }
 
     /**
@@ -236,6 +240,9 @@ public final class Volumes {
     public static Volume mountImage(Context c, ParcelFileDescriptor pfd, String name, boolean rw, int charset)
             throws IOException {
         String path = "/proc/self/fd/" + pfd.getFd();
+        boolean forSale = rw && !Write.unlocked(c);
+        if (forSale)
+            rw = false;
         long fs = Udf.mountImage(path, !rw, charset);
         if (fs < 0 && rw && fs != Udf.ENOKEY && fs != Udf.EACCES)
             fs = Udf.mountImage(path, true, charset);
@@ -249,14 +256,17 @@ public final class Volumes {
         synchronized (Volumes.class) {
             id = "image-" + (++images);
         }
-        return add(c, id, name, fs, null, pfd, charset);
+        return add(c, id, name, fs, forSale, null, pfd, charset);
     }
 
-    private static Volume add(Context c, String id, String name, long fs, UsbDrive drive, ParcelFileDescriptor pfd,
-                              int charset) {
+    /* LOCKED: mounted read-only because writing is not unlocked; it matters for UDF only (ISO
+     * 9660 is read-only anyway). */
+    private static Volume add(Context c, String id, String name, long fs, boolean locked, UsbDrive drive,
+                              ParcelFileDescriptor pfd, int charset) {
         String[] k = Udf.describe(fs);
         String title = k[1].isEmpty() ? name : k[1] + " (" + name + ")";
-        Volume v = new Volume(id, title, k[0], fs, Udf.writable(fs), drive, pfd, charset);
+        Volume v = new Volume(id, title, k[0], fs, Udf.writable(fs), locked && k[0].startsWith("UDF"), drive, pfd,
+                              charset);
         synchronized (Volumes.class) {
             volumes.add(v);
         }

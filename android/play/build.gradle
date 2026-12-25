@@ -1,0 +1,56 @@
+// Needs, first, the engine libraries for every ABI (build/android/lib, the NDK build of the
+// same C sources as udf26fs) and a copy of android/app/AndroidManifest.xml without package,
+// versions and uses-sdk, which Gradle sets itself (build/android-play/AndroidManifest.xml).
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+def top = file('../..')
+layout.buildDirectory = new File(top, 'build/android-play/gradle')
+
+android {
+    namespace 'net.cdrecord.udf26'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'net.cdrecord.udf26'
+        minSdk 23                       // Play Billing 9 needs Android 6
+        targetSdk 36
+        versionCode Integer.parseInt(findProperty('udf26.versionCode') ?: '1')
+        versionName findProperty('udf26.versionName') ?: '0.1.0'
+    }
+    sourceSets {
+        main {
+            manifest.srcFile new File(top, 'build/android-play/AndroidManifest.xml')
+            java.srcDirs = [new File(top, 'android/app/src'), 'src']
+            res.srcDirs = [new File(top, 'android/app/res')]
+            jniLibs.srcDirs = [new File(top, 'build/android/lib')]
+        }
+    }
+    signingConfigs {
+        upload {
+            storeFile file(findProperty('udf26.keystore') ?: 'missing.jks')
+            storePassword findProperty('udf26.storePassword') ?: ''
+            keyAlias findProperty('udf26.keyAlias') ?: 'udf26'
+            keyPassword findProperty('udf26.keyPassword') ?: ''
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.upload
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    lint {
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    implementation 'com.android.billingclient:billing:9.2.1'
+    // its dependencies bring two Kotlin standard libraries: one version of all of them
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+}

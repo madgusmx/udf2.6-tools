@@ -36,6 +36,13 @@ mounted disc or image as a storage location, through a DocumentsProvider.
 - **Memory**: what is not on the disc yet waits in RAM (a tenth of the phone's memory, at
   least 128 MB), then in the app's cache folder.
 - **New files have no owner** (written as "unspecified"), so every system reads them.
+- **Reading is free. Writing** (and formatting, encrypting) is free in the APK built from this
+  source; in the Google Play version it is a one-time purchase, kept with the Google account.
+  The Google Play version needs Android 6 or later (Google's purchase library); this one,
+  Android 5.
+- **New image** makes a UDF 2.60 image file (plain or encrypted) where you choose, and opens it
+  like a disc: no drive needed. Images can be anywhere the system file picker reaches
+  (Download, an SD card, other apps' storage).
 - **Format** (plain or encrypted) a BD-RE, DVD-RW, DVD+RW, CD-RW, DVD-RAM or an image file as
   UDF 2.60: the label is optional; ticking **Encrypt** asks for the passphrase twice (LUKS2, the
   memory it needs is chosen from the phone's RAM). It erases everything on the disc. A BD-RE

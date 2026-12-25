@@ -354,3 +354,6 @@ kernel/Module.symvers
 kernel/modules.order
 # test results
 tests/results/
+
+# Gradle state of the Google Play build
+android/play/.gradle/

@@ -1,0 +1,15 @@
+// The Google Play build of the app: the same sources as android/app, with the Play Billing
+// purchase (src/net/cdrecord/udf26/Write.java) instead of android/app/src-donor.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'udf26-play'
