@@ -54,6 +54,12 @@ mounted disc or image as a storage location, through a DocumentsProvider.
 - **A DVD-RW written in order** (quick format) keeps its session open: only udf26 reads it like
   that. Unmount asks whether to **close** it (a minute or two): closed, Windows, macOS and Linux
   read it too, and it can still be written later.
+- **A write-once disc** (BD-R; DVD-R, DVD+R and CD-R work the same way in udf26, not tried from
+  Android yet) is written after what is already on it, and nothing on it is ever rewritten.
+  What you add stays in an open session that only udf26 reads: answer **close** when Unmount
+  asks, and other computers see it too. It still takes more data later (a new session; on a
+  BD-R that costs nothing, on a DVD-R about 56 MB the first time and 12 MB after). An encrypted
+  one asks for its passphrase as any other disc.
 - **A disc unplugged while it was being written** opens read-only, and the app offers to
   **repair** it (fsck.udf26, a few seconds). Two seconds after the last write the disc is
   marked clean again, so unplugging once the line says everything is on the disc needs no
