@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- **Android on arm64 phones and tablets mounts again**: a volume handle with a memory
+  tag in its top byte (as modern Android puts on arm64) was taken for an error.
+
 ## 0.5.27 (December 2026)
 
 - **A DVD-R written in more than one commit in a mount no longer loses the

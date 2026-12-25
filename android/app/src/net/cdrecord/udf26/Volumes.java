@@ -180,10 +180,10 @@ public final class Volumes {
         boolean mro = ro || Advanced.readOnly(c, media);
         Advanced.apply(c, media);
         long fs = Udf.mount(drive, mro, charset);
-        if (fs < 0 && !mro && fs != Udf.ENOKEY && fs != Udf.EACCES)
+        if (Udf.failed(fs) && !mro && fs != Udf.ENOKEY && fs != Udf.EACCES)
             fs = Udf.mount(drive, true, charset);        /* (a volume this engine only reads) */
         Udf.passphrase((char[]) null);
-        if (fs < 0) {
+        if (Udf.failed(fs)) {
             drive.close();
             locked(fs);
             throw new IOException(Udf.error((int) fs));
@@ -283,10 +283,10 @@ public final class Volumes {
             rw = false;
         Advanced.apply(c, null);
         long fs = Udf.mountImage(path, !rw, charset);
-        if (fs < 0 && rw && fs != Udf.ENOKEY && fs != Udf.EACCES)
+        if (Udf.failed(fs) && rw && fs != Udf.ENOKEY && fs != Udf.EACCES)
             fs = Udf.mountImage(path, true, charset);
         Udf.passphrase((char[]) null);
-        if (fs < 0) {
+        if (Udf.failed(fs)) {
             pfd.close();
             locked(fs);
             throw new IOException(Udf.error((int) fs));

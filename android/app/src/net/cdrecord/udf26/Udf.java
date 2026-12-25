@@ -75,6 +75,12 @@ public final class Udf {
     /** What an encrypted medium answers: no passphrase given, or not this one. */
     public static final int ENOKEY = -126, EACCES = -13;
 
+    /** A volume handle is a native pointer: on arm64 its top byte may be a memory tag
+     *  (0xb4...), which makes it negative as a long. Only -4095..-1 is an error. */
+    public static boolean failed(long h) {
+        return h < 0 && h >= -4095;
+    }
+
     private static native void passphrase(byte[] pass);
 
     /** For the next mount of an encrypted disc or image; null forgets it. The array is wiped. */
