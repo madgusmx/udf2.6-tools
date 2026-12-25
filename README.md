@@ -248,15 +248,15 @@ module and `fsck.udf26`:
 | Debian 12 to 7 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Debian 6 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Debian 5 and 4 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 3.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
+| Debian 3.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | Kali rolling | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SuSE 9.3 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| SuSE 9.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ⚠️ |
-| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ⚠️ |
-| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
-| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | ❌ |
+| SuSE 9.3 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| SuSE 9.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ⚠️ |
+| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ⚠️ |
+| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ❌ |
+| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ❌ |
 | Windows 11 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
@@ -504,6 +504,12 @@ UDF26_DEVICE=disc.img udf26-find -name '*.jpg'
 Where the links cannot be made (run from a read-only medium, a file system
 without symbolic links), the command goes in an option:
 `udf26-tools --command cp -r /dev/sr0:/photos copy/`.
+
+On Linux 2.4 with a drive on USB, the kernel keeps the size the disc had when
+it was put in: after `udf26-add`, take the disc out and put it back before the
+kernel module reads it (`udf26-tools` itself reads the new session at once).
+`udf-drive --reread` does not take a USB drive out of the kernel there, because
+usb-storage of 2.4 does not take it back until it is unplugged.
 
 Changes are written when each command ends. For Midnight Commander,
 `setup.sh` and the Debian package install an extfs helper where mc looks for
