@@ -497,7 +497,7 @@ static int make_node(udf_fs_t *fs, const udf_fs_ctx_t *ctx, uint64_t parent, con
         return err;
     if (fs_dir_find(d, name))
         return -EEXIST;
-    if ((err = fs_inode_new(fs, d, ftype, ctx ? ctx->uid : UINT32_MAX, ctx ? ctx->gid : UINT32_MAX,
+    if ((err = fs_inode_new(fs, d, ftype, ctx ? (uint32_t)ctx->uid : UINT32_MAX, ctx ? (uint32_t)ctx->gid : UINT32_MAX,
                             fs_perms_from_mode(mode), &in)))
         return err;
     if (mode & S_ISUID) in->icbflags |= 0x40;

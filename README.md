@@ -530,6 +530,38 @@ installers, is a plugin for Total Commander: open the zip in Total Commander
 and it installs it; Network Neighborhood then has "UDF discs", with the same
 `COMMAND` folder on a write-once disc.
 
+On MS-DOS (a 486 or later, 8 MB of memory are enough) it is `UDF26.EXE`, a
+32-bit program: `CWSDPMI.EXE` goes in the same directory (or another DPMI
+host, such as a Windows DOS box). DOS has no links, so the command is the
+first word: `UDF26 ls -l IDE2:\DATA`, `UDF26 add C:\PHOTOS IDE2:\`,
+`UDF26 cp IDE2:\DATA\A.TXT C:\`. The drives need no DOS driver:
+`UDF26 drives` lists them.
+
+- `IDE0` to `IDE3` are ATAPI drives on the first and second IDE channels
+  (primary master, primary slave, secondary master, secondary slave),
+  reached through their ports.
+- `ASPI0`, `ASPI1`, … are drives behind an ASPI manager loaded in
+  `CONFIG.SYS` (SCSI adapters, some parallel-port and USB drivers).
+- An image file is a path like any other: `UDF26 ls DISC.IMG:\`.
+- With no device given, it uses `UDF26_DEVICE`, or else the first drive found.
+
+Things to know on DOS:
+
+- Put patterns in quotes (`UDF26 find IDE2:\ -name "*.jpg"`): without them,
+  DOS programs expand them against the current directory.
+- DOS file names are 8.3 and upper case. Names on the disc are kept as they
+  are, and are found without regard to case (`HELLO.TXT` finds `hello.txt`).
+- COMMAND.COM sends only the output to a file or `COM1`:
+  `SET UDF26_ERR2OUT=1` sends the messages with it.
+- Times are DOS's clock. Set `TZ` (for example `SET TZ=CST6`) to have them
+  stored in UTC as other systems expect. Summer time is not applied.
+- A new encrypted disc takes its random key from the timing of keys typed at
+  the console. It asks for them, and refuses when run without a console.
+
+Tested so far in a virtual machine (a 486 with 8 MB): image files read and
+written, and a disc read in the emulated IDE CD drive. Writing to a real
+drive, ASPI, and processors without an FPU (486SX) are not tested yet.
+
 ## Tests
 
 The unit tests run on the host and touch only image files: nothing is

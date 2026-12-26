@@ -11,6 +11,9 @@
 #include <unistd.h>
 
 #include "udf_usbhost.h"
+#ifdef __DJGPP__
+#include "../dos/udf_dos.h"
+#endif
 
 static udf_usbhost_cmd_t host_cmd;
 static void *host_ctx;
@@ -24,6 +27,10 @@ void udf_usbhost_set(udf_usbhost_cmd_t cmd, void *ctx)
 
 bool udf_usbhost_path(const char *path)
 {
+#ifdef __DJGPP__
+    if (udf_dos_drive(path))            /* MS-DOS: IDE0..IDE3, ASPIn (src/dos) */
+        return true;
+#endif
     return path && !strcmp(path, UDF_USBHOST_PATH);
 }
 

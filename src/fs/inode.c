@@ -656,8 +656,8 @@ void fs_stat(const udf_fs_t *fs, const udf_inode_t *in, udf_stat_t *st)
     st->st_nlink = in->links + (in->ftype == FT_DIR ? 1 : 0);
     if (!st->st_nlink)
         st->st_nlink = 1;
-    st->st_uid = in->uid == UINT32_MAX ? fs->uid : in->uid;
-    st->st_gid = in->gid == UINT32_MAX ? fs->gid : in->gid;
+    st->st_uid = in->uid == UINT32_MAX ? fs->uid : (uid_t)in->uid;
+    st->st_gid = in->gid == UINT32_MAX ? fs->gid : (gid_t)in->gid;
     st->st_size = (off_t)in->size;
     st->st_blksize = fs->bs > 4096 ? fs->bs : 4096;
     st->st_blocks = (blkcnt_t)(recorded_blocks(fs, in) * (fs->bs / 512));

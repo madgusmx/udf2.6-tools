@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **MS-DOS**: `UDF26.EXE` (with `CWSDPMI.EXE`) reads and writes UDF discs
+  and image files on a 486 or later, with the commands of `udf26-tools`
+  (`UDF26 ls IDE2:\`). ATAPI drives on the IDE channels are reached through
+  their ports, others through an ASPI manager; `UDF26 drives` lists them.
+  Tested in a virtual machine: images read and written, a disc read on the
+  IDE CD drive. Real drives come next.
+- Windows x64: the build failed after the Windows 9x change (functions of
+  the 32-bit build only were called).
 - Windows 95, 98 and ME: `udf26-tools.exe` writes write-once discs (a session
   added to a DVD+R, read back on Linux). Its commands to the drive go through
   `udf26.vxd` (new DeviceIoControl interface, `windows/9x/udf26ioc.h`); the

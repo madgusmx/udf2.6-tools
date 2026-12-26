@@ -38,6 +38,15 @@ void udf_w9x_changed(int fd);
 #else
 static inline bool udf_win_9x(void) { return false; }
 static inline int udf_w9x_drive(int fd) { (void)fd; return -1; }
+static inline int udf_w9x_open(char letter, int flags) { (void)letter; (void)flags; return -1; }
+static inline void udf_w9x_close(int fd) { (void)fd; }
+static inline int udf_w9x_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len,
+                              unsigned timeout_ms, uint8_t sense[3])
+{
+    (void)fd, (void)cdb, (void)cdb_len, (void)dir, (void)buf, (void)len, (void)timeout_ms, (void)sense;
+    return -1;
+}
+static inline void udf_w9x_changed(int fd) { (void)fd; }
 #endif
 
 #endif
