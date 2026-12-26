@@ -1488,6 +1488,8 @@ public class MainActivity extends Activity {
         final EditText name = new EditText(this);
         name.setSingleLine(true);
         name.setText(x.name);
+        name.setSelectAllOnFocus(true);         /* (what is typed replaces the name) */
+        name.requestFocus();
         new AlertDialog.Builder(this).setTitle(R.string.rename).setView(name)
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     final String n = name.getText().toString().trim();
