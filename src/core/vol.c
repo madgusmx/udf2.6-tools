@@ -1257,6 +1257,8 @@ int udf_vol_finish(udf_vol_t *vol)
         udf_dev_stats(&vol->dev, st, sizeof(st));
         fprintf(stderr, "udf: I/O %s\n", st);
     }
+    if (vol->rw)
+        udf_dev_media_speed_done(&vol->dev);
     return err;
 }
 

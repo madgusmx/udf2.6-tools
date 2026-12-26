@@ -202,6 +202,14 @@ offers nothing within the limit, the disc is not written.
 - `-o improve` (`mkudf26 --improve`, `udf-drive --improve N`): one step
   above the slowest speed offered; `improve=N`, N steps
 - `-o speed=N` (`mkudf26 --speed N`): the fastest offered up to Nx
+- `-o save_speed` (`mkudf26 --save-speed`): once the disc unmounts with no
+  failed write and nothing read back wrong, discs with the same media ID
+  (`udf-drive` shows it) are written at that speed by themselves, with no
+  option; the speeds are kept in `~/.config/udf26/media-speeds` (and read
+  from `/etc/udf26/media-speeds` for everyone). A speed is on trial until a
+  clean unmount: a failed or wrong write under a saved speed takes it out,
+  and the next disc like it is written at the slowest speed again. A speed
+  given with `-o speed` or `-o improve` always wins over a saved one.
 
 **Try faster speeds with your own discs before relying on them:** whether
 a disc burns well at a given speed depends on the disc and the drive. A

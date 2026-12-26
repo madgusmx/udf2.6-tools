@@ -112,6 +112,10 @@ typedef struct udf_dev {
     char            node[24];       /* where the disc is now, when it came back elsewhere ("": at path) */
     char            drive[48];      /* optical: the drive, as it names itself */
     char            media_id[40];   /* optical: the disc's media ID (udf_mmc_media_id), or empty */
+    /* the write speed rule this disc is written with: the global one, or
+     * the one saved for its media ID (udf_dev_save_speed) */
+    unsigned        spd_x, spd_improve;
+    bool            spd_auto, spd_saved;    /* spd_saved: it came from the media speeds file */
     pthread_mutex_t absent_mu;
     bool            absent_mu_ok;
     atomic_bool     absent;         /* released, waiting for the medium */
@@ -163,6 +167,18 @@ extern bool     udf_dev_write_speed_auto;
 /* N > 0: N steps above the slowest speed offered (the 4x cap of DVD and BD
  * then does not apply; a chosen speed still does) */
 extern unsigned udf_dev_write_speed_improve;
+
+/* Write speeds by media ID (Linux): a disc whose media ID has a line in
+ * ~/.config/udf26/media-speeds (or $XDG_CONFIG_HOME/udf26/, then
+ * /etc/udf26/media-speeds) is written at that speed when no speed was
+ * chosen for this run. With udf_dev_save_speed, the speed used is saved for
+ * the disc's media ID when it unmounts with no failed or wrong write. A
+ * saved speed under which a write fails or reads back wrong is taken out
+ * of the file (each faster speed is on trial until a clean unmount). */
+extern bool     udf_dev_save_speed;
+/* At the end of a mount that wrote to an optical disc: save, keep or drop
+ * the speed of its media ID, as said above (called by udf_vol_close) */
+void udf_dev_media_speed_done(const udf_dev_t *dev);
 
 /* Apply that rule to an open drive (done by udf_dev_open for writing).
  * Returns 0, or -EROFS (m->why_not set) when the drive offers no speed
