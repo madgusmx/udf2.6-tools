@@ -173,6 +173,15 @@ static disc_t *disc_open(const char *dev, bool rw)
     }
     disc_t *d = &discs[ndiscs];
     snprintf(d->dev, sizeof(d->dev), "%s", dev);
+    /* an encrypted medium: its passphrase first, from $UDF26_KEY_FILE (its
+     * whole contents) or asked at the terminal */
+    if (udf_dev_is_encrypted(dev) == 1) {
+        int e = udf_dev_unlock(dev, getenv("UDF26_KEY_FILE"));
+        if (e) {
+            say("cannot open %s: %s", dev, udf_dev_crypt_why()[0] ? udf_dev_crypt_why() : strerror(-e));
+            return NULL;
+        }
+    }
     udf_bc_config_t cache;
     udf_bc_default_config(&cache);
     udf_fs_options_t o = { .read_only = !rw, .cache = &cache, .uid = getuid(), .gid = getgid() };

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `udf26-tools` opens encrypted discs: the passphrase from `$UDF26_KEY_FILE`
+  or asked at the terminal.
 - **MS-DOS**: `UDF26.EXE` (with `CWSDPMI.EXE`) reads and writes UDF discs
   and image files on a 486 or later, with the commands of `udf26-tools`
   (`UDF26 ls IDE2:\`). ATAPI drives on the IDE channels are reached through
