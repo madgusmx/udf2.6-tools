@@ -894,9 +894,21 @@ static const char *base_name(const char *p)
     static char b[PATH_MAX];
     snprintf(b, sizeof(b), "%s", p);
     size_t n = strlen(b);
+#ifdef _WIN32
+    /* C:\dir\file and C:file: the backslash and the drive's colon end a name too */
+    for (char *c = b; *c; c++)
+        if (*c == '\\')
+            *c = '/';
     while (n > 1 && b[n - 1] == '/')
         b[--n] = 0;
     const char *s = strrchr(b, '/');
+    if (!s && b[0] && b[1] == ':')
+        s = b + 1;
+#else
+    while (n > 1 && b[n - 1] == '/')
+        b[--n] = 0;
+    const char *s = strrchr(b, '/');
+#endif
     return s ? s + 1 : b;
 }
 

@@ -44,6 +44,7 @@ void __cdecl _EnterMutex(u32 mutex, u32 flags);
 void __cdecl _LeaveMutex(u32 mutex);
 u32 __cdecl ms_now(void);
 u32 __cdecl vm_version(void);
+void *__cdecl get_ddb(const char *name);
 void __cdecl dbg_out(const char *s, u32 n);
 
 /* ---- IFSMgr ---- */

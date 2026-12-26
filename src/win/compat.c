@@ -7,7 +7,18 @@
 #include <winioctl.h>
 #include <string.h>
 
+#include "udf_win.h"
+
 #undef open
+#undef close
+
+int udf_win_close(int fd)
+{
+#ifndef _WIN64
+    udf_w9x_close(fd);
+#endif
+    return _close(fd);
+}
 int udf_win_errno(DWORD e)
 {
     switch (e) {
@@ -43,6 +54,10 @@ int udf_win_open(const char *path, int flags, ...)
         snprintf(drive, sizeof(drive), "\\\\.\\%c:", path[0]);
         path = drive;
     }
+    /* Windows 95, 98 and ME: a drive is reached through udf26.vxd */
+    if (udf_win_9x() && (!strncmp(path, "\\\\.\\", 4) || !strncmp(path, "//./", 4)) && path[4] && path[5] == ':' &&
+        !path[6])
+        return udf_w9x_open(path[4], flags);
     if (strncmp(path, "\\\\.\\", 4) && strncmp(path, "//./", 4))
         return _open(path, flags | O_BINARY | O_NOINHERIT, mode ? mode : _S_IREAD | _S_IWRITE);
     /* a device: shared with Windows (its own UDF driver may hold it too) */

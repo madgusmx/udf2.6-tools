@@ -91,9 +91,16 @@ int udf_win_errno(DWORD e);
  * devices), as a C descriptor */
 int udf_win_open(const char *path, int flags, ...);
 #define open(...) udf_win_open(__VA_ARGS__)
+int udf_win_close(int fd);
+#define close(fd) udf_win_close(fd)
 
 /* the file's handle from a descriptor */
+#ifndef _WIN64
+HANDLE udf_w9x_handle(int fd);              /* a drive of Windows 9x: its handle of udf26.vxd (src/win/w9x.c) */
+static inline HANDLE udf_win_handle(int fd) { HANDLE h = udf_w9x_handle(fd); return h ? h : (HANDLE)_get_osfhandle(fd); }
+#else
 static inline HANDLE udf_win_handle(int fd) { return (HANDLE)_get_osfhandle(fd); }
+#endif
 
 ssize_t udf_win_pread(int fd, void *buf, size_t n, int64_t off);
 ssize_t udf_win_pwrite(int fd, const void *buf, size_t n, int64_t off);

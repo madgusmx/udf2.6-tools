@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* main.c - udf26.vxd, UDF for Windows 95, 98 and ME: coming up, and what everything else uses. */
 #include "udf26w9x.h"
+#include "udf26ioc.h"
 
 /* ---- memory ---- */
 
@@ -188,11 +189,19 @@ struct ilb ilb;
 
 static struct drp drp = { "XXXXXXXX", DRP_FSD, aer, &ilb, "UDF26          ", 1, 0, 0, 0, 0, 0 };
 
+extern u32 __cdecl VXD_DDB;
+
 static int device_init(void)
 {
 	int id;
 
 	trace("udf26: Windows %x, IFSMgr %x, IOS %x\n", vm_version(), ifs_version(), ios_version());
+	/* Windows 95 can load this file twice: only the copy found by its name
+	 * stays, the one a program's CreateFile("\\.\UDF26") reaches too */
+	if (get_ddb("UDF26   ") != &VXD_DDB) {
+		trace("udf26: another copy is loaded: this one goes\n");
+		return 0;
+	}
 	if (!ifs_version() || !ios_version())
 		return 0;
 	IOS_Register(&drp);
@@ -217,6 +226,91 @@ static void sync_all(void)
 	leave();
 }
 
+/* DeviceIoControl's parameters, as the VMM hands them (the DDK's vwin32.h) */
+struct dioc {
+	u32 internal1, vm, internal2, code;
+	u8 *in;
+	u32 in_len;
+	u8 *out;
+	u32 out_len;
+	u32 *returned;
+	u32 overlapped, device, process;
+};
+
+/* A volume of this drive, still there. */
+static struct vol *vol_of_drive(u32 drive)
+{
+	struct vol *v;
+
+	for (v = vols; v; v = v->next)
+		if (v->drive == drive && !v->gone)
+			return v;
+	return NULL;
+}
+
+/* What a program asks (udf26ioc.h); 0: done, otherwise a Win32 error. */
+static u32 w32_ioctl(struct dioc *p)
+{
+	struct udf26_scsi *s;
+	struct vol *v;
+	u8 *data;
+
+	switch (p->code) {
+	case 0:                                         /* DIOC_GETVERSION: CreateFile */
+	case 0xFFFFFFFF:                                /* DIOC_CLOSEHANDLE */
+		return 0;
+	case UDF26_IOC_VERSION:
+		if (p->out_len < 4)
+			return 122;                     /* ERROR_INSUFFICIENT_BUFFER */
+		*(u32 *)p->out = UDF26_IOC_LEVEL;
+		if (p->returned)
+			*p->returned = 4;
+		return 0;
+	case UDF26_IOC_SCSI:
+		s = (struct udf26_scsi *)p->in;
+		if (p->in_len < sizeof(*s) || p->out_len < sizeof(*s) || s->cdb_len < 6 || s->cdb_len > 16 || s->dir > 2 ||
+		    s->len > 0x10000 || (s->dir == 2 && p->in_len < sizeof(*s) + s->len) ||
+		    (s->dir == 1 && p->out_len < sizeof(*s) + s->len))
+			return 87;                      /* ERROR_INVALID_PARAMETER */
+		data = s->dir == 1 ? p->out + sizeof(*s) : p->in + sizeof(*s);
+		if (p->out != p->in)
+			memcpy(p->out, s, sizeof(*s));
+		s = (struct udf26_scsi *)p->out;
+		s->sense = 0;
+		enter();
+		v = vol_of_drive(s->drive);
+		if (!v) {
+			struct vol *w;
+			for (w = vols; w; w = w->next)
+				trace("udf26: program asks drive %u: have drive %u, gone %u\n", s->drive, w->drive, w->gone);
+			if (!vols)
+				trace("udf26: program asks drive %u: no volumes\n", s->drive);
+			s->status = 3;
+		}
+		else if (v->writable)
+			s->status = 4;                  /* the volume writes it itself */
+		else
+			s->status = pkt_passthru(v, s->cdb, s->cdb_len, (int)s->dir, data, s->len, s->seconds, (u32 *)&s->sense);
+		leave();
+		if (p->returned)
+			*p->returned = sizeof(*s) + (s->dir == 1 && !s->status ? s->len : 0);
+		return 0;
+	case UDF26_IOC_CHANGED:
+		if (p->in_len < 4)
+			return 87;
+		enter();
+		v = vol_of_drive(*(u32 *)p->in);
+		if (v) {
+			cache_drop(v);                  /* what it read before is old now */
+			trace("udf26: drive %u: gone (program says changed)\n", v->drive);
+			v->gone = 1;                    /* Windows mounts it again, with the new session */
+		}
+		leave();
+		return v ? 0 : 15;                      /* ERROR_INVALID_DRIVE */
+	}
+	return 50;                                      /* ERROR_NOT_SUPPORTED */
+}
+
 /* A message from the system; 0: failure. */
 int __cdecl control_c(u32 msg, u32 ebx, void *params)
 {
@@ -239,7 +333,7 @@ int __cdecl control_c(u32 msg, u32 ebx, void *params)
 		}
 		return 1;
 	case W32_DEVICEIOCONTROL:
-		return 1;                               /* (an error: nothing to control yet) */
+		return w32_ioctl(params);
 	}
 	return 1;
 }

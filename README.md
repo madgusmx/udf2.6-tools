@@ -254,8 +254,8 @@ module and `fsck.udf26`:
 | SuSE 9.3 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 9.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ⚠️ |
-| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ⚠️ |
-| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ❌ |
+| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ❌ |
 | Windows 11 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -263,9 +263,9 @@ module and `fsck.udf26`:
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
 | Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔜 | 🔧 | 🔧 |
-| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | ⚡ | ⚡ |
-| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | ⚡ | ⚡ |
-| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | ⚡ | ⚡ |
+| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | 🔧 | ⚡ |
+| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | 🔧 | ⚡ |
+| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | 🔧 | ⚡ |
 | Android 13 (the app, Bliss OS x86) | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 |
 
 ✅ passed with a real disc: `udf26fs`, the kernel module and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the kernel driver (the Linux module, `udf26.sys` on 32-bit Windows, or `udf26.vxd` on Windows 95, 98 and ME) and `fsck.udf26`; there is no `udf26fs` there, so it only reads · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it. · 📱 passed with the Android app (formatted or written, closed, read back on Linux by the kernel and `fsck.udf26`).
@@ -275,10 +275,11 @@ reports a read error near the start of a DVD-RAM, outside what the test
 writes, which reads back the same. (DVD+RW passes there: the error seen on it
 came from a worn disc.)
 
-The ❌ in CD-R: on Linux 2.4 the kernel module does not find the volume on a
-CD-R of many sessions in a drive that gives a wrong size for it (Samsung
-SE-506CB), which newer kernels read; on Linux 2.6.4 to 2.6.11 the same
-happens, and there `udf26-tools` reads and writes that disc (🔧).
+The ❌ in CD-R (SuSE 7.3): on Linux 2.4 the kernel module does not find the
+volume on a CD-R of many sessions in a drive that gives a wrong size for it,
+which newer kernels read; there `udf26-tools` reads and writes that disc (🔧
+on SuSE 8.2, 8.1 and 8.0, and on Linux 2.6.4 to 2.6.11). On SuSE 7.3 the
+`udf26-tools` test stopped after listing the disc: being looked into.
 
 The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
 real BD drive passed through to it, Windows ME stops as soon as the drive
@@ -295,11 +296,11 @@ the same drive passed through on USB. Windows ME stops with any BD drive (see
 BD-RE). It has not been tried with a BD drive on IDE or SATA, the kind these
 systems were used with, yet.
 
-The ⚠️ in CD-R (SuSE 9.0 and 8.2): `udf26-tools` reads every session of that
-disc and adds one, which reads back right elsewhere; then the drive, on USB,
-is gone from the system until it is plugged in again. On SuSE 8.1, 8.0 and 7.3
-too, with two drives of different makers: Linux 2.4 lets go of the drive
-after a session is written. Being looked into.
+The ⚠️ in CD-R (SuSE 9.0): `udf26-tools` adds a session that reads back
+right, but one check of the test (every session read back with `udf26-cp`)
+found none to compare there: being looked into. (The drive on USB that was
+gone after a session on Linux 2.4 came from `udf-drive --reread`, fixed in
+0.5.27.)
 
 BD-R, DVD-R, DVD+R and CD-R are written by `udf26fs`; the kernel module only
 reads them. Where there is no FUSE for it (SuSE 9.3 and older, Debian 3.1),
@@ -522,7 +523,9 @@ in `/usr/share/udf26/mc/udf26`: copy it to `~/.local/share/mc/extfs.d/`. See
 `man udf26-tools`.
 
 On Windows the same program is `udf26-tools.exe` (the disc is the letter of
-its drive: `udf26-tools add C:\photos E:\`), and `udf26-tc.zip`, in both
+its drive: `udf26-tools add C:\photos E:\`; on Windows 95, 98 and ME it
+needs `udf26.vxd` loaded, as the installer leaves it: the commands to the
+drive go through it; tested with DVD+R in a virtual machine), and `udf26-tc.zip`, in both
 installers, is a plugin for Total Commander: open the zip in Total Commander
 and it installs it; Network Neighborhood then has "UDF discs", with the same
 `COMMAND` folder on a write-once disc.

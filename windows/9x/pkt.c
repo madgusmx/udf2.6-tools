@@ -149,6 +149,29 @@ static int command(struct vol *v, const u8 *cdb, u32 n, int dir, void *buf, u32 
 	return err ? -1 : 0;
 }
 
+/*
+ * One command from a program (UDF26_IOC_SCSI), for a write-once disc the
+ * volume only reads: udf26-tools adds its sessions this way. 0 done, 1 failed,
+ * 2 too much at once. buf: the program's, copied through a pinned one.
+ */
+int pkt_passthru(struct vol *v, const u8 *cdb, u32 n, int dir, u8 *buf, u32 len, u32 seconds, u32 *sense)
+{
+	u8 *b = NULL;
+	int err;
+
+	if (len && !(b = zalloc(len)))
+		return 2;
+	if (dir == 2)
+		memcpy(b, buf, len);
+	err = command(v, cdb, n, dir, b, len, seconds ? seconds : 60);
+	*sense = v->sense;
+	if (!err && dir == 1)
+		memcpy(buf, b, len);
+	if (b)
+		zfree(b);
+	return err == TOO_BIG ? 2 : err ? 1 : 0;
+}
+
 /* The same, again while the drive is only getting ready. */
 static int scsi(struct vol *v, const u8 *cdb, u32 n, int dir, void *buf, u32 len, u32 seconds)
 {
@@ -441,6 +464,7 @@ int pkt_read(struct vol *v, u32 first, u32 count, u8 *buf)
 	u32 have = first >= v->end ? 0 : v->end - first;
 
 	if (v->suspect && pkt_same(v)) {
+		trace("udf26: drive %u: gone (pkt_read)\n", v->drive);
 		v->gone = 1;
 		return E_WRONG_DISK;
 	}
