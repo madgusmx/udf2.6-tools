@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.28 (December 2026)
 
 - Write speeds by media ID: `udf26fs -o save_speed` (`mkudf26 --save-speed`) keeps the speed a disc was written at, after an unmount with nothing failed or read back wrong, and discs with the same media ID are then written at it by themselves (`~/.config/udf26/media-speeds`, `/etc/udf26/media-speeds`); a failure under a saved speed takes it out.
 - A CD-R of several sessions no longer hangs the drive on Linux 2.4 (SuSE 7.3): the gaps between sessions (run-out, lead-out, lead-in) are read as zeros without asking the drive (Linux 2.4.10's usb-storage never answered a read that started there). `udf26-tools` passes on CD-R on SuSE 7.3 and 9.0.

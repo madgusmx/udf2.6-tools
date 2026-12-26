@@ -1,3 +1,13 @@
+udf26 (0.5.28-1) trixie; urgency=medium
+
+  * A CD-R of several sessions no longer hangs the drive on Linux 2.4:
+    the gaps between sessions are never read.
+  * Write speeds saved by media ID (udf26fs -o save_speed).
+  * udf26-tools opens encrypted discs; UDF_MMC_TRACE=1 traces drive commands.
+  * udf-drive --reread no longer loses a USB drive on Linux 2.4.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 26 Dec 2026 02:45:44 -0600
+
 udf26 (0.5.27-1) trixie; urgency=medium
 
   * A DVD-R written in more than one commit in a mount no longer loses the
