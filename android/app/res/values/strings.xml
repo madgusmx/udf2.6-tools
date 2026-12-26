@@ -5,6 +5,7 @@
     <string name="add_files">Add files</string>
     <string name="new_folder">New folder</string>
     <string name="add_folder">Add folder</string>
+    <string name="up">Up one folder</string>
     <string name="hide_buttons">Hide the buttons</string>
     <string name="show_buttons">Show the buttons</string>
     <string name="charset">Names</string>

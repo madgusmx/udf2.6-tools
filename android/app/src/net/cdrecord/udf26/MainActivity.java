@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
     private Button unmount, unlock;
     private Flow bar;
     private boolean canCharset, canFormat;      /* the menu's Names and Format */
-    private android.widget.ImageButton add, addFolder, newFolder;
+    private android.widget.ImageButton upButton, add, addFolder, newFolder;
     private final Runnable writeChanged = () -> runOnUiThread(this::writeChanged);
     private UsbDevice lastDrive;                /* the drive last seen: what Format formats */
 
@@ -139,6 +139,10 @@ public class MainActivity extends Activity {
 
         /* the buttons used most; the others in the menu (⋮); rows enough for them */
         bar = new Flow(this);
+        upButton = icon(bar, R.drawable.ic_up, R.string.up, v -> {
+            if (!dir.isEmpty())
+                up();
+        });
         button(bar, R.string.open_image, v -> pickImage());
         add = icon(bar, R.drawable.ic_add_files, R.string.add_files, v -> pickFiles());
         addFolder = icon(bar, R.drawable.ic_add_folder, R.string.add_folder, v -> pickFolder());
@@ -352,6 +356,7 @@ public class MainActivity extends Activity {
         final Volumes.Volume v = vol;
         final String d = dir;
         backWanted(v != null && !d.isEmpty());
+        upButton.setEnabled(v != null && !d.isEmpty());
         boolean w = v != null && v.writable;
         add.setEnabled(w);
         addFolder.setEnabled(w);
