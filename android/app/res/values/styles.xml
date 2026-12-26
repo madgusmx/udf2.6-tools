@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- light; the dark one is in values-night: Android picks it when the system is dark -->
+    <style name="AppTheme" parent="android:Theme.Material.Light.DarkActionBar" />
+</resources>

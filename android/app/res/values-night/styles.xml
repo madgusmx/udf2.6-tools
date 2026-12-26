@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the system's dark theme (Android 10 and later; a dark mode of the vendor's before) -->
+    <style name="AppTheme" parent="android:Theme.Material" />
+</resources>
