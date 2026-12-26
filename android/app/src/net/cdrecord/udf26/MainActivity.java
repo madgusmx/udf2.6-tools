@@ -72,7 +72,8 @@ public class MainActivity extends Activity {
     private long lastWritten, lastVerified, lastTick, verifyBase;
     private double rate, vrate;                 /* bytes per second written, read back; smoothed */
     private ArrayAdapter<String> volumeNames, rows;
-    private Button add, addFolder, newFolder, charset, unmount, format, unlock;
+    private Button charset, unmount, format, unlock;
+    private android.widget.ImageButton add, addFolder, newFolder;
     private final Runnable writeChanged = () -> runOnUiThread(this::writeChanged);
     private UsbDevice lastDrive;                /* the drive last seen: what Format formats */
 
@@ -105,6 +106,24 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /** A button with an icon; its name for accessibility, and shown on a long press. */
+    private android.widget.ImageButton icon(LinearLayout bar, int drawable, int name, View.OnClickListener l) {
+        android.widget.ImageButton b = new android.widget.ImageButton(this) {
+            @Override
+            public void setEnabled(boolean on) {
+                super.setEnabled(on);
+                setImageAlpha(on ? 255 : 90);   /* (an icon shows no grey by itself) */
+            }
+        };
+        b.setImageResource(drawable);
+        b.setContentDescription(getString(name));
+        if (Build.VERSION.SDK_INT >= 26)
+            b.setTooltipText(getString(name));
+        b.setOnClickListener(l);
+        bar.addView(b);
+        return b;
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -122,9 +141,9 @@ public class MainActivity extends Activity {
         scroll.addView(bar);
         button(bar, R.string.open_image, v -> pickImage());
         button(bar, R.string.new_image, v -> askNewImage());
-        add = button(bar, R.string.add_files, v -> pickFiles());
-        addFolder = button(bar, R.string.add_folder, v -> pickFolder());
-        newFolder = button(bar, R.string.new_folder, v -> askNewFolder());
+        add = icon(bar, R.drawable.ic_add_files, R.string.add_files, v -> pickFiles());
+        addFolder = icon(bar, R.drawable.ic_add_folder, R.string.add_folder, v -> pickFolder());
+        newFolder = icon(bar, R.drawable.ic_new_folder, R.string.new_folder, v -> askNewFolder());
         charset = button(bar, R.string.charset, v -> askCharset());
         unmount = button(bar, R.string.unmount, v -> unmountShown());
         format = button(bar, R.string.format, v -> askFormat());
