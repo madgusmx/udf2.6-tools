@@ -125,6 +125,8 @@ int udf_mmc_close_session(int fd, uint8_t sense[3]);
 int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3]);
 /* READ TRACK INFORMATION: TRACK's next writable address. 0, -ENODATA (none), or -errno. */
 int udf_mmc_next_writable(int fd, uint16_t track, uint32_t *nwa);
+/* READ CAPACITY now: the readable blocks (last + 1), 0 if the drive does not say */
+uint64_t udf_mmc_capacity(int fd);
 
 /* The reverse: FORMAT UNIT 13h (quick grow) reopens a closed DVD-RW so that
  * it can be extended again; what is written stays. */

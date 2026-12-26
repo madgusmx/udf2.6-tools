@@ -49,6 +49,15 @@ Write \fIN\fR steps (default 1) above the slowest speed the drive offers
 for the disc; the 4x limit of DVD and BD does not apply, a speed given with
 \fB\-o speed\fR does.
 .TP
+.B \-o save_speed
+After an unmount with no failed write and nothing read back wrong, save the
+speed used for the disc's media ID (as
+.BR udf-drive (8)
+shows it) in \fI~/.config/udf26/media-speeds\fR; discs with the same media
+ID are then written at that speed when no speed is given
+(\fI/etc/udf26/media-speeds\fR is read too, for everyone). A failed or
+wrong write under a saved speed takes it out of the file.
+.TP
 .B \-o noverify
 Do not read each commit back to check it. By default, on optical discs,
 every block written is read back from the disc itself and compared: the

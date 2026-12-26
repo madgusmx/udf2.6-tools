@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Write speeds by media ID: `udf26fs -o save_speed` (`mkudf26 --save-speed`) keeps the speed a disc was written at, after an unmount with nothing failed or read back wrong, and discs with the same media ID are then written at it by themselves (`~/.config/udf26/media-speeds`, `/etc/udf26/media-speeds`); a failure under a saved speed takes it out.
+- A CD-R written in packets on Linux 2.4 (SuSE 7.3) no longer hangs the drive: the link blocks past what the drive says it reads are no longer asked for when a read is retried block by block (Linux 2.4.10's usb-storage never answered a read there).
+- `UDF_MMC_TRACE=1` prints every command sent to an optical drive and its outcome.
 - The read-ahead on optical discs is one try with no message: past the end of a session (the gap the drive refuses) it no longer prints a read error; what was asked for is read as before.
 - Android: **Add folder**, a folder with all in it (its subfolders too), on
   discs and images; the app installs on phones and tablets without USB OTG too

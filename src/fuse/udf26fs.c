@@ -498,7 +498,7 @@ static const struct fuse_lowlevel_ops OPS = {
 
 typedef struct opts {
     char    *device;
-    int      speed, improve, verify;    /* verify: 0 default, 1 on, 2 off, 3 on error */
+    int      speed, improve, verify, save_speed;    /* verify: 0 default, 1 on, 2 off, 3 on error */
     int      ro, force, close_disc, show_help, show_version, foreground, debug, single;
     int      uid, gid;
     unsigned commit;                /* seconds */
@@ -519,6 +519,7 @@ static const struct fuse_opt OPT_SPEC[] = {
     OPT("close", close_disc),
     OPT("speed=%d", speed),
     OPT("improve=%d", improve),
+    OPT("save_speed", save_speed),
     { "improve", offsetof(opts_t, improve), 1 },
     { "verify", offsetof(opts_t, verify), 1 },
     { "noverify", offsetof(opts_t, verify), 2 },
@@ -593,6 +594,9 @@ static void usage(void)
            "  -o speed=N       optical write speed: the fastest the disc offers up to Nx (default: the\n"
            "                   slowest it offers; 0 = the drive's choice)\n"
            "  -o improve[=N]   N steps (default 1) above the slowest speed offered\n"
+           "  -o save_speed    after an unmount with no failed or wrong write, discs with the same\n"
+           "                   media ID (udf-drive shows it) are written at this speed by themselves\n"
+           "                   (~/.config/udf26/media-speeds); a failure under it takes it out\n"
            "  -o uid=N,gid=N   owner shown for files with no owner recorded (default: you; under\n"
            "                   sudo, the user who ran sudo)\n"
            "  -o commit=SEC    commit changes at most SEC seconds after they are made (default 30)\n"
@@ -668,6 +672,7 @@ int main(int argc, char **argv)
         udf_dev_write_speed_x = (unsigned)o.speed, udf_dev_write_speed_auto = false;
     if (o.improve > 0)
         udf_dev_write_speed_improve = (unsigned)o.improve;
+    udf_dev_save_speed = o.save_speed;
 
     /*
      * An encrypted medium: the passphrase is asked for here, at the terminal

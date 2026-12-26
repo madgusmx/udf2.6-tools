@@ -73,7 +73,177 @@ unsigned udf_dev_write_speed_improve = 0;
  * so pick the fastest offered speed within the limit, then check what the
  * drive selected. Refuses (-EROFS) when it cannot stay within the limit.
  */
+static int limit_speed(int fd, udf_mmc_info_t *m, unsigned x, bool speed_auto, unsigned improve);
+
 int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
+{
+    return limit_speed(fd, m, x, udf_dev_write_speed_auto, udf_dev_write_speed_improve);
+}
+
+bool udf_dev_save_speed;
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(_WIN32)
+/* the user's file (to write), and the one for everyone */
+static bool speeds_path(char *p, size_t n, bool dir_only)
+{
+    const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
+    int k;
+    if (x && *x)
+        k = snprintf(p, n, "%s/udf26%s", x, dir_only ? "" : "/media-speeds");
+    else if (h && *h)
+        k = snprintf(p, n, "%s/.config/udf26%s", h, dir_only ? "" : "/media-speeds");
+    else
+        return false;
+    return k > 0 && (size_t)k < n;
+}
+
+/* SPEC: "slowest", "improve N", "up to N" (Nx), "drive" (the drive's choice) */
+static bool speed_parse(const char *spec, unsigned *x, bool *a, unsigned *imp)
+{
+    unsigned v;
+    if (!strncmp(spec, "slowest", 7))
+        *x = 64, *a = true, *imp = 0;
+    else if (sscanf(spec, "improve %u", &v) == 1 && v > 0 && v < 16)
+        *x = 64, *a = true, *imp = v;
+    else if (sscanf(spec, "up to %u", &v) == 1 && v > 0 && v < 100)
+        *x = v, *a = false, *imp = 0;
+    else if (!strncmp(spec, "drive", 5))
+        *x = 0, *a = false, *imp = 0;
+    else
+        return false;
+    return true;
+}
+
+static bool speed_lookup(const char *file, const char *id, unsigned *x, bool *a, unsigned *imp)
+{
+    FILE *f = fopen(file, "r");
+    char line[160];
+    size_t n = strlen(id);
+    bool got = false;
+    while (f && !got && fgets(line, sizeof(line), f))
+        if (line[0] != '#' && !strncmp(line, id, n) && line[n] == '\t')
+            got = speed_parse(line + n + 1, x, a, imp);
+    if (f)
+        fclose(f);
+    return got;
+}
+
+/* the speed rule for DEV's disc: the saved one, when none was chosen */
+static void speed_for_disc(udf_dev_t *dev)
+{
+    char p[PATH_MAX];
+    dev->spd_x = udf_dev_write_speed_x;
+    dev->spd_auto = udf_dev_write_speed_auto;
+    dev->spd_improve = udf_dev_write_speed_improve;
+    dev->spd_saved = false;
+    if (!dev->media_id[0] || !udf_dev_write_speed_auto || udf_dev_write_speed_improve || !udf_dev_write_speed_x)
+        return;
+    if ((speeds_path(p, sizeof(p), false) && speed_lookup(p, dev->media_id, &dev->spd_x, &dev->spd_auto,
+                                                         &dev->spd_improve)) ||
+        speed_lookup("/etc/udf26/media-speeds", dev->media_id, &dev->spd_x, &dev->spd_auto, &dev->spd_improve)) {
+        dev->spd_saved = true;
+        fprintf(stderr, "udf: the speed saved for discs like this one (%s)\n", dev->media_id);
+    }
+}
+
+/* writes the user's file again with ID's line set to SPEC (NULL: taken out); 1 changed, 0 nothing to do */
+static int speed_store(const char *id, const char *spec)
+{
+    char p[PATH_MAX], t[PATH_MAX + 8], line[160];
+    size_t n = strlen(id);
+    bool had = false;
+    if (!speeds_path(p, sizeof(p), true))
+        return -ENOENT;
+    char *s = p + strlen(p);
+    while (s > p && s[-1] != '/')
+        s--;
+    if (s > p) {                        /* ~/.config, then ~/.config/udf26 */
+        s[-1] = 0;
+        mkdir(p, 0755);
+        s[-1] = '/';
+    }
+    mkdir(p, 0755);
+    speeds_path(p, sizeof(p), false);
+    snprintf(t, sizeof(t), "%s.new", p);
+    FILE *in = fopen(p, "r"), *out = fopen(t, "w");
+    if (!out) {
+        if (in)
+            fclose(in);
+        return -errno;
+    }
+    if (!in)
+        fprintf(out, "# udf26: write speeds by media ID (udf-drive shows a disc's). MEDIA-ID<tab>slowest |"
+                     " improve N | up to N | drive\n");
+    while (in && fgets(line, sizeof(line), in)) {
+        if (line[0] != '#' && !strncmp(line, id, n) && line[n] == '\t') {
+            had = true;
+            if (spec && !strncmp(line + n + 1, spec, strlen(spec)) && line[n + 1 + strlen(spec)] == '\n') {
+                fclose(in);
+                fclose(out);
+                unlink(t);
+                return 0;               /* (the same already) */
+            }
+            continue;
+        }
+        fputs(line, out);
+    }
+    if (in)
+        fclose(in);
+    if (spec)
+        fprintf(out, "%s\t%s\n", id, spec);
+    if (fclose(out) || (!spec && !had)) {
+        unlink(t);
+        return had || spec ? -EIO : 0;
+    }
+    return rename(t, p) ? -errno : 1;
+}
+
+void udf_dev_media_speed_done(const udf_dev_t *dev)
+{
+    udf_dev_t *d = (udf_dev_t *)(uintptr_t)dev;
+    if (dev->kind != UDF_DEV_OPTICAL || dev->read_only || !dev->media_id[0] || !atomic_load(&d->writes))
+        return;
+    if (!dev->spd_saved && !udf_dev_save_speed)
+        return;
+    bool bad = atomic_load(&d->errors) || atomic_load(&d->verify_errors);
+    char spec[24], p[PATH_MAX];
+    if (dev->spd_improve)
+        snprintf(spec, sizeof(spec), "improve %u", dev->spd_improve);
+    else if (dev->spd_auto)
+        snprintf(spec, sizeof(spec), "slowest");
+    else if (dev->spd_x)
+        snprintf(spec, sizeof(spec), "up to %u", dev->spd_x);
+    else
+        snprintf(spec, sizeof(spec), "drive");
+    int e = speed_store(dev->media_id, bad ? NULL : udf_dev_save_speed ? spec : NULL);
+    if (bad && e == 1)
+        fprintf(stderr, "udf: a write failed or read back wrong: the speed saved for %s is taken out"
+                        " (the next disc like it is written at the slowest speed)\n", dev->media_id);
+    else if (bad && udf_dev_save_speed)
+        fprintf(stderr, "udf: a write failed or read back wrong: the speed (%s) is not saved for %s\n", spec,
+                dev->media_id);
+    else if (!bad && e == 1)
+        fprintf(stderr, "udf: speed (%s) saved for discs like this one (%s), in %s\n", spec, dev->media_id,
+                speeds_path(p, sizeof(p), false) ? p : "~/.config/udf26/media-speeds");
+    else if (e < 0 && (bad || udf_dev_save_speed))
+        fprintf(stderr, "udf: cannot write the media speeds file: %s\n", strerror(-e));
+}
+#else
+static void speed_for_disc(udf_dev_t *dev)
+{
+    dev->spd_x = udf_dev_write_speed_x;
+    dev->spd_auto = udf_dev_write_speed_auto;
+    dev->spd_improve = udf_dev_write_speed_improve;
+    dev->spd_saved = false;
+}
+
+void udf_dev_media_speed_done(const udf_dev_t *dev)
+{
+    (void)dev;
+}
+#endif
+
+static int limit_speed(int fd, udf_mmc_info_t *m, unsigned x, bool speed_auto, unsigned improve)
 {
     unsigned base = udf_mmc_base_kbs(m->profile), sp[16], pick = 0, steps = 0;
     int n = udf_mmc_write_speeds(fd, sp, 16);
@@ -81,12 +251,12 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
      * only fast speeds for a disc knows the disc takes them); a drive that
      * reports no speeds is asked for 4x on DVD and BD */
     unsigned fallback = base * (base == udf_mmc_base_kbs(MMC_PROF_CD_R) ? 64 : 4);
-    if (udf_dev_write_speed_auto)
+    if (speed_auto)
         x = 64, fallback = fallback < base * 64 ? fallback : base * 64;
     else
         fallback = base * x;
     unsigned limit = base * x + base / 10;
-    if (udf_dev_write_speed_improve) {
+    if (improve) {
         /* N steps above the slowest offered (within a chosen speed) */
         unsigned c[16];
         int k = 0;
@@ -105,14 +275,14 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
                 c[j - 1] = t;
             }
         if (k) {
-            steps = udf_dev_write_speed_improve < (unsigned)k ? udf_dev_write_speed_improve : (unsigned)k - 1;
+            steps = improve < (unsigned)k ? improve : (unsigned)k - 1;
             pick = c[steps];
         }
     } else {
         /* default: the slowest offered (a disc rated 2x may be offered at 2x
          * and 4x by firmware that misreads it); chosen: the fastest within it */
         for (int i = 0; i < n; i++)
-            if (sp[i] <= limit && (!pick || (udf_dev_write_speed_auto ? sp[i] < pick : sp[i] > pick)))
+            if (sp[i] <= limit && (!pick || (speed_auto ? sp[i] < pick : sp[i] > pick)))
                 pick = sp[i];
     }
     if (n > 0 && !pick) {
@@ -141,14 +311,14 @@ int udf_dev_limit_write_speed(int fd, udf_mmc_info_t *m, unsigned x)
         return -EROFS;
     }
     double got = (double)(cur ? cur : pick ? pick : fallback) / base;
-    if (udf_dev_write_speed_improve)
+    if (improve)
         fprintf(stderr, "udf: write speed %.1fx (%u step%s above the slowest offered%s)\n", got, steps,
-                steps == 1 ? "" : "s", steps < udf_dev_write_speed_improve ? ", the fastest" : "");
-    else if (udf_dev_write_speed_auto && x == 64)
+                steps == 1 ? "" : "s", steps < improve ? ", the fastest" : "");
+    else if (speed_auto && x == 64)
         fprintf(stderr, "udf: write speed %.1fx (the slowest offered)\n", got);
     else
         fprintf(stderr, "udf: write speed %.1fx (%s %ux)\n", got,
-                udf_dev_write_speed_auto ? "the slowest offered, at most" : "at most", x);
+                speed_auto ? "the slowest offered, at most" : "at most", x);
     return 0;
 }
 
@@ -490,8 +660,9 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
                 }
             }
         }
-        if (!read_only && m->writable && udf_dev_write_speed_x) {
-            int e = udf_dev_limit_write_speed(fd, m, udf_dev_write_speed_x);
+        speed_for_disc(dev);
+        if (!read_only && m->writable && dev->spd_x) {
+            int e = limit_speed(fd, m, dev->spd_x, dev->spd_auto, dev->spd_improve);
             if (e) {
                 close(fd);
                 dev->fd = -1;
@@ -968,8 +1139,18 @@ static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
              * runs (and before the next writable address): those read as
              * zeros, any other error stays an error */
             err = 0;
+            /* blocks past what the drive says it reads (the link and run-out
+             * blocks a CD-R packet leaves before the next writable address)
+             * are not asked for: Linux 2.4.10's usb-storage never comes back
+             * from a read there */
+            uint64_t cap = dev->fd >= 0 ? udf_mmc_capacity(dev->fd) : 0;
+            cap = cap > dev->crypt_off ? cap - dev->crypt_off : 0;
             for (uint32_t i = 0; i < have && !err; i++) {
                 uint8_t *q = p + (size_t)i * dev->block_size;
+                if (cap && lba + i >= cap) {
+                    memset(q, 0, dev->block_size);
+                    continue;
+                }
                 err = raw_xfer(dev, false, lba + i, 1, q);
                 if (err && unrecorded_sense(dev)) {
                     memset(q, 0, dev->block_size);
@@ -1169,7 +1350,8 @@ static int try_reopen(udf_dev_t *dev)
             continue;
         }
         if (dev->kind == UDF_DEV_OPTICAL && !dev->read_only) {
-            udf_dev_limit_write_speed(fd, &m, udf_dev_write_speed_x);
+            if (dev->spd_x)
+                limit_speed(fd, &m, dev->spd_x, dev->spd_auto, dev->spd_improve);
             uint64_t nwa = m.nwa_valid && m.next_writable > dev->crypt_off ? m.next_writable - dev->crypt_off : 0;
             uint64_t end = atomic_load(&dev->seq_end);
             if ((dev->write_once || dev->seq_grow) && nwa > end) {

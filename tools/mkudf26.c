@@ -92,6 +92,8 @@ static void usage(FILE *f)
         "  -s, --speed N          optical write speed: the fastest offered up to Nx\n"
         "                         (default: the slowest offered)\n"
         "      --improve[=N]      N steps (default 1) above the slowest speed offered\n"
+        "      --save-speed       with no failed or wrong write, discs with the same media ID\n"
+        "                         are written at this speed by themselves (udf26fs -o save_speed)\n"
         "  -w, --write-once       write-once layout (BD-R, DVD-R, DVD+R): a virtual partition\n"
         "                         and a VAT; every change is appended, nothing is rewritten\n"
         "  -S, --sparable         sparable partition (CD-RW, DVD-RW; what Windows uses there):\n"
@@ -278,7 +280,7 @@ int main(int argc, char **argv)
         { "meta-blocks", required_argument, 0, 'm' }, { "uid", required_argument, 0, 'u' },
         { "gid", required_argument, 0, 'g' }, { "dry-run", no_argument, 0, 'n' },
         { "write-once", no_argument, 0, 'w' }, { "speed", required_argument, 0, 's' },
-        { "improve", optional_argument, 0, 'I' },
+        { "improve", optional_argument, 0, 'I' }, { "save-speed", no_argument, 0, 2002 },
         { "sparable", no_argument, 0, 'S' }, { "spare-blocks", required_argument, 0, 'P' },
         { "check", no_argument, 0, 'C' }, { "no-check", no_argument, 0, 'N' },
         { "encrypt", no_argument, 0, 'e' }, { "plain", no_argument, 0, 'p' }, { "key-file", required_argument, 0, 'K' }, { "low-entropy", optional_argument, 0, 2001 },
@@ -353,6 +355,7 @@ int main(int argc, char **argv)
             udf_dev_write_speed_improve = optarg ? (unsigned)v : 1;
             break;
         case 'e': encrypt = true; break;
+        case 2002: udf_dev_save_speed = true; break;
         case 2001: udf_crypt_random_wait_s = optarg ? atoi(optarg) : 10; break;
         case 'p': plain = true; break;
         case 'K': keyfile = optarg; break;

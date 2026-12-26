@@ -14,6 +14,7 @@
 #include <stddef.h>     /* (sg.h uses size_t, and before glibc 2.14 does not say from where) */
 #include <scsi/sg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -69,8 +70,40 @@ static int packet_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, voi
     return -EIO;
 }
 
+static int mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf,
+                   size_t len, unsigned timeout_ms, uint8_t sense[3]);
+
+/* UDF_MMC_TRACE=1: every command and its outcome, to stderr (what loops, what a drive refuses) */
 int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf,
                 size_t len, unsigned timeout_ms, uint8_t sense[3])
+{
+    static int trace = -1;
+    uint8_t sk[3] = { 0 };
+    if (trace < 0)
+        trace = getenv("UDF_MMC_TRACE") != NULL;
+    if (trace) {                /* (the command first: one that never comes back is seen too) */
+        fprintf(stderr, "mmc:");
+        for (unsigned i = 0; i < cdb_len; i++)
+            fprintf(stderr, " %02X", cdb[i]);
+        fprintf(stderr, "  len %u", (unsigned)len);
+    }
+    int r = mmc_cmd(fd, cdb, cdb_len, dir, buf, len, timeout_ms, trace && !sense ? sk : sense);
+    if (trace) {
+        const uint8_t *k = sense ? sense : sk;
+        fprintf(stderr, " -> %d", r);
+        if (r)
+            fprintf(stderr, " sense %02X/%02X/%02X", k[0], k[1], k[2]);
+        if (dir == 1 && buf && len >= 4 && !r) {
+            const uint8_t *b = buf;
+            fprintf(stderr, "  [%02X %02X %02X %02X ...]", b[0], b[1], b[2], b[3]);
+        }
+        fprintf(stderr, "\n");
+    }
+    return r;
+}
+
+static int mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf,
+                   size_t len, unsigned timeout_ms, uint8_t sense[3])
 {
     uint8_t sb[32];
     sg_io_hdr_t io;
@@ -618,6 +651,15 @@ int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3])
     if (!err)
         err = udf_mmc_wait_ready(fd, 3600, sense);
     return err ? err : udf_mmc_close_session(fd, sense);
+}
+
+/* READ CAPACITY: the blocks the drive reads now (last + 1); 0 if it does not say */
+uint64_t udf_mmc_capacity(int fd)
+{
+    uint8_t cdb[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, r[8] = { 0 };
+    if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, 8, MMC_TIMEOUT, NULL) || be32(r) == 0)
+        return 0;
+    return (uint64_t)be32(r) + 1;
 }
 
 int udf_mmc_next_writable(int fd, uint16_t track, uint32_t *nwa)
