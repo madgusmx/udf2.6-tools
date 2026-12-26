@@ -141,8 +141,11 @@ static void speed_for_disc(udf_dev_t *dev)
     if ((speeds_path(p, sizeof(p), false) && speed_lookup(p, dev->media_id, &dev->spd_x, &dev->spd_auto,
                                                          &dev->spd_improve)) ||
         speed_lookup("/etc/udf26/media-speeds", dev->media_id, &dev->spd_x, &dev->spd_auto, &dev->spd_improve)) {
+        static char said[sizeof(dev->media_id)];
         dev->spd_saved = true;
-        fprintf(stderr, "udf: the speed saved for discs like this one (%s)\n", dev->media_id);
+        if (strcmp(said, dev->media_id))      /* (once: the drive is opened more than once) */
+            fprintf(stderr, "udf: the speed saved for discs like this one (%s)\n", dev->media_id);
+        snprintf(said, sizeof(said), "%s", dev->media_id);
     }
 }
 
@@ -201,11 +204,14 @@ static int speed_store(const char *id, const char *spec)
 void udf_dev_media_speed_done(const udf_dev_t *dev)
 {
     udf_dev_t *d = (udf_dev_t *)(uintptr_t)dev;
-    if (dev->kind != UDF_DEV_OPTICAL || dev->read_only || !dev->media_id[0] || !atomic_load(&d->writes))
+    if (dev->kind != UDF_DEV_OPTICAL || dev->read_only || !dev->media_id[0] ||
+        (!atomic_load(&d->writes) && !atomic_load(&d->errors)))     /* (nothing was written, or tried) */
         return;
     if (!dev->spd_saved && !udf_dev_save_speed)
         return;
     bool bad = atomic_load(&d->errors) || atomic_load(&d->verify_errors);
+    if (!bad && !udf_dev_save_speed)
+        return;                         /* a saved speed that went well: kept as it is */
     char spec[24], p[PATH_MAX];
     if (dev->spd_improve)
         snprintf(spec, sizeof(spec), "improve %u", dev->spd_improve);
@@ -215,7 +221,7 @@ void udf_dev_media_speed_done(const udf_dev_t *dev)
         snprintf(spec, sizeof(spec), "up to %u", dev->spd_x);
     else
         snprintf(spec, sizeof(spec), "drive");
-    int e = speed_store(dev->media_id, bad ? NULL : udf_dev_save_speed ? spec : NULL);
+    int e = speed_store(dev->media_id, bad ? NULL : spec);
     if (bad && e == 1)
         fprintf(stderr, "udf: a write failed or read back wrong: the speed saved for %s is taken out"
                         " (the next disc like it is written at the slowest speed)\n", dev->media_id);
