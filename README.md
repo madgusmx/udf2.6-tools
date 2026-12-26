@@ -262,10 +262,10 @@ module and `fsck.udf26`:
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SuSE 9.3 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 9.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
-| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ⚠️ |
+| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
-| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | ❌ |
+| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | Windows 11 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
@@ -288,11 +288,13 @@ reports a read error near the start of a DVD-RAM, outside what the test
 writes, which reads back the same. (DVD+RW passes there: the error seen on it
 came from a worn disc.)
 
-The ❌ in CD-R (SuSE 7.3): on Linux 2.4 the kernel module does not find the
-volume on a CD-R of many sessions in a drive that gives a wrong size for it,
-which newer kernels read; there `udf26-tools` reads and writes that disc (🔧
-on SuSE 8.2, 8.1 and 8.0, and on Linux 2.6.4 to 2.6.11). On SuSE 7.3 the
-`udf26-tools` test stopped after listing the disc: being looked into.
+CD-R on Linux 2.4 (SuSE 9.0 to 7.3) and 2.6.4 to 2.6.11: the kernel module
+does not find the volume on a CD-R of many sessions in a drive that gives a
+wrong size for it, which newer kernels read; there `udf26-tools` reads and
+writes that disc (🔧). **Before 0.5.27, do not use a CD-R of several
+sessions on SuSE 7.3:** a read in the gap between two sessions never came
+back from its USB driver (Linux 2.4.10), and the drive stayed hung until a
+restart; from 0.5.27 the gaps are never read.
 
 The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
 real BD drive passed through to it, Windows ME stops as soon as the drive
@@ -309,11 +311,8 @@ the same drive passed through on USB. Windows ME stops with any BD drive (see
 BD-RE). It has not been tried with a BD drive on IDE or SATA, the kind these
 systems were used with, yet.
 
-The ⚠️ in CD-R (SuSE 9.0): `udf26-tools` adds a session that reads back
-right, but one check of the test (every session read back with `udf26-cp`)
-found none to compare there: being looked into. (The drive on USB that was
-gone after a session on Linux 2.4 came from `udf-drive --reread`, fixed in
-0.5.27.)
+(The drive on USB that was gone after a session on Linux 2.4 came from
+`udf-drive --reread`, fixed in 0.5.27.)
 
 BD-R, DVD-R, DVD+R and CD-R are written by `udf26fs`; the kernel module only
 reads them. Where there is no FUSE for it (SuSE 9.3 and older, Debian 3.1),

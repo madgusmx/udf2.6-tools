@@ -653,13 +653,25 @@ int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3])
     return err ? err : udf_mmc_close_session(fd, sense);
 }
 
-/* READ CAPACITY: the blocks the drive reads now (last + 1); 0 if it does not say */
-uint64_t udf_mmc_capacity(int fd)
+/* The gaps between the tracks before TRACKS (run-out, lead-out, lead-in of
+ * closed sessions): [start, end) pairs, at most MAX; how many */
+int udf_mmc_track_gaps(int fd, uint16_t tracks, uint32_t (*gap)[2], int max)
 {
-    uint8_t cdb[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, r[8] = { 0 };
-    if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, 8, MMC_TIMEOUT, NULL) || be32(r) == 0)
-        return 0;
-    return (uint64_t)be32(r) + 1;
+    int n = 0;
+    uint32_t prev_end = 0;
+    for (uint16_t t = 1; t <= tracks && n < max; t++) {
+        uint8_t cdb[10] = { 0x52, 0x01, 0, 0, (uint8_t)(t >> 8), (uint8_t)t, 0, 0, 48, 0 }, r[48] = { 0 };
+        if (udf_mmc_cmd(fd, cdb, sizeof(cdb), 1, r, sizeof(r), MMC_TIMEOUT, NULL))
+            break;
+        uint32_t start = be32(r + 8), size = be32(r + 24);
+        if (t > 1 && start > prev_end) {
+            gap[n][0] = prev_end;
+            gap[n][1] = start;
+            n++;
+        }
+        prev_end = start + size;
+    }
+    return n;
 }
 
 int udf_mmc_next_writable(int fd, uint16_t track, uint32_t *nwa)
