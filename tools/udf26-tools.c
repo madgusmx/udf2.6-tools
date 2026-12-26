@@ -1434,6 +1434,74 @@ static int cmd_drives(int argc, char **argv)
     return 0;
 }
 
+/*
+ * format: mkudf26 in the same program (DOS has no room to spare for two):
+ * its options as they are, then the drive or image, always named (it
+ * erases). "IDE1:" and "IDE1:\" are the drive IDE1.
+ */
+int udf_mkudf26_main(int argc, char **argv);
+
+static int cmd_format(int argc, char **argv)
+{
+    static const char takes[] = "rblLmugsP";       /* mkudf26's options with a value */
+    static const char *const takes_long[] = { "udfrev", "blocksize", "label", "meta-blocks", "uid", "gid", "speed",
+                                              "spare-blocks", "key-file", "luks-sector", "argon-memory", NULL };
+    char **a = calloc((size_t)argc + 2, sizeof(*a));
+    char dev[PATH_MAX];
+    int n = 0;
+    bool have_dev = false;
+    if (!a)
+        return 1;
+    a[n++] = "udf26-format";
+    for (int i = 1; i < argc; i++) {
+        char *w = argv[i];
+        a[n++] = w;
+        if (!strcmp(w, "--")) {
+            have_dev = i + 1 < argc;
+            for (i++; i < argc; i++)
+                a[n++] = argv[i];
+            break;
+        }
+        if (w[0] == '-' && w[1] == '-') {
+            for (int k = 0; takes_long[k]; k++)
+                if (!strcmp(w + 2, takes_long[k]) && i + 1 < argc)
+                    a[n++] = argv[++i];
+            continue;
+        }
+        if (w[0] == '-' && w[1]) {
+            /* -abc: a letter with a value takes the rest of the word, or the next word */
+            for (char *c = w + 1; *c; c++)
+                if (strchr(takes, *c)) {
+                    if (!c[1] && i + 1 < argc)
+                        a[n++] = argv[++i];
+                    break;
+                }
+            continue;
+        }
+        if (!have_dev) {                /* the device: "IDE1:" or "IDE1:\" is IDE1 */
+            snprintf(dev, sizeof(dev), "%s", w);
+            size_t l = strlen(dev);
+            if (l > 2 && (dev[l - 1] == '\\' || dev[l - 1] == '/') && dev[l - 2] == ':')
+                dev[--l] = 0;
+            if (l > 2 && dev[l - 1] == ':')
+                dev[--l] = 0;
+            a[n - 1] = dev;
+            have_dev = true;
+        }
+    }
+    if (!have_dev) {                    /* (it erases: never a drive it chose itself) */
+        fprintf(stderr, "udf26-format: name the drive or image to format: UDF26 format IDE2 (UDF26 drives lists"
+                        " the drives)\n");
+        free(a);
+        return 2;
+    }
+    a[n] = NULL;
+    optind = 0;                         /* mkudf26's options from the start */
+    int r = udf_mkudf26_main(n, a);
+    free(a);
+    return r;
+}
+
 #endif
 /* ---- the name it is called with ---- */
 
@@ -1444,6 +1512,7 @@ static const struct {
 } cmds[] = {
 #ifdef __DJGPP__
     { "drives", cmd_drives, "the CD, DVD and BD drives found (MS-DOS)" },
+    { "format", cmd_format, "make a UDF volume (the options of mkudf26: -l LABEL, -r 2.01, -w, --encrypt...)" },
 #endif
     { "ls", cmd_ls, "list (-l -a -R -d -h)" },
     { "cat", cmd_cat, "write files to stdout" },
