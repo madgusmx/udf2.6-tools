@@ -29,7 +29,7 @@
 
 #include "udf_dev.h"
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__DJGPP__)
 #undef BLKGETSIZE64             /* (the header of Linux 2.4 uses a type that only the kernel knows) */
 #define BLKGETSIZE64 _IOR(0x12, 114, size_t)
 #endif
@@ -175,7 +175,7 @@ static int crypt_attach(udf_dev_t *dev, const char *path);
 
 /* the queue's max_hw_sectors_kb of a block device (0 unknown); /dev/sgN
  * of an optical drive: that of its block device */
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__DJGPP__)
 static unsigned read_uint(const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -192,6 +192,9 @@ static unsigned read_uint(const char *path)
 #ifdef _WIN32
 static unsigned win_xfer_kb;          /* the adapter's, from udf_win_classify */
 static unsigned hw_sectors_kb(dev_t rdev) { (void)rdev; return win_xfer_kb; }
+static bool optical_name(dev_t rdev, char name[16]) { (void)rdev; name[0] = 0; return false; }
+#elif defined(__DJGPP__)        /* MS-DOS: images, and the drives of src/dos (the callback's) */
+static unsigned hw_sectors_kb(dev_t rdev) { (void)rdev; return 0; }
 static bool optical_name(dev_t rdev, char name[16]) { (void)rdev; name[0] = 0; return false; }
 #else
 /* The kernel's name of the optical drive with this number: "srN", or "hdX" of
@@ -1918,7 +1921,7 @@ int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_param
 
 /* ---- the kernel's view of an optical disc after it changed ---- */
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__DJGPP__)
 /* The kernel's name of an optical drive (srN, hdX), whatever its node is
  * called (/dev/scdN in systems of before 2010). False: PATH is none. */
 static bool sr_of(const char *path, char *name)
@@ -1931,7 +1934,7 @@ static bool sr_of(const char *path, char *name)
 const char *udf_dev_sr_name(const char *path)
 {
     char *real = this_thread.name;
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__DJGPP__)
     if (sr_of(path, real))
         return real;
 #endif
@@ -1941,7 +1944,7 @@ const char *udf_dev_sr_name(const char *path)
 }
 #define sr_name udf_dev_sr_name
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__DJGPP__)
 static bool put_sys(const char *file, const char *what)
 {
     int fd = open(file, O_WRONLY | O_CLOEXEC);
@@ -1996,6 +1999,42 @@ int udf_dev_eject(const char *path)
     if (fd < 0)
         return -errno;
     int err = udf_win_eject(fd);
+    close(fd);
+    return err;
+}
+#elif defined(__DJGPP__)
+/* MS-DOS: what names a drive is the callback's (src/dos); nothing else keeps
+ * what the disc held, so there is nothing to read anew */
+static bool optical_path(const char *path)
+{
+    return udf_usbhost_path(path);
+}
+
+int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
+{
+    if (host)
+        *host = 0;
+    if (bytes)
+        *bytes = 0;
+    return optical_path(path) ? 0 : -ENOTSUP;
+}
+
+int udf_dev_packet_device(const char *path)
+{
+    (void)path;
+    return -1;
+}
+
+int udf_dev_eject(const char *path)
+{
+    static const uint8_t eject[6] = { 0x1B, 0, 0, 0, 2, 0 };       /* START STOP UNIT: eject */
+    uint8_t sense[3];
+    if (!optical_path(path))
+        return -ENOTSUP;
+    int fd = udf_usbhost_open();
+    if (fd < 0)
+        return -errno;
+    int err = udf_mmc_cmd(fd, eject, sizeof(eject), 0, NULL, 0, 60000, sense);
     close(fd);
     return err;
 }
@@ -2232,7 +2271,7 @@ int udf_dev_spare_done(const char *path, const char *who, bool noeject)
     return -1;
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__DJGPP__)
 int udf_dev_mounted_on(const char *path, int release, char *where, size_t size)
 {
     (void)path; (void)release; (void)where; (void)size;

@@ -35,7 +35,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__DJGPP__)
 #include <fnmatch.h>
 #endif
 #include <limits.h>
@@ -50,8 +50,16 @@
 #include <unistd.h>
 
 #include "udf_fs.h"
+#ifdef __DJGPP__
+#include "../src/dos/udf_dos.h"
+#endif
 
-#ifdef _WIN32
+/* Windows and MS-DOS: \ in paths, names in either case, PROG.EXE */
+#if defined(_WIN32) || defined(__DJGPP__)
+#define DOS_PATHS 1
+#endif
+
+#ifdef DOS_PATHS
 /* fnmatch for -name: * ? and [...] (no flags) */
 static int fnmatch(const char *p, const char *s, int flags)
 {
@@ -89,13 +97,15 @@ static int fnmatch(const char *p, const char *s, int flags)
             continue;
         }
         if (tolower((unsigned char)*p) != tolower((unsigned char)*s))
-            return 1;                       /* (names on Windows: either case) */
+            return 1;                       /* (names on Windows and DOS: either case) */
     }
     return *s != 0;
 }
+#ifdef _WIN32
 #define lstat stat
 #define mkdir(p, m) mkdir(p)
 #define getgid() 0
+#endif
 #define LOCAL_TIME(st, x) ((struct timespec){ (st)->st_##x##time, 0 })
 #define DAY "%d"
 #else
@@ -201,11 +211,30 @@ static bool on_disc(const char *arg, const char **dev, const char **path)
     if (!strncmp(arg, "::", 2)) {
         *dev = default_dev;
         *path = arg[2] ? arg + 2 : "/";
-#ifdef _WIN32
+#ifdef DOS_PATHS
         goto slashes;
 #endif
         return true;
     }
+#ifdef __DJGPP__
+    /* a drive udf26 reaches by itself: IDE1:\photos, ASPI0:\ */
+    {
+        const char *c = strchr(arg, ':');
+        size_t n = c ? (size_t)(c - arg) : 0;
+        if (n >= 4 && n < 8) {
+            char *b = buf[turn];
+            memcpy(b, arg, n);
+            b[n] = 0;
+            for (char *t = b; *t; t++)
+                *t = (char)toupper((unsigned char)*t);
+            if ((!strncmp(b, "IDE", 3) || !strncmp(b, "ASPI", 4)) && udf_dos_drive(b)) {
+                *dev = b;
+                *path = c[1] ? c + 1 : "/";
+                goto slashes;
+            }
+        }
+    }
+#endif
 #ifdef _WIN32
     /* the letter of a CD, DVD or BD drive is the disc: E:\photos */
     if (isalpha((unsigned char)arg[0]) && arg[1] == ':') {
@@ -230,7 +259,7 @@ static bool on_disc(const char *arg, const char **dev, const char **path)
             if (!stat(b, &st) && (S_ISBLK(st.st_mode) || S_ISREG(st.st_mode) || S_ISCHR(st.st_mode))) {
                 *dev = b;
                 *path = c[1] ? c + 1 : "/";
-#ifdef _WIN32
+#ifdef DOS_PATHS
                 goto slashes;
 #endif
                 turn ^= 1;
@@ -240,7 +269,7 @@ static bool on_disc(const char *arg, const char **dev, const char **path)
         c = strchr(c + 1, ':');
     }
     return false;
-#ifdef _WIN32
+#ifdef DOS_PATHS
 slashes:                                    /* \ on the disc is / (in place: as shown, too) */
     for (char *t = (char *)*path; *t; t++)
         if (*t == '\\')
@@ -260,6 +289,10 @@ slashes:                                    /* \ on the disc is / (in place: as 
 }
 
 /* The inode of a path (one reference: put it back with udf_fs_forget). */
+#ifdef DOS_PATHS
+static int case_name(udf_fs_t *fs, uint64_t dir, char part[256]);
+#endif
+
 static int resolve(udf_fs_t *fs, const char *path, uint64_t *ino, udf_stat_t *st)
 {
     char part[256];
@@ -285,6 +318,10 @@ static int resolve(udf_fs_t *fs, const char *path, uint64_t *ino, udf_stat_t *st
         }
         uint64_t next;
         err = udf_fs_lookup(fs, cur, part, st);
+#ifdef DOS_PATHS
+        if (err == -ENOENT && !case_name(fs, cur, part))   /* HELLO.TXT is hello.txt there */
+            err = udf_fs_lookup(fs, cur, part, st);
+#endif
         next = st->st_ino;
         if (ref)
             udf_fs_forget(fs, cur, 1);
@@ -335,6 +372,13 @@ static int resolve_parent(udf_fs_t *fs, const char *path, uint64_t *parent, char
         put(fs, *parent);
         err = -ENOTDIR;
     }
+#ifdef DOS_PATHS
+    /* a name there but for case is that one (to replace it, remove it, move it) */
+    if (!err && udf_fs_lookup(fs, *parent, name, &st) == -ENOENT)
+        case_name(fs, *parent, name);
+    else if (!err)
+        put(fs, st.st_ino);
+#endif
     return err;
 }
 
@@ -413,6 +457,30 @@ static void list_free(list_t *l)
     free(l->e);
     memset(l, 0, sizeof(*l));
 }
+
+#ifdef DOS_PATHS
+/* Windows and DOS names are in either case: the one name of the directory that
+ * is PART but for case (two such names: none is taken) */
+static int case_name(udf_fs_t *fs, uint64_t dir, char part[256])
+{
+    list_t l;
+    int found = -1, err = list_dir(fs, dir, &l);
+    if (err)
+        return err;
+    for (size_t i = 0; i < l.n; i++)
+        if (!strcasecmp(l.e[i].name, part)) {
+            if (found >= 0) {
+                found = -2;
+                break;
+            }
+            found = (int)i;
+        }
+    if (found >= 0)
+        snprintf(part, 256, "%s", l.e[found].name);
+    list_free(&l);
+    return found >= 0 ? 0 : -ENOENT;
+}
+#endif
 
 /* ---- ls ---- */
 
@@ -654,8 +722,8 @@ static int end_stat(const end_t *e, udf_stat_t *st)
             return -errno;
         memset(st, 0, sizeof(*st));
         st->st_mode = s.st_mode;
-#ifdef _WIN32
-        st->st_mode &= ~022u;               /* Windows says rw for all */
+#ifdef DOS_PATHS
+        st->st_mode &= ~022u;               /* Windows and DOS say rw for all */
 #endif
         st->st_size = s.st_size;
         UDF_ST_SET_TIME(st, m, LOCAL_TIME(&s, m));
@@ -894,7 +962,7 @@ static const char *base_name(const char *p)
     static char b[PATH_MAX];
     snprintf(b, sizeof(b), "%s", p);
     size_t n = strlen(b);
-#ifdef _WIN32
+#ifdef DOS_PATHS
     /* C:\dir\file and C:file: the backslash and the drive's colon end a name too */
     for (char *c = b; *c; c++)
         if (*c == '\\')
@@ -1348,6 +1416,25 @@ static int cmd_info(int argc, char **argv)
     return failed;
 }
 
+#ifdef __DJGPP__
+static void say_drive(const char *name, const char *model)
+{
+    printf("%-6s %s\n", name, model);
+}
+
+/* MS-DOS: the drives udf26 reaches by itself */
+static int cmd_drives(int argc, char **argv)
+{
+    (void)argc, (void)argv;
+    if (!udf_dos_list(say_drive, NULL, 0)) {
+        printf("no CD, DVD or BD drive found: none on the IDE channels (ports 1F0h, 170h), and no ASPI manager\n"
+               "(a SCSI adapter's, or USBASPI.SYS for USB) in CONFIG.SYS, or none of its drives is one\n");
+        return 1;
+    }
+    return 0;
+}
+
+#endif
 /* ---- the name it is called with ---- */
 
 static const struct {
@@ -1355,6 +1442,9 @@ static const struct {
     int (*fn)(int, char **);
     const char *what;
 } cmds[] = {
+#ifdef __DJGPP__
+    { "drives", cmd_drives, "the CD, DVD and BD drives found (MS-DOS)" },
+#endif
     { "ls", cmd_ls, "list (-l -a -R -d -h)" },
     { "cat", cmd_cat, "write files to stdout" },
     { "cp", cmd_cp, "copy to or from a disc (-r -v)" },
@@ -1376,7 +1466,12 @@ static void usage(void)
            "       udf26-COMMAND ARGS (a symlink to udf26-tools)\n\n", UDF_VERSION);
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++)
         printf("  %-6s %s\n", cmds[i].name, cmds[i].what);
-#ifdef _WIN32
+#ifdef __DJGPP__
+    printf("\nA path on a disc: IDE0:\\PATH to IDE3:\\PATH (an ATAPI drive: first or second IDE channel,\n"
+           "master or slave), ASPI0:\\PATH... (a drive of an ASPI manager: SCSI, USB with USBASPI.SYS),\n"
+           "DISC.IMG:\\PATH (an image), or ::\\PATH for the drive of -d DRIVE or %%UDF26_DEVICE%% (default\n"
+           "the first drive found; udf26 drives lists them). Changes are written when the command ends.\n");
+#elif defined(_WIN32)
     printf("\nA path on a disc: E:\\PATH (the letter of a CD, DVD or BD drive), disc.img:\\PATH (an image),\n"
            "or ::\\PATH for the device of -d DEVICE or %%UDF26_DEVICE%% (default the first such drive).\n"
            "Changes are written when the command ends.\n");
@@ -1390,7 +1485,7 @@ int main(int argc, char **argv)
 {
     const char *b = strrchr(argv[0], '/');
     b = b ? b + 1 : argv[0];
-#ifdef _WIN32
+#ifdef DOS_PATHS
     /* C:\udf26\udf26-ls.exe is udf26-ls (a copy, or a link, of udf26-tools.exe) */
     static char prog[64];
     const char *bs = strrchr(b, '\\');
@@ -1403,6 +1498,11 @@ int main(int argc, char **argv)
     b = prog;
 #endif
     default_dev = getenv("UDF26_DEVICE");
+#ifdef __DJGPP__
+    static char first_drive[8];
+    if (!default_dev && udf_dos_list(NULL, first_drive, sizeof(first_drive)))
+        default_dev = first_drive;          /* the first CD, DVD or BD drive found */
+#endif
 #ifdef _WIN32
     static char first_cd[3];
     if (!default_dev)                       /* the first CD, DVD or BD drive */

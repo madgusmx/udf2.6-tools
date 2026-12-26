@@ -40,9 +40,9 @@
 
 #define UDF_FS_ROOT_INO 1
 
-/* A file's attributes: struct stat on Linux (what FUSE takes); on Windows,
- * whose struct stat lacks them, the POSIX fields UDF keeps. */
-#ifdef _WIN32
+/* A file's attributes: struct stat on Linux (what FUSE takes); on Windows
+ * and MS-DOS, whose struct stat lacks them, the POSIX fields UDF keeps. */
+#if defined(_WIN32) || defined(__DJGPP__)
 typedef struct udf_stat {
     uint64_t        st_dev, st_ino, st_rdev;
     uint32_t        st_mode, st_nlink;
@@ -52,7 +52,9 @@ typedef struct udf_stat {
     int32_t         st_blksize;
     struct timespec st_atim, st_mtim, st_ctim;
 } udf_stat_t;
+#ifdef _WIN32
 typedef int64_t blkcnt_t;
+#endif
 #else
 typedef struct stat udf_stat_t;
 #endif

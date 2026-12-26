@@ -17,7 +17,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__DJGPP__)
 #include <linux/cdrom.h>
 #endif
 
@@ -31,7 +31,15 @@
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 
-#ifndef _WIN32            /* Windows: SPTI, in src/win/spti.c */
+#ifdef __DJGPP__          /* MS-DOS: the drives of src/dos, through the callback */
+int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf,
+                size_t len, unsigned timeout_ms, uint8_t sense[3])
+{
+    if (udf_usbhost_fd(fd))
+        return udf_usbhost_cmd(cdb, cdb_len, dir, buf, len, timeout_ms, sense);
+    return -ENOTTY;             /* an image */
+}
+#elif !defined(_WIN32)    /* Windows: SPTI, in src/win/spti.c */
 /* Linux 2.4: SG_IO is for /dev/sgN only; what a drive's own node takes is the
  * CDROM_SEND_PACKET of the cdrom layer (IDE and SCSI drives alike). */
 static int packet_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len, unsigned timeout_ms,
