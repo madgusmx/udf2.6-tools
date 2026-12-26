@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Windows 95, 98 and ME: `udf26-tools.exe` writes write-once discs (a session
+  added to a DVD+R, read back on Linux). Its commands to the drive go through
+  `udf26.vxd` (new DeviceIoControl interface, `windows/9x/udf26ioc.h`); the
+  functions these systems lack are looked up at run time.
+- Windows 95, 98 and ME: threads were refused (no place for the thread id),
+  which made every disc open fail with "Not enough space".
+- Windows 95: `udf26.vxd` could be loaded twice; only the copy Windows finds
+  by name stays.
+- Windows: `udf26-tools add C:\dir ...` named the new folder `C:\dir` on the
+  disc; the last part of a Windows path is its name now.
 - **`udf-drive --reread` no longer loses a USB drive on Linux 2.4**: it took
   the drive out of the kernel to have the disc read anew, and usb-storage of
   2.4 does not take it back until it is unplugged. It now says to take the disc

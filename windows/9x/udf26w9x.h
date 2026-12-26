@@ -110,6 +110,7 @@ struct entry {                                  /* what a listing says of one en
 /* main.c */
 extern struct ilb ilb;
 extern struct vol *vols;
+int pkt_passthru(struct vol *v, const u8 *cdb, u32 n, int dir, u8 *buf, u32 len, u32 seconds, u32 *sense);
 void *zalloc(u32 bytes);
 void zfree(void *p);
 void enter(void);

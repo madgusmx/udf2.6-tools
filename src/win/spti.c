@@ -25,6 +25,8 @@ int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf
     sptd_sense_t s;
     DWORD got = 0;
 
+    if (udf_w9x_drive(fd) >= 0)                 /* Windows 9x: through udf26.vxd */
+        return udf_w9x_cmd(fd, cdb, cdb_len, dir, buf, len, timeout_ms, sense);
     if (cdb_len > 16)
         return -EINVAL;
     memset(&s, 0, sizeof(s));
@@ -66,6 +68,11 @@ int udf_win_classify(int fd, int *kind, uint64_t *bytes, unsigned *max_xfer_kb)
     DWORD got;
     *bytes = 0;
     *max_xfer_kb = 0;
+    if (udf_w9x_drive(fd) >= 0) {
+        *kind = UDF_WIN_OPTICAL;
+        *max_xfer_kb = 64;                      /* (what udf26.vxd takes at once) */
+        return 0;
+    }
 
     if (GetFileType(h) != FILE_TYPE_DISK)
         return -ENODEV;
@@ -113,6 +120,8 @@ int udf_win_classify(int fd, int *kind, uint64_t *bytes, unsigned *max_xfer_kb)
 
 int udf_win_sector_size(int fd)
 {
+    if (udf_w9x_drive(fd) >= 0)
+        return 2048;
     DISK_GEOMETRY g;
     DWORD got;
     if (DeviceIoControl(udf_win_handle(fd), IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &g, sizeof(g), &got, NULL))
@@ -136,6 +145,8 @@ uint32_t udf_win_default_block_size(const char *path)
 int udf_win_lock_volume(int fd)
 {
     /* Windows' own file system (udfs.sys, cdfs.sys) lets go of the disc */
+    if (udf_w9x_drive(fd) >= 0)
+        return 0;                               /* (udf26.vxd only reads a write-once disc) */
     HANDLE h = udf_win_handle(fd);
     DWORD got;
     if (!DeviceIoControl(h, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &got, NULL))
@@ -275,6 +286,10 @@ int udf_win_claim_disk(int fd)
 
 int udf_win_eject(int fd)
 {
+    if (udf_w9x_drive(fd) >= 0) {
+        static const uint8_t c[6] = { 0x1B, 0, 0, 0, 2, 0 };     /* START STOP UNIT: eject */
+        return udf_w9x_cmd(fd, c, 6, 0, NULL, 0, 30000, NULL);
+    }
     HANDLE h = udf_win_handle(fd);
     DWORD got;
     PREVENT_MEDIA_REMOVAL pmr = { FALSE };
@@ -285,6 +300,11 @@ int udf_win_eject(int fd)
 
 bool udf_win_present(int fd)
 {
+    if (udf_w9x_drive(fd) >= 0) {
+        static const uint8_t tur[6] = { 0 };
+        uint8_t s[3] = { 0 };
+        return udf_w9x_cmd(fd, tur, 6, 0, NULL, 0, 10000, s) != -ENODEV && s[1] != 0x3A;
+    }
     GET_LENGTH_INFORMATION li;
     DWORD got;
     return DeviceIoControl(udf_win_handle(fd), IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &li, sizeof(li), &got, NULL) &&
@@ -295,6 +315,15 @@ int udf_win_reread(int fd, uint64_t *bytes)
 {
     /* Windows sizes the disc anew when it is told to check it (the file
      * system was dismounted by the lock): the new size from the drive */
+    if (udf_w9x_drive(fd) >= 0) {             /* udf26.vxd mounts it again; the size from the drive */
+        static const uint8_t c[10] = { 0x25 };
+        uint8_t r[8];
+        udf_w9x_changed(fd);
+        if (udf_w9x_cmd(fd, c, 10, 1, r, 8, 10000, NULL))
+            return -EIO;
+        *bytes = ((uint64_t)r[0] << 24 | r[1] << 16 | r[2] << 8 | r[3]) * 2048 + 2048;
+        return 0;
+    }
     HANDLE h = udf_win_handle(fd);
     DWORD got;
     DeviceIoControl(h, IOCTL_STORAGE_CHECK_VERIFY, NULL, 0, NULL, 0, &got, NULL);

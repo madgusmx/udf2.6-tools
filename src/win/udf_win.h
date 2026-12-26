@@ -26,4 +26,18 @@ int udf_win_eject(int fd);
 bool udf_win_present(int fd);
 /* the disc sized anew after a format */
 int udf_win_reread(int fd, uint64_t *bytes);
+/* Windows 95, 98 and ME (src/win/w9x.c, 32-bit only): drives through udf26.vxd */
+#ifndef _WIN64
+bool udf_win_9x(void);
+int udf_w9x_drive(int fd);
+int udf_w9x_open(char letter, int flags);
+void udf_w9x_close(int fd);
+int udf_w9x_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len,
+                unsigned timeout_ms, uint8_t sense[3]);
+void udf_w9x_changed(int fd);
+#else
+static inline bool udf_win_9x(void) { return false; }
+static inline int udf_w9x_drive(int fd) { (void)fd; return -1; }
+#endif
+
 #endif

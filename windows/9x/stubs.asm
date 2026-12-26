@@ -107,6 +107,16 @@ _ms_now:
         rsvc    VXD_VMM, 03Fh           ; Get_System_Time
         ret
 
+        public _get_ddb                 ; void *get_ddb(const char name[8]): the loaded driver of that name
+_get_ddb:
+        push    edi
+        mov     edi, [esp+8]
+        xor     eax, eax                ; no device number
+        rsvc    VXD_VMM, 0146h          ; Get_DDB: ECX
+        mov     eax, ecx
+        pop     edi
+        ret
+
         public _vm_version              ; u32 vm_version(void): 400h, 40Ah, 45Ah
 _vm_version:
         rsvc    VXD_VMM, 0              ; Get_VMM_Version
