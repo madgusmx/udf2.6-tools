@@ -25,7 +25,6 @@ import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.Spinner;
@@ -72,7 +71,9 @@ public class MainActivity extends Activity {
     private long lastWritten, lastVerified, lastTick, verifyBase;
     private double rate, vrate;                 /* bytes per second written, read back; smoothed */
     private ArrayAdapter<String> volumeNames, rows;
-    private Button charset, unmount, format, unlock;
+    private Button unmount, unlock;
+    private Flow bar;
+    private boolean canCharset, canFormat;      /* the menu's Names and Format */
     private android.widget.ImageButton add, addFolder, newFolder;
     private final Runnable writeChanged = () -> runOnUiThread(this::writeChanged);
     private UsbDevice lastDrive;                /* the drive last seen: what Format formats */
@@ -97,7 +98,7 @@ public class MainActivity extends Activity {
 
     /* --- the screen --- */
 
-    private Button button(LinearLayout bar, int text, View.OnClickListener l) {
+    private Button button(ViewGroup bar, int text, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
@@ -107,7 +108,7 @@ public class MainActivity extends Activity {
     }
 
     /** A button with an icon; its name for accessibility, and shown on a long press. */
-    private android.widget.ImageButton icon(LinearLayout bar, int drawable, int name, View.OnClickListener l) {
+    private android.widget.ImageButton icon(ViewGroup bar, int drawable, int name, View.OnClickListener l) {
         android.widget.ImageButton b = new android.widget.ImageButton(this) {
             @Override
             public void setEnabled(boolean on) {
@@ -136,22 +137,18 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(16, 16, 16, 16);
 
-        LinearLayout bar = new LinearLayout(this);
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.addView(bar);
+        /* the buttons used most; the others in the menu (⋮); rows enough for them */
+        bar = new Flow(this);
         button(bar, R.string.open_image, v -> pickImage());
-        button(bar, R.string.new_image, v -> askNewImage());
         add = icon(bar, R.drawable.ic_add_files, R.string.add_files, v -> pickFiles());
         addFolder = icon(bar, R.drawable.ic_add_folder, R.string.add_folder, v -> pickFolder());
         newFolder = icon(bar, R.drawable.ic_new_folder, R.string.new_folder, v -> askNewFolder());
-        charset = button(bar, R.string.charset, v -> askCharset());
         unmount = button(bar, R.string.unmount, v -> unmountShown());
-        format = button(bar, R.string.format, v -> askFormat());
         Network.addButton(this, bar);
-        button(bar, R.string.adv_title, v -> Advanced.show(this, vol != null ? vol.mediaId : null, null));
         unlock = button(bar, R.string.unlock, v -> askUnlock());
         unlock.setVisibility(View.GONE);
-        root.addView(scroll);
+        root.addView(bar);
+        bar.setVisibility(barHidden(this) ? View.GONE : View.VISIBLE);
 
         volumes = new Spinner(this);
         volumeNames = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new ArrayList<>());
@@ -208,6 +205,52 @@ public class MainActivity extends Activity {
         writeChanged();
         lookForDrives();
         testImage();
+    }
+
+    /* --- the menu (⋮): what is used less; hiding the buttons --- */
+
+    private static final int M_NEW_IMAGE = 1, M_FORMAT = 2, M_NAMES = 3, M_ADVANCED = 4, M_BAR = 5;
+
+    static boolean barHidden(android.content.Context c) {
+        return c.getSharedPreferences("ui", MODE_PRIVATE).getBoolean("barHidden", false);
+    }
+
+    /** Hides or shows a screen's buttons (kept for the next time). */
+    static void toggleBar(Activity a, View bar) {
+        boolean hide = !barHidden(a);
+        a.getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("barHidden", hide).apply();
+        bar.setVisibility(hide ? View.GONE : View.VISIBLE);
+        a.invalidateOptionsMenu();
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(android.view.Menu m) {
+        m.add(0, M_NEW_IMAGE, 0, R.string.new_image);
+        m.add(0, M_FORMAT, 0, R.string.format);
+        m.add(0, M_NAMES, 0, R.string.charset);
+        m.add(0, M_ADVANCED, 0, R.string.adv_title);
+        m.add(0, M_BAR, 0, R.string.hide_buttons);
+        return true;
+    }
+
+    @Override
+    public boolean onPrepareOptionsMenu(android.view.Menu m) {
+        m.findItem(M_FORMAT).setEnabled(canFormat);
+        m.findItem(M_NAMES).setEnabled(canCharset);
+        m.findItem(M_BAR).setTitle(barHidden(this) ? R.string.show_buttons : R.string.hide_buttons);
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(android.view.MenuItem i) {
+        switch (i.getItemId()) {
+        case M_NEW_IMAGE: askNewImage(); return true;
+        case M_FORMAT: askFormat(); return true;
+        case M_NAMES: askCharset(); return true;
+        case M_ADVANCED: Advanced.show(this, vol != null ? vol.mediaId : null, null); return true;
+        case M_BAR: toggleBar(this, bar); return true;
+        default: return super.onOptionsItemSelected(i);
+        }
     }
 
     @Override
@@ -313,9 +356,10 @@ public class MainActivity extends Activity {
         add.setEnabled(w);
         addFolder.setEnabled(w);
         newFolder.setEnabled(w);
-        charset.setEnabled(v != null && v.isIso());
+        canCharset = v != null && v.isIso();
         unmount.setEnabled(v != null);
-        format.setEnabled(lastDrive != null);
+        canFormat = lastDrive != null;
+        invalidateOptionsMenu();
         if (v == null) {
             path.setText(R.string.nothing_mounted);
             rows.clear();
@@ -377,7 +421,10 @@ public class MainActivity extends Activity {
 
     private void mount(final UsbDevice d) {
         lastDrive = d;
-        runOnUiThread(() -> format.setEnabled(true));
+        runOnUiThread(() -> {
+            canFormat = true;
+            invalidateOptionsMenu();
+        });
         if (getIntent().getBooleanExtra("format", false)) {           /* (tests) */
             getIntent().removeExtra("format");
             String fp = getIntent().getStringExtra("fmtpass");
