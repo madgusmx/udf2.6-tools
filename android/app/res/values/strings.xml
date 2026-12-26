@@ -6,6 +6,15 @@
     <string name="new_folder">New folder</string>
     <string name="add_folder">Add folder</string>
     <string name="up">Up one folder</string>
+    <string name="copy_to_phone">Copy to the phone…</string>
+    <string name="move_to_phone">Move to the phone…</string>
+    <string name="moved_n">Moved %1$d file(s) to the phone: %2$s</string>
+    <string name="not_all_copied">%1$s did not all come: it stays on the disc</string>
+    <string name="pick_none">Pick none</string>
+    <string name="n_picked">%1$d picked</string>
+    <string name="trash_move">Move to the trash (/.trash)</string>
+    <string name="delete_for_good">Delete for good</string>
+    <string name="trash_done">%1$s: in /.trash now.</string>
     <string name="hide_buttons">Hide the buttons</string>
     <string name="show_buttons">Show the buttons</string>
     <string name="charset">Names</string>

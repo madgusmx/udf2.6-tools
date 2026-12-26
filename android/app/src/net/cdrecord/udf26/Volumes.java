@@ -481,6 +481,39 @@ public final class Volumes {
         return Udf.remove(v.fs, parent, e.name, e.isDirectory());
     }
 
+    public static final String TRASH = ".trash";
+
+    /** A name for NAME in the trash that is not taken there: NAME, then "NAME (2)", ... */
+    static String freeName(java.util.Set<String> taken, String name) {
+        if (!taken.contains(name))
+            return name;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 2; ; i++)
+            if (!taken.contains(base + " (" + i + ")" + ext))
+                return base + " (" + i + ")" + ext;
+    }
+
+    /** Moves NAME from folder DIR to /.trash (made if missing): 0 or -errno. */
+    public static int trash(Volume v, String dir, String name) {
+        synchronized (v) {
+            long parent = dirIno(v, dir), root = dirIno(v, "");
+            if (parent < 0 || root < 0)
+                return -2;
+            Udf.Entry t = Udf.find(v.fs, root, TRASH);
+            if (t == null)
+                t = Udf.mkdir(v.fs, root, TRASH);
+            if (t == null || !t.isDirectory())
+                return -20;                 /* (ENOTDIR) */
+            java.util.Set<String> taken = new java.util.HashSet<>();
+            Udf.Entry[] l = Udf.entries(v.fs, t.ino);
+            if (l != null)
+                for (Udf.Entry e : l)
+                    taken.add(e.name);
+            return Udf.rename(v.fs, parent, name, t.ino, freeName(taken, name));
+        }
+    }
+
     /** Removes NAME from folder DIR: a file or a link, or a folder and all in it. */
     public static int delete(Volume v, String dir, String name) {
         synchronized (v) {

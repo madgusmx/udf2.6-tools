@@ -46,7 +46,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String TAG = "udf26";
     private static final String ACTION_PERMISSION = "net.cdrecord.udf26.USB_PERMISSION";
-    private static final int PICK_IMAGE = 1, PICK_FILES = 2, SAVE_FILE = 3, NEW_IMAGE = 4, PICK_FOLDER = 5;
+    private static final int PICK_IMAGE = 1, PICK_FILES = 2, SAVE_FILE = 3, NEW_IMAGE = 4, PICK_FOLDER = 5, TO_PHONE = 6;
 
     private UsbManager usb;
     /* One worker for the whole app, not one per activity: Android recreates the
@@ -71,6 +71,8 @@ public class MainActivity extends Activity {
     private long lastWritten, lastVerified, lastTick, verifyBase;
     private double rate, vrate;                 /* bytes per second written, read back; smoothed */
     private ArrayAdapter<String> volumeNames, rows;
+    private final Picks picks = new Picks(this::picked);
+    private android.widget.ImageButton pCopy, pMove, pRename, pDelete, pClear;
     private Button unmount, unlock;
     private Flow bar;
     private boolean canCharset, canFormat;      /* the menu's Names and Format */
@@ -147,12 +149,23 @@ public class MainActivity extends Activity {
         add = icon(bar, R.drawable.ic_add_files, R.string.add_files, v -> pickFiles());
         addFolder = icon(bar, R.drawable.ic_add_folder, R.string.add_folder, v -> pickFolder());
         newFolder = icon(bar, R.drawable.ic_new_folder, R.string.new_folder, v -> askNewFolder());
+        /* what was picked (a long press on a row): shown only then */
+        pCopy = icon(bar, R.drawable.ic_copy_phone, R.string.copy_to_phone, v -> toPhone(false));
+        pMove = icon(bar, R.drawable.ic_move_phone, R.string.move_to_phone, v -> toPhone(true));
+        pRename = icon(bar, R.drawable.ic_rename, R.string.rename, v -> {
+            List<Volumes.Item> l = pickedItems();
+            if (l.size() == 1)
+                askRename(l.get(0));
+        });
+        pDelete = icon(bar, R.drawable.ic_delete, R.string.delete, v -> askDelete(pickedItems()));
+        pClear = icon(bar, R.drawable.ic_clear, R.string.pick_none, v -> picks.clear());
         unmount = button(bar, R.string.unmount, v -> unmountShown());
         Network.addButton(this, bar);
         unlock = button(bar, R.string.unlock, v -> askUnlock());
         unlock.setVisibility(View.GONE);
         root.addView(bar);
         bar.setVisibility(barHidden(this) ? View.GONE : View.VISIBLE);
+        picked();
 
         volumes = new Spinner(this);
         volumeNames = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new ArrayList<>());
@@ -178,11 +191,16 @@ public class MainActivity extends Activity {
         root.addView(path);
 
         ListView list = new ListView(this);
-        rows = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+        rows = picks.adapter(this);
         list.setAdapter(rows);
-        list.setOnItemClickListener((p, v, pos, id) -> open(pos));
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            if (picks.any())
+                picks.toggle(pos);
+            else
+                open(pos);
+        });
         list.setOnItemLongClickListener((p, v, pos, id) -> {
-            menu(pos);
+            picks.toggle(pos);
             return true;
         });
         root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -279,6 +297,10 @@ public class MainActivity extends Activity {
     private Object backCallback;
 
     private void up() {
+        if (picks.any()) {
+            picks.clear();
+            return;
+        }
         int s = dir.lastIndexOf('/');
         dir = s < 0 ? "" : dir.substring(0, s);
         load();
@@ -301,7 +323,7 @@ public class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {                       /* (before Android 13) */
-        if (vol != null && !dir.isEmpty())
+        if (picks.any() || (vol != null && !dir.isEmpty()))
             up();
         else
             super.onBackPressed();
@@ -355,6 +377,7 @@ public class MainActivity extends Activity {
     private void load() {
         final Volumes.Volume v = vol;
         final String d = dir;
+        picks.clear();
         backWanted(v != null && !d.isEmpty());
         upButton.setEnabled(v != null && !d.isEmpty());
         boolean w = v != null && v.writable;
@@ -1109,29 +1132,123 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void menu(final int pos) {
-        if (pos >= items.length)
+    /** The icons for what is picked: shown while something is; the bar if it was hidden, too. */
+    private void picked() {
+        boolean any = picks.any(), w = vol != null && vol.writable;
+        int vis = any ? View.VISIBLE : View.GONE;
+        for (View b : new View[] { pCopy, pMove, pRename, pDelete, pClear })
+            b.setVisibility(vis);
+        pMove.setEnabled(w);
+        pDelete.setEnabled(w);
+        pRename.setEnabled(w && picks.count() == 1);
+        if (any)
+            bar.setVisibility(View.VISIBLE);
+        else if (barHidden(this))
+            bar.setVisibility(View.GONE);
+        backWanted(any || (vol != null && !dir.isEmpty()));
+    }
+
+    private List<Volumes.Item> pickedItems() {
+        List<Volumes.Item> l = new ArrayList<>();
+        for (int i : picks.all())
+            if (i < items.length)
+                l.add(items[i]);
+        return l;
+    }
+
+    private boolean moving;
+    private List<Volumes.Item> sending = new ArrayList<>();
+
+    private void toPhone(boolean move) {
+        sending = pickedItems();
+        if (sending.isEmpty())
             return;
-        final Volumes.Item x = items[pos];
-        List<String> l = new ArrayList<>();
-        if (x.target != null && !x.isDirectory())
-            l.add(getString(R.string.copy_out));
-        if (vol.writable) {
-            l.add(getString(R.string.rename));
-            l.add(getString(R.string.delete));
+        moving = move;
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), TO_PHONE);
+    }
+
+    /** XS (files, or folders and all in them) into the phone's folder TREE; moved: then off the
+     * disc, each only once all of it came. */
+    private void toPhone(final List<Volumes.Item> xs, final Uri tree, final boolean move) {
+        final Volumes.Volume v = vol;
+        final String d = dir;
+        work.execute(() -> {
+            byte[] b = new byte[1 << 20];
+            long[] bytes = { 0 };
+            int[] files = { 0 };
+            long t0 = System.nanoTime();
+            String at = "";
+            try {
+                Uri top = PhoneDocs.top(tree);
+                for (Volumes.Item x : xs) {
+                    at = x.name;
+                    if (x.target == null)
+                        continue;               /* (a broken link) */
+                    toPhone(v, x.target, x.name, top, b, bytes, files);
+                    if (move) {
+                        int err = Volumes.delete(v, d, x.name);
+                        if (err < 0)
+                            throw new java.io.IOException(Udf.error(err));
+                    }
+                }
+                if (move) {
+                    int err;
+                    synchronized (v) {
+                        err = Udf.sync(v.fs);
+                    }
+                    if (err < 0)
+                        throw new java.io.IOException(Udf.error(err));
+                }
+                say(getString(move ? R.string.moved_n : R.string.copied_n, files[0], speed(bytes[0], t0)));
+            } catch (Exception e) {
+                say(getString(R.string.copy_failed, at, e.getMessage()));
+            } finally {
+                runOnUiThread(this::load);
+            }
+        });
+    }
+
+    private void toPhone(Volumes.Volume v, Udf.Entry e, String name, Uri parent, byte[] b, long[] bytes, int[] files)
+            throws java.io.IOException {
+        if (e.isDirectory()) {
+            Uri here = PhoneDocs.mkdir(this, parent, name);
+            Udf.Entry[] l;
+            synchronized (v) {
+                l = Udf.entries(v.fs, e.ino);
+            }
+            if (l != null)
+                for (Udf.Entry c : l)
+                    toPhone(v, c, c.name, here, b, bytes, files);
+            return;
         }
-        if (l.isEmpty())
-            return;
-        final String[] it = l.toArray(new String[0]);
-        new AlertDialog.Builder(this).setTitle(x.name).setItems(it, (d, which) -> {
-            String s = it[which];
-            if (s.equals(getString(R.string.copy_out)))
-                saveAs(x);
-            else if (s.equals(getString(R.string.rename)))
-                askRename(x);
-            else
-                askDelete(x);
-        }).show();
+        Uri to = PhoneDocs.file(this, parent, name);
+        long off = 0;
+        synchronized (v) {
+            Udf.open(v.fs, e.ino);
+        }
+        try (OutputStream out = getContentResolver().openOutputStream(to)) {
+            for (;;) {
+                int n;
+                synchronized (v) {
+                    n = Udf.read(v.fs, e.ino, b, off, b.length);
+                }
+                if (n < 0)
+                    throw new java.io.IOException(name + ": " + Udf.error(n));
+                if (n == 0)
+                    break;
+                out.write(b, 0, n);
+                off += n;
+                bytes[0] += n;
+                say(getString(R.string.copying, name, Formatter.formatFileSize(this, off)));
+            }
+        } finally {
+            synchronized (v) {
+                Udf.release(v.fs, e.ino);
+            }
+        }
+        if (off != e.size)                      /* (a move takes it off the disc only if all came) */
+            throw new java.io.IOException(getString(R.string.not_all_copied, name));
+        files[0]++;
     }
 
     private void saveAs(Volumes.Item x) {
@@ -1389,15 +1506,56 @@ public class MainActivity extends Activity {
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
-    private void askDelete(final Volumes.Item x) {
-        new AlertDialog.Builder(this).setTitle(x.name).setMessage(R.string.delete_ask)
-                .setPositiveButton(R.string.delete, (d, w) -> {
+    /** To the trash (/.trash), or for good; in the trash itself only for good. */
+    private void askDelete(final List<Volumes.Item> xs) {
+        if (xs.isEmpty())
+            return;
+        if (dir.equals(Volumes.TRASH) || dir.startsWith(Volumes.TRASH + "/")) {
+            askDeleteForGood(xs);
+            return;
+        }
+        String[] how = { getString(R.string.trash_move), getString(R.string.delete_for_good) };
+        new AlertDialog.Builder(this).setTitle(title(xs)).setItems(how, (d, w) -> {
+            if (w == 1) {
+                askDeleteForGood(xs);
+                return;
+            }
+            final Volumes.Volume v = vol;
+            final String p = dir;
+            work.execute(() -> {
+                String err = null;
+                for (Volumes.Item x : xs) {
+                    int e = Volumes.trash(v, p, x.name);
+                    if (e < 0)
+                        err = x.name + ": " + Udf.error(e);
+                }
+                synchronized (v) {
+                    Udf.sync(v.fs);
+                }
+                say(err != null ? err : getString(R.string.trash_done, title(xs)));
+                runOnUiThread(this::load);
+            });
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private String title(List<Volumes.Item> xs) {
+        return xs.size() == 1 ? xs.get(0).name : getString(R.string.n_picked, xs.size());
+    }
+
+    private void askDeleteForGood(final List<Volumes.Item> xs) {
+        new AlertDialog.Builder(this).setTitle(title(xs)).setMessage(R.string.delete_ask)
+                .setPositiveButton(R.string.delete_for_good, (d, w) -> {
                     final Volumes.Volume v = vol;
                     final String p = dir;
                     work.execute(() -> {
-                        int err = Volumes.delete(v, p, x.name);
-                        if (err < 0)
-                            say(Udf.error(err));
+                        for (Volumes.Item x : xs) {
+                            int err = Volumes.delete(v, p, x.name);
+                            if (err < 0)
+                                say(x.name + ": " + Udf.error(err));
+                        }
+                        synchronized (v) {
+                            Udf.sync(v.fs);
+                        }
                         runOnUiThread(this::load);
                     });
                 }).setNegativeButton(android.R.string.cancel, null).show();
@@ -1438,6 +1596,8 @@ public class MainActivity extends Activity {
                 copyIn(l);
         } else if (req == PICK_FOLDER && data.getData() != null) {
             copyFolderIn(data.getData());
+        } else if (req == TO_PHONE && data.getData() != null && !sending.isEmpty()) {
+            toPhone(sending, data.getData(), moving);
         } else if (req == SAVE_FILE && data.getData() != null && saving != null) {
             copyOut(saving, data.getData());
         }
