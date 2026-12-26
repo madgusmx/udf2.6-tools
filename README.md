@@ -272,6 +272,9 @@ module and `fsck.udf26`:
 
 ✅ passed with a real disc: `udf26fs`, the kernel module and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the kernel driver (the Linux module, `udf26.sys` on 32-bit Windows, or `udf26.vxd` on Windows 95, 98 and ME) and `fsck.udf26`; there is no `udf26fs` there, so it only reads · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it. · 📱 passed with the Android app (formatted or written, closed, read back on Linux by the kernel and `fsck.udf26`).
 
+MS-DOS has not been tried with real drives yet (🔜 in every column): only
+on images and on a CD in an emulated IDE drive (see the table above).
+
 The ❌: on Linux 2.6.4 to 2.6.11 (Debian 3.1, SuSE 9.1 and 9.3) the kernel
 reports a read error near the start of a DVD-RAM, outside what the test
 writes, which reads back the same. (DVD+RW passes there: the error seen on it
