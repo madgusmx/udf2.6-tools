@@ -291,10 +291,10 @@ came from a worn disc.)
 CD-R on Linux 2.4 (SuSE 9.0 to 7.3) and 2.6.4 to 2.6.11: the kernel module
 does not find the volume on a CD-R of many sessions in a drive that gives a
 wrong size for it, which newer kernels read; there `udf26-tools` reads and
-writes that disc (🔧). **Before 0.5.27, do not use a CD-R of several
+writes that disc (🔧). **Before 0.5.28, do not use a CD-R of several
 sessions on SuSE 7.3:** a read in the gap between two sessions never came
 back from its USB driver (Linux 2.4.10), and the drive stayed hung until a
-restart; from 0.5.27 the gaps are never read.
+restart; from 0.5.28 the gaps are never read.
 
 The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
 real BD drive passed through to it, Windows ME stops as soon as the drive
@@ -312,7 +312,7 @@ BD-RE). It has not been tried with a BD drive on IDE or SATA, the kind these
 systems were used with, yet.
 
 (The drive on USB that was gone after a session on Linux 2.4 came from
-`udf-drive --reread`, fixed in 0.5.27.)
+`udf-drive --reread`, fixed in 0.5.28.)
 
 BD-R, DVD-R, DVD+R and CD-R are written by `udf26fs`; the kernel module only
 reads them. Where there is no FUSE for it (SuSE 9.3 and older, Debian 3.1),
