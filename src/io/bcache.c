@@ -700,7 +700,10 @@ int udf_bc_read(udf_bcache_t *bc, uint64_t lba, uint32_t count, void *buf)
         }
         pthread_mutex_unlock(&bc->mu);
         if (ra) {
-            err = udf_dev_read(bc->dev, lba + i, j - i + ra, rabuf);
+            /* one try and no message: the read-ahead may run past the end of what is written
+             * (into the gap between two sessions, which the drive refuses); what was asked
+             * for is read again below, the usual way, if it fails */
+            err = udf_dev_read_once(bc->dev, lba + i, j - i + ra, rabuf);
             if (!err)
                 memcpy(out + (size_t)i * bc->bs, rabuf, (size_t)(j - i) * bc->bs);
             else {
