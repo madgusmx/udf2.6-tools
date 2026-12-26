@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The read-ahead on optical discs is one try with no message: past the end of a session (the gap the drive refuses) it no longer prints a read error; what was asked for is read as before.
 - Android: **Add folder**, a folder with all in it (its subfolders too), on
   discs and images; the app installs on phones and tablets without USB OTG too
   (images; USB drives where there is OTG).
