@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Android: **Add folder**, a folder with all in it (its subfolders too), on
+  discs and images; the app installs on phones and tablets without USB OTG too
+  (images; USB drives where there is OTG).
 - `udf26-tools` opens encrypted discs: the passphrase from `$UDF26_KEY_FILE`
   or asked at the terminal.
 - **MS-DOS**: `UDF26.EXE` (with `CWSDPMI.EXE`) reads and writes UDF discs

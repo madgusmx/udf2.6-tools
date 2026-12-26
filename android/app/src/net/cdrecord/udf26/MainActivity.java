@@ -47,7 +47,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String TAG = "udf26";
     private static final String ACTION_PERMISSION = "net.cdrecord.udf26.USB_PERMISSION";
-    private static final int PICK_IMAGE = 1, PICK_FILES = 2, SAVE_FILE = 3, NEW_IMAGE = 4;
+    private static final int PICK_IMAGE = 1, PICK_FILES = 2, SAVE_FILE = 3, NEW_IMAGE = 4, PICK_FOLDER = 5;
 
     private UsbManager usb;
     /* One worker for the whole app, not one per activity: Android recreates the
@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
     private long lastWritten, lastVerified, lastTick, verifyBase;
     private double rate, vrate;                 /* bytes per second written, read back; smoothed */
     private ArrayAdapter<String> volumeNames, rows;
-    private Button add, newFolder, charset, unmount, format, unlock;
+    private Button add, addFolder, newFolder, charset, unmount, format, unlock;
     private final Runnable writeChanged = () -> runOnUiThread(this::writeChanged);
     private UsbDevice lastDrive;                /* the drive last seen: what Format formats */
 
@@ -123,10 +123,12 @@ public class MainActivity extends Activity {
         button(bar, R.string.open_image, v -> pickImage());
         button(bar, R.string.new_image, v -> askNewImage());
         add = button(bar, R.string.add_files, v -> pickFiles());
+        addFolder = button(bar, R.string.add_folder, v -> pickFolder());
         newFolder = button(bar, R.string.new_folder, v -> askNewFolder());
         charset = button(bar, R.string.charset, v -> askCharset());
         unmount = button(bar, R.string.unmount, v -> unmountShown());
         format = button(bar, R.string.format, v -> askFormat());
+        Network.addButton(this, bar);
         button(bar, R.string.adv_title, v -> Advanced.show(this, vol != null ? vol.mediaId : null, null));
         unlock = button(bar, R.string.unlock, v -> askUnlock());
         unlock.setVisibility(View.GONE);
@@ -290,6 +292,7 @@ public class MainActivity extends Activity {
         backWanted(v != null && !d.isEmpty());
         boolean w = v != null && v.writable;
         add.setEnabled(w);
+        addFolder.setEnabled(w);
         newFolder.setEnabled(w);
         charset.setEnabled(v != null && v.isIso());
         unmount.setEnabled(v != null);
@@ -1167,6 +1170,109 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void pickFolder() {
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER);
+    }
+
+    /** A folder the user picked, with all in it, into the folder shown. */
+    private void copyFolderIn(final Uri tree) {
+        final Volumes.Volume v = vol;
+        final String d = dir;
+        if (v == null)
+            return;
+        work.execute(() -> {
+            byte[] b = new byte[1 << 20];
+            long t0 = System.nanoTime();
+            long[] total = { 0 };
+            int[] done = { 0 };
+            String root = android.provider.DocumentsContract.getTreeDocumentId(tree);
+            String top = displayName(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, root));
+            long ino;
+            synchronized (v) {
+                ino = Volumes.dirIno(v, d);
+            }
+            if (ino >= 0)
+                copyTree(v, ino, tree, root, top, b, total, done);
+            say(getString(R.string.writing_disc));
+            int err;
+            synchronized (v) {
+                err = Udf.sync(v.fs);
+            }
+            say(err < 0 ? getString(R.string.copy_failed, "", Udf.error(err))
+                        : getString(R.string.copied_n, done[0], speed(total[0], t0)));
+            runOnUiThread(this::load);
+        });
+    }
+
+    /* the folder ID of TREE as NAME in the folder PARENT (made, or the one there), then what is in it */
+    private void copyTree(Volumes.Volume v, long parent, Uri tree, String id, String name, byte[] b, long[] total,
+                          int[] done) {
+        Udf.Entry e;
+        synchronized (v) {
+            e = Udf.find(v.fs, parent, name);
+            if (e == null)
+                e = Udf.mkdir(v.fs, parent, name);
+        }
+        if (e == null) {
+            say(getString(R.string.cannot_create, name));
+            return;
+        }
+        Uri kids = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
+        String[] cols = { android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                          android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                          android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE };
+        try (Cursor c = getContentResolver().query(kids, cols, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String kid = c.getString(0), n = c.getString(1);
+                if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2)))
+                    copyTree(v, e.ino, tree, kid, n, b, total, done);
+                else if (copyOne(v, e.ino, android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, kid), n,
+                                 b, total))
+                    done[0]++;
+            }
+        } catch (Exception x) {
+            say(getString(R.string.copy_failed, name, x.getMessage()));
+        }
+    }
+
+    /* one file into the folder PARENT; false if not copied (said why) */
+    private boolean copyOne(Volumes.Volume v, long parent, Uri u, String name, byte[] b, long[] total) {
+        Udf.Entry f;
+        synchronized (v) {
+            f = Udf.find(v.fs, parent, name) != null ? null : Udf.createFile(v.fs, parent, name);
+        }
+        if (f == null) {
+            say(getString(R.string.cannot_create, name));
+            return false;
+        }
+        synchronized (v) {
+            Udf.open(v.fs, f.ino);
+        }
+        try (InputStream in = getContentResolver().openInputStream(u)) {
+            long off = 0;
+            int n;
+            while ((n = in.read(b)) > 0) {
+                int r;
+                synchronized (v) {
+                    r = Udf.write(v.fs, f.ino, b, off, n);
+                }
+                if (r != n)
+                    throw new java.io.IOException(r < 0 ? Udf.error(r) : "short write");
+                off += n;
+                total[0] += n;
+                say(getString(R.string.copying, name, Formatter.formatFileSize(this, off)));
+            }
+            return true;
+        } catch (Exception e) {
+            say(getString(R.string.copy_failed, name, e.getMessage()));
+            return false;
+        } finally {
+            synchronized (v) {
+                Udf.release(v.fs, f.ino);
+            }
+        }
+    }
+
     private void askNewFolder() {
         final EditText name = new EditText(this);
         name.setSingleLine(true);               /* (Enter must not put a line break in the name) */
@@ -1259,6 +1365,8 @@ public class MainActivity extends Activity {
                 l.add(data.getData());
             if (!l.isEmpty())
                 copyIn(l);
+        } else if (req == PICK_FOLDER && data.getData() != null) {
+            copyFolderIn(data.getData());
         } else if (req == SAVE_FILE && data.getData() != null && saving != null) {
             copyOut(saving, data.getData());
         }

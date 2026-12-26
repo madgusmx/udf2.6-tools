@@ -2,7 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="net.cdrecord.udf26" android:versionCode="1" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="36" />
-    <uses-feature android:name="android.hardware.usb.host" android:required="true" />
+    <!-- not required: without USB OTG the app still opens and makes image files -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <!-- kept running while something is mounted (KeepAlive) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />

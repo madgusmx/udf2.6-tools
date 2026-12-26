@@ -21,8 +21,11 @@ android {
     sourceSets {
         main {
             manifest.srcFile new File(top, 'build/android-play/AndroidManifest.xml')
-            java.srcDirs = [new File(top, 'android/app/src'), 'src']
-            res.srcDirs = [new File(top, 'android/app/res')]
+            // the drive on the network: a part kept out of this repository, where there is one
+            def net = new File(top, 'private/android')
+            java.srcDirs = [new File(top, 'android/app/src'), 'src',
+                            net.isDirectory() ? new File(net, 'src') : new File(top, 'android/app/src-nonet')]
+            res.srcDirs = [new File(top, 'android/app/res')] + (net.isDirectory() ? [new File(net, 'res')] : [])
             jniLibs.srcDirs = [new File(top, 'build/android/lib')]
         }
     }
