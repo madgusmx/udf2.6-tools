@@ -623,6 +623,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
             /* what was recorded last: in the open track, or (the track still
              * empty) the end of the previous session, as READ CAPACITY says */
             dev->last_recorded = m->next_writable > m->track_start ? m->next_writable : m->capacity;
+            dev->ngaps = m->track > 1 ? (unsigned)udf_mmc_track_gaps(fd, m->track, dev->gaps, 99) : 0;
             if (!read_only && m->writable && (m->profile == MMC_PROF_DVD_R || m->profile == MMC_PROF_DVD_R_DL)) {
                 /* a DVD-R drive without lossless linking skips a linking
                  * block (one ECC block) when it starts again after it
@@ -1090,6 +1091,26 @@ static bool unrecorded_sense(const udf_dev_t *dev)
     return (dev->last_sense[0] == 5 && dev->last_sense[1] == 0x21) || dev->last_sense[0] == 8;
 }
 
+/* Blocks [lba, lba + count) that start in a gap between sessions: how many
+ * of them are gap (0: lba is not in one; *run: how many from lba are
+ * outside any gap, when it is not) */
+static uint32_t in_gap(const udf_dev_t *dev, uint64_t lba, uint32_t count, uint32_t *run)
+{
+    uint64_t at = lba + dev->crypt_off;
+    *run = count;
+    for (unsigned i = 0; i < dev->ngaps; i++) {
+        uint64_t s = dev->gaps[i][0], e = dev->gaps[i][1];
+        if (at >= s && at < e)
+            return e - at < count ? (uint32_t)(e - at) : count;
+        if (s > at && s - at < *run)
+            *run = (uint32_t)(s - at);
+    }
+    return 0;
+}
+
+static int seq_read(udf_dev_t *dev, uint64_t lba, uint32_t count, uint8_t *p);
+static int seq_write(udf_dev_t *dev, uint64_t lba, uint32_t count, uint8_t *p, uint64_t end);
+
 static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, uint8_t *p)
 {
     uint64_t end = atomic_load(&dev->seq_end), jump = atomic_load(&dev->nwa_jump);
@@ -1131,26 +1152,36 @@ static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
         uint32_t have = lba >= end ? 0 : (uint32_t)(end - lba < count ? end - lba : count);
         if (have < count)
             memset(p + (size_t)have * dev->block_size, 0, (size_t)(count - have) * dev->block_size);
-        if (!have)
-            return 0;
+        /* the gaps between sessions (run-out, lead-out, lead-in) read as
+         * zeros without asking: Linux 2.4.10's usb-storage never comes
+         * back from a read that starts there */
+        int err = 0;
+        while (have && !err) {
+            uint32_t run, g = in_gap(dev, lba, have, &run);
+            if (g)
+                memset(p, 0, (size_t)g * dev->block_size);
+            else
+                err = seq_read(dev, lba, run, p);
+            uint32_t n = g ? g : run;
+            lba += n, p += (size_t)n * dev->block_size, have -= n;
+        }
+        return err;
+    }
+    return seq_write(dev, lba, count, p, end);
+}
+
+/* a recorded run of a write-once disc (no gap between sessions in it) */
+static int seq_read(udf_dev_t *dev, uint64_t lba, uint32_t have, uint8_t *p)
+{
+    {
         int err = raw_xfer(dev, false, lba, have, p);
         if (err && dev->write_once && dev->have_mmc && unrecorded_sense(dev)) {
             /* a write-once disc has unreadable link blocks between recorded
              * runs (and before the next writable address): those read as
              * zeros, any other error stays an error */
             err = 0;
-            /* blocks past what the drive says it reads (the link and run-out
-             * blocks a CD-R packet leaves before the next writable address)
-             * are not asked for: Linux 2.4.10's usb-storage never comes back
-             * from a read there */
-            uint64_t cap = dev->fd >= 0 ? udf_mmc_capacity(dev->fd) : 0;
-            cap = cap > dev->crypt_off ? cap - dev->crypt_off : 0;
             for (uint32_t i = 0; i < have && !err; i++) {
                 uint8_t *q = p + (size_t)i * dev->block_size;
-                if (cap && lba + i >= cap) {
-                    memset(q, 0, dev->block_size);
-                    continue;
-                }
                 err = raw_xfer(dev, false, lba + i, 1, q);
                 if (err && unrecorded_sense(dev)) {
                     memset(q, 0, dev->block_size);
@@ -1160,6 +1191,10 @@ static int seq_xfer(udf_dev_t *dev, bool write, uint64_t lba, uint32_t count, ui
         }
         return err;
     }
+}
+
+static int seq_write(udf_dev_t *dev, uint64_t lba, uint32_t count, uint8_t *p, uint64_t end)
+{
     if (lba > end && dev->write_once && dev->have_mmc) {
         /* the gap may be where the drive already put a linking block: then
          * it continues after it, and those blocks stay unrecorded (they

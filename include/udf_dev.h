@@ -68,6 +68,8 @@ typedef struct udf_dev {
     bool            write_once;     /* written in order, never rewritten: DVD-R, DVD+R, BD-R (or an image of one) */
     uint64_t        last_recorded;  /* write-once disc: last readable recorded block + 1; 0 = unknown */
     uint64_t        session_start;  /* write-once disc: first block of the open session */
+    uint32_t        gaps[99][2];    /* write-once disc: gaps between sessions [start, end), never read */
+    unsigned        ngaps;
     uint32_t        link_gap;       /* write-once disc: blocks left free after each commit, where the
                                        drive may put a linking block when it stops writing (DVD-R: 16) */
     bool            link_said;
