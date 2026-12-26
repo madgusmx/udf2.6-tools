@@ -544,6 +544,10 @@ first word: `UDF26 ls -l IDE2:\DATA`, `UDF26 add C:\PHOTOS IDE2:\`,
   `CONFIG.SYS` (SCSI adapters, some parallel-port and USB drivers).
 - An image file is a path like any other: `UDF26 ls DISC.IMG:\`.
 - With no device given, it uses `UDF26_DEVICE`, or else the first drive found.
+- `UDF26 format IDE2` makes a new UDF volume, with the options of
+  `mkudf26` (`-l LABEL`, `-r 2.01`, `-w` for a write-once disc, `--encrypt`):
+  `UDF26 format -l PHOTOS IDE2`, or `UDF26 format DISC.IMG 8192` for a new
+  image of 8192 blocks. It erases the disc, so the drive must always be named.
 
 Things to know on DOS:
 

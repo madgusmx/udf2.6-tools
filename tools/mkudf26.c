@@ -256,11 +256,13 @@ static int set_aside(const char *path, const udf_mkfs_layout_t *L, const udf_sur
 /* a BD-RE whose spare areas were removed: eject it (or, with --noeject,
  * make the kernel read it anew) once mkudf26 is done with it, also on error */
 static bool g_noeject;
+#if !defined(UDF_MKUDF26_ENTRY) || defined(__DJGPP__)
 static const char *g_spare_path;
 static void spare_done(void)
 {
     udf_dev_spare_done(g_spare_path, "mkudf26", g_noeject);
 }
+#endif
 
 /* The Android app runs this same program as a function (UDF_MKUDF26_ENTRY names it): it
  * then leaves the process alone at the end, and the next mount reads the disc anew. */
@@ -463,7 +465,7 @@ int main(int argc, char **argv)
         int r = udf_dev_remove_spare(path, "mkudf26");
         if (r < 0)
             return 1;
-#ifndef UDF_MKUDF26_ENTRY
+#if !defined(UDF_MKUDF26_ENTRY) || defined(__DJGPP__)   /* (MS-DOS: the program ends with the command) */
         if (r > 0) {
             g_spare_path = path;
             atexit(spare_done);

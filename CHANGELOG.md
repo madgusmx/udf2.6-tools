@@ -8,6 +8,9 @@
   their ports, others through an ASPI manager; `UDF26 drives` lists them.
   Tested in a virtual machine: images read and written, a disc read on the
   IDE CD drive. Real drives come next.
+- MS-DOS: `UDF26 format DRIVE` formats a disc or makes an image, with the
+  options of `mkudf26` (it is built in). File times read from DOS's own
+  directory entries (DJGPP's were minutes off).
 - Windows x64: the build failed after the Windows 9x change (functions of
   the 32-bit build only were called).
 - Windows 95, 98 and ME: `udf26-tools.exe` writes write-once discs (a session

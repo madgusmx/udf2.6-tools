@@ -17,6 +17,8 @@
 
 #include <fcntl.h>
 #include <io.h>
+#include <dir.h>
+#include <dos.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 
@@ -37,19 +39,51 @@ static int dos_mode_type(int m)
 #undef lstat
 #undef fstat
 
+/* a DOS file time (local, 2-second steps) as UTC by TZ: DJGPP's own stat
+ * goes through its zone code (minutes off, or years once that went wrong) */
+static long tz_west(void);
+time_t timegm(struct tm *tm);
+
+static time_t dos_file_time(unsigned date, unsigned time)
+{
+    struct tm tm = { 0 };
+    tm.tm_year = (int)(date >> 9) + 80;
+    tm.tm_mon = (int)((date >> 5) & 15) - 1;
+    tm.tm_mday = (int)(date & 31);
+    tm.tm_hour = (int)(time >> 11);
+    tm.tm_min = (int)((time >> 5) & 63);
+    tm.tm_sec = (int)(time & 31) * 2;
+    return timegm(&tm) + tz_west();
+}
+
+static void set_times(struct stat *st, unsigned date, unsigned time)
+{
+    if (!date)
+        return;
+    st->st_mtime = st->st_atime = st->st_ctime = dos_file_time(date, time);
+}
+
 int udf_dos_stat(const char *path, struct stat *st)
 {
     int r = stat(path, st);
-    if (!r)
+    if (!r) {
         st->st_mode = (mode_t)(dos_mode_type(st->st_mode) | (st->st_mode & 0777));
+        struct ffblk ff;                /* (a root directory has no entry: DJGPP's time stays) */
+        if (!findfirst(path, &ff, FA_RDONLY | FA_HIDDEN | FA_SYSTEM | FA_DIREC | FA_ARCH))
+            set_times(st, ff.ff_fdate, ff.ff_ftime);
+    }
     return r;
 }
 
 int udf_dos_fstat(int fd, struct stat *st)
 {
     int r = fstat(fd, st);
-    if (!r)
+    if (!r) {
         st->st_mode = (mode_t)(dos_mode_type(st->st_mode) | (st->st_mode & 0777));
+        unsigned date, time;
+        if ((st->st_mode & 0170000) == 0100000 && !_dos_getftime(fd, &date, &time))
+            set_times(st, date, time);
+    }
     return r;
 }
 
