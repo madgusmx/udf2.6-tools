@@ -1252,7 +1252,8 @@ int udf_vol_finish(udf_vol_t *vol)
             fprintf(stderr, "udf: session closed\n");
         err = e;
     }
-    if (vol->dev.kind != UDF_DEV_IMAGE || getenv("UDF_STATS")) {
+    /* UDF_NO_STATS: not for a caller that shows our stderr to someone else (udf26d) */
+    if ((vol->dev.kind != UDF_DEV_IMAGE || getenv("UDF_STATS")) && !getenv("UDF_NO_STATS")) {
         char st[400];
         udf_dev_stats(&vol->dev, st, sizeof(st));
         fprintf(stderr, "udf: I/O %s\n", st);
