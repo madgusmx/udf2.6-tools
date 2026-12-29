@@ -52,11 +52,35 @@ from_source() {
         echo "Neither libfuse nor the module: only the tools (mkudf26, fsck.udf26, udf-inspect)."; exit 1
     fi
     [ -z "$module" ] || echo "Ready:  mkudf26 /dev/sr0   mount -t udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0"
+    echo "To check it on a real disc:  udf26-test /dev/sr0   (it erases a rewritable disc; --help)"
     echo "To remove it:  make -C $work uninstall; rm /lib/modules/$(uname -r)/extra/udf26.*"
     exit 0
 }
 
+# SuSE 5.3 to 7.0 (Linux 2.0/2.2, i386): their kernels have no UDF writing. The packages on this disc
+# bring a Linux 2.4 for them (k_retro24, also for a 486 without FPU) and the udf26 module and tools for it
+# (udf26-k24), built with each system's own rpm.
+old_suse() {
+    [ "$(id -u)" = 0 ] || { echo "It takes root: su -c \"sh '$here/install.sh'\""; exit 1; }
+    case $(rpm --version 2>/dev/null | sed 's/.* //') in
+        2.4.*) d=5.3 ;; 2.5.*) d=6.1 ;; 3.0.*) d=7.0 ;; *) return 1 ;;
+    esac
+    dir=$here/LINUX/SUSE-$d
+    ls "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm > /dev/null 2>&1 || return 1
+    echo "SuSE with the rpm of SuSE $d: installing Linux 2.4 (k_retro24) and udf26 for it (udf26-k24)..."
+    rpm -Uvh "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || rpm -q k_retro24 udf26-k24 ||
+        { echo "rpm could not install them (on a damaged rpm database: rpm --rebuilddb, then again)"; exit 1; }
+    echo
+    echo "Ready. Restart and type linux24 at the LILO prompt (or put that entry first in /etc/lilo.conf, then lilo)."
+    echo "There:  mkudf26 /dev/sr0   mount.udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26-test /dev/sr0"
+    echo "An IDE (ATAPI) writer needs hdX=ide-scsi in that entry's append line to be /dev/sr0 (README)."
+    exit 0
+}
+
 case "$(uname -s)" in Linux) ;; *) echo "This script is for Linux; on Windows run setup.exe."; exit 1 ;; esac
+case "$(uname -r)-$(uname -m)" in
+    2.0.*-i?86|2.2.*-i?86|2.4.37.11-retro-i?86) command -v rpm > /dev/null 2>&1 && old_suse ;;
+esac
 command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 || from_source "There is no package for this system: it is built here."
 [ -n "$deb" ] || from_source "The package is not on this disc."
 [ "$(id -u)" = 0 ] || { echo "It takes root: sudo sh '$here/install.sh'"; exit 1; }
@@ -77,3 +101,4 @@ dpkg -s udf26 2>/dev/null | grep -q '^Status: .* installed$' ||
     from_source "apt did not install the package: it found no way to bring what it needs."
 echo
 echo "Ready:  mkudf26 /dev/sr0   udf26fs /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26top   (man udf26fs)"
+echo "To check it on a real disc:  udf26-test /dev/sr0   (it erases a rewritable disc; --help)"

@@ -1,0 +1,141 @@
+#!/bin/sh
+# udf26-test - check that udf2.6-tools writes and reads a real disc on this machine.
+#
+#   udf26-test [-y] [-m MB] [DEVICE]          (as root; DEVICE defaults to /dev/sr0)
+#
+# Rewritable disc (CD-RW, DVD+RW, DVD-RW, DVD-RAM, BD-RE): ERASES IT. Quick
+# format, mount read-write, write a tree of files and one big file, rename,
+# unmount, mount read-only and compare, fsck, delete and write again,
+# compare, fsck.
+# Write-once disc (CD-R, DVD+R, DVD-R, BD-R): adds one small session with
+# udf26-tools (mkudf26 first if the disc is blank), mounts it read-only and
+# compares, fsck. The disc keeps what it had.
+#
+#   -y      do not ask before erasing a rewritable disc
+#   -m MB   size of the big file (default 150 on a rewritable disc, 20 on a
+#           write-once one; less on a machine with little memory or disk)
+#
+# Each step prints OK or FAIL, with its time, and the free memory and swap
+# (useful on old machines). The whole report is also kept in
+# /var/tmp/udf26-test-DATE.log. The exit status is the number of FAILs.
+#
+# Part of udf2.6-tools. License: GPL-3.0.
+
+PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:$PATH
+YES=0 MB=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -y) YES=1 ;;
+        -m) MB=$2; shift ;;
+        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "udf26-test: unknown option '$1' (see --help)" >&2; exit 2 ;;
+        *) break ;;
+    esac
+    shift
+done
+D=${1:-/dev/sr0}
+[ "`id -u`" = 0 ] || { echo "udf26-test: run it as root" >&2; exit 2; }
+[ -b "$D" ] || { echo "udf26-test: $D is not a block device" >&2; exit 2; }
+if grep -q "^$D " /proc/mounts; then echo "udf26-test: $D is mounted; unmount it first" >&2; exit 2; fi
+for c in mkudf26 fsck.udf26 udf-drive udf26-tools mount.udf26; do
+    command -v $c > /dev/null 2>&1 || { echo "udf26-test: $c is missing (is udf2.6-tools installed?)" >&2; exit 2; }
+done
+
+STAMP=`date +%Y%m%d-%H%M%S`
+LOG=/var/tmp/udf26-test-$STAMP.log
+W=/var/tmp/udf26-test.$$          # the original files, compared against the disc
+M=/mnt/udf26-test.$$
+FAILS=0
+mkdir -p $W $M || exit 2
+cleanup() { umount $M 2> /dev/null; rmdir $M 2> /dev/null; rm -rf $W; }
+trap 'cleanup; exit 130' 1 2 15
+
+say() { echo "$*"; echo "$*" >> $LOG; }
+mem() { awk '/^MemFree:/ { f = $2 } /^Buffers:/ { b = $2 } /^Cached:/ { c = $2 } /^SwapTotal:/ { st = $2 } /^SwapFree:/ { sf = $2 }
+        END { printf "mem free %d KB (+%d KB cache), swap used %d KB", f, b + c, st - sf }' /proc/meminfo; }
+ok() { say "OK    $* | `mem`"; }
+fail() { say "FAIL  $* | `mem`"; FAILS=`expr $FAILS + 1`; }
+secs() { expr `date +%s` - $1; }
+# two trees the same without following links (diff -r follows them): type, link target, size, then the bytes
+list_tree() { ( cd "$1" && find . -type l -printf "%p l %l\n" -o -type f -printf "%p f %s\n" -o -type d -printf "%p d\n" | sort ); }
+same_tree() {
+    list_tree "$1" > $W.l1; list_tree "$2" > $W.l2
+    if ! cmp -s $W.l1 $W.l2; then diff $W.l1 $W.l2 | head -5 | tee -a $LOG; rm -f $W.l1 $W.l2; return 1; fi
+    rm -f $W.l1 $W.l2
+    ( cd "$1" && find . -type f -print ) | while read f; do
+        cmp -s "$1/$f" "$2/$f" || { say "differs: $f"; exit 1; }
+    done
+}
+mounted_rw() { awk -v m="$M" '$2 == m { split($4, o, ","); if (o[1] == "rw") r = 1 } END { exit !r }' /proc/mounts; }
+
+say "udf26-test $STAMP: `uname -s -r -m`, `sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1`"
+say "`awk '/^MemTotal:/ { print "memory " $2 " KB" }' /proc/meminfo`; `mem`"
+udf-drive --noeject $D > $W.drive 2>&1
+grep -E "^(vendor|model|drive|profile|media id|disc)" $W.drive | tee -a $LOG
+prof=`sed -n 's/^profile *\([0-9A-F]*h\).*/\1/p' $W.drive`
+case $prof in
+    000Ah|0012h|0013h|0014h|001Ah|0043h) KIND=rw ;;
+    0009h|0011h|0015h|0016h|001Bh|002Bh|0041h|0042h) KIND=r ;;
+    0000h|"") say "udf26-test: no disc in $D (or the drive does not answer)"; cleanup; exit 2 ;;
+    *) say "udf26-test: this disc ($prof) is not one udf26 writes"; cleanup; exit 2 ;;
+esac
+# the kernel module, where there is one; else mount.udf26 uses udf26fs (FUSE)
+modprobe udf26 > /dev/null 2>&1
+
+# the test files: a tree with small files, a relative link and nested folders, and one big file
+mkdir -p $W/tree/a/b/c $W/tree/docs
+i=1; while [ $i -le 60 ]; do
+    dd if=/dev/urandom of=$W/tree/docs/f$i.bin bs=512 count=$i 2> /dev/null; i=`expr $i + 1`
+done
+cp /etc/passwd /etc/hosts $W/tree/ 2> /dev/null
+echo hello > $W/tree/a/b/c/x.txt; ln -s ../docs/f1.bin $W/tree/a/link1
+if [ $KIND = rw ]; then
+    if [ $YES = 0 ]; then
+        printf "Everything on the disc in %s will be ERASED. Go on? [y/N] " $D; read ans
+        case "$ans" in y|Y|yes|YES) ;; *) say "cancelled"; cleanup; exit 2 ;; esac
+    fi
+    t=`date +%s`; dd if=/dev/urandom of=$W/big.bin bs=1024k count=${MB:-150} 2> /dev/null
+    say "test data ready: ${MB:-150} MB (`secs $t` s)"
+    t=`date +%s`
+    if mkudf26 --plain -l UDF26TEST $D < /dev/null > $W.mkudf26 2>&1; then ok "mkudf26 (`secs $t` s)"; else fail "mkudf26"; tail -5 $W.mkudf26 | tee -a $LOG; fi
+    if mount.udf26 $D $M && mounted_rw; then ok "mount read-write"; else fail "mount read-write"; grep " $M " /proc/mounts | tee -a $LOG; fi
+    t=`date +%s`
+    if cp -a $W/tree $M/ && cp $W/big.bin $M/ && mv $M/tree/a/b/c/x.txt $M/tree/a/y.txt; then
+        ok "write (`secs $t` s)"; else fail "write"; fi
+    t=`date +%s`; sync
+    if umount $M; then s=`secs $t`; ok "unmount, the cache written ($s s)"; else fail "unmount"; fi
+    t=`date +%s`; mount -t udf26 -o ro $D $M || mount.udf26 $D $M -o ro || fail "mount read-only"
+    mv $W/tree/a/b/c/x.txt $W/tree/a/y.txt
+    if same_tree $W/tree $M/tree; then ok "tree same"; else fail "tree differs"; fi
+    if cmp $W/big.bin $M/big.bin; then ok "big file same (read in `secs $t` s)"; else fail "big file differs"; fi
+    df -k $M | tail -1 | tee -a $LOG; umount $M
+    t=`date +%s`
+    if fsck.udf26 $D > $W.fsck 2>&1 && grep -q "no problems" $W.fsck; then ok "fsck (`secs $t` s)"; else fail "fsck"; tail -5 $W.fsck | tee -a $LOG; fi
+    t=`date +%s`
+    if mount.udf26 $D $M && rm -rf $M/tree $M/big.bin && cp $W/big.bin $M/again.bin && umount $M; then
+        ok "delete and write again (`secs $t` s)"; else fail "delete and write again"; umount $M 2> /dev/null; fi
+    if (mount -t udf26 -o ro $D $M || mount.udf26 $D $M -o ro) && cmp $W/big.bin $M/again.bin; then
+        ok "written again, same"; else fail "written again, differs"; fi
+    umount $M 2> /dev/null
+    if fsck.udf26 $D > $W.fsck 2>&1 && grep -q "no problems" $W.fsck; then ok "fsck after writing again"; else fail "fsck after writing again"; tail -5 $W.fsck | tee -a $LOG; fi
+else
+    t=`date +%s`; dd if=/dev/urandom of=$W/tree/big.bin bs=1024k count=${MB:-20} 2> /dev/null
+    S=udf26-test-$STAMP; mv $W/tree $W/$S
+    if grep -q "^disc  *empty" $W.drive; then
+        t=`date +%s`
+        if mkudf26 -l UDF26TEST $D > $W.mkudf26 2>&1; then ok "mkudf26 on a blank disc (`secs $t` s)"; else fail "mkudf26"; tail -5 $W.mkudf26 | tee -a $LOG; fi
+    fi
+    t=`date +%s`
+    if udf26-tools add $W/$S $D:/ > $W.add 2>&1; then ok "session added (`secs $t` s)"; else fail "udf26-tools add"; tail -5 $W.add | tee -a $LOG; fi
+    if mount -t udf26 -o ro $D $M || mount.udf26 $D $M -o ro; then ok "mount read-only"; else fail "mount read-only"; fi
+    if same_tree $W/$S $M/$S; then ok "session same"; else fail "session differs"; fi
+    umount $M 2> /dev/null
+    t=`date +%s`
+    if fsck.udf26 $D > $W.fsck 2>&1 && grep -q "no problems" $W.fsck; then ok "fsck (`secs $t` s)"; else fail "fsck"; tail -5 $W.fsck | tee -a $LOG; fi
+fi
+dmesg | grep -iE "udf26|I/O error" | tail -5 >> $LOG
+rm -f $W.drive $W.mkudf26 $W.fsck $W.add
+cleanup
+if [ $FAILS = 0 ]; then say "udf26-test: all right"; else say "udf26-test: $FAILS step(s) failed"; fi
+say "report: $LOG"
+exit $FAILS

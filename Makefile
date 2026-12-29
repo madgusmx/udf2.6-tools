@@ -247,6 +247,7 @@ install: all
 	$(Q)for tool in $(TOOL_BINS); do \
 		$(INSTALL) -m 755 $$tool $(BINDIR)/$$(basename $$tool); \
 	done
+	$(Q)$(INSTALL) -m 755 tools/udf26-test $(BINDIR)/udf26-test
 	$(Q)# mount(8) looks for its helpers in /sbin: mount -t udf26 asks for the passphrase
 	$(Q)$(INSTALL) -d $(DESTDIR)/sbin
 	$(Q)ln -sf $(BINDIR)/udf26-unlock $(DESTDIR)/sbin/mount.udf26
@@ -265,7 +266,7 @@ install: all
 
 uninstall:
 	$(ECHO) "Uninstalling from $(PREFIX)..."
-	$(Q)rm -f $(BINDIR)/udf26fs
+	$(Q)rm -f $(BINDIR)/udf26fs $(BINDIR)/udf26-test
 	$(Q)for tool in $(TOOL_BINS); do \
 		rm -f $(BINDIR)/$$(basename $$tool); \
 	done

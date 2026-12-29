@@ -97,7 +97,49 @@ static void pause(unsigned long ticks)
 }
 
 /* One command, once. dir: 0 no data, 1 in, 2 out. 0, TOO_BIG or -1 (p->sense) */
+static int command_once(struct pkt *p, const u8 *cdb, int n, int dir, void *buf, u32 len, int seconds);
+
+/*
+ * Linux 2.4's usb-storage takes an answer shorter than the allocation length
+ * for a failed command: its sense says nothing wrong (key 0), but sr returns
+ * EIO and no data ("CDROM (ioctl) error ... sense key None"). A BD in any
+ * drive answers short, and any disc in some slim drives; nor does the
+ * answer's own length field tell the real one. Such a read goes again with
+ * the largest allocation length the drive fills: its whole answer. (As
+ * src/io/mmc.c does for the programs.)
+ */
 static int command(struct pkt *p, const u8 *cdb, int n, int dir, void *buf, u32 len, int seconds)
+{
+	u8 c[12];
+	u32 at, lo, hi, mid;
+	int r = command_once(p, cdb, n, dir, buf, len, seconds);
+
+	if (r != -1 || p->sense || dir != 1 || !buf || n > 12 || len < 2 || len > 0xFFFF)
+		return r;
+	switch (cdb[0]) {
+	case 0x23: case 0x43: case 0x46: case 0x4A: case 0x51: case 0x52: at = 7; break;
+	case 0xAD: at = 8; break;
+	default: return r;
+	}
+	memcpy(c, cdb, n);
+#define TRY(l) (c[at] = (u8)((l) >> 8), c[at + 1] = (u8)(l), !command_once(p, c, n, 1, buf, (l), seconds))
+	if (!TRY(2))
+		return -1;
+	for (lo = 2, hi = len; hi - lo > 1; ) {
+		mid = lo + (hi - lo) / 2;
+		if (TRY(mid))
+			lo = mid;
+		else
+			hi = mid;
+	}
+	if (!TRY(lo))
+		return -1;
+#undef TRY
+	memset((u8 *)buf + lo, 0, len - lo);
+	return 0;
+}
+
+static int command_once(struct pkt *p, const u8 *cdb, int n, int dir, void *buf, u32 len, int seconds)
 {
 	struct cdrom_generic_command c;
 	union {

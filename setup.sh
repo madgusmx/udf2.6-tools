@@ -97,6 +97,7 @@ install_all() {
     install -m 755 build/bin/udf26fs "$PREFIX/bin/"
     for b in mkudf26 udf-drive udf-inspect udf26-tools; do install -m 755 "build/bin/tools/$b" "$PREFIX/bin/"; done
     for b in $TOOLS_CMDS; do ln -sf udf26-tools "$PREFIX/bin/udf26-$b"; done
+    install -m 755 tools/udf26-test "$PREFIX/bin/udf26-test"
     install -D -m 755 tools/mc/udf26 "$PREFIX/share/udf26/mc/udf26"
     # where mc looks for its extfs helpers (Debian: /usr/lib/mc/extfs.d), if mc is here
     MCX=$(mc -F 2>/dev/null | sed -n 's/^[[:space:]]*extfs.d:[[:space:]]*//p' | head -1)
@@ -124,7 +125,7 @@ install_all() {
 
 uninstall_all() {
     local b
-    for b in $BINS; do rm -f "$PREFIX/bin/$b"; done
+    for b in $BINS udf26-test; do rm -f "$PREFIX/bin/$b"; done
     for b in $TOOLS_CMDS; do rm -f "$PREFIX/bin/udf26-$b"; done
     rm -rf "$PREFIX/share/udf26/mc"
     MCX=$(mc -F 2>/dev/null | sed -n 's/^[[:space:]]*extfs.d:[[:space:]]*//p' | head -1)

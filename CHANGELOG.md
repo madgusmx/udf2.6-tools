@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- **SuSE 7.0, 6.4, 6.1 and 5.3** (Linux 2.2 and 2.0): the ISO's `install.sh` installs, without compiling anything, a Linux 2.4 for them (`k_retro24`, also for a 486 without FPU: the coprocessor is emulated) and the udf26 module and tools for it (`udf26-k24`), packages made with each system's own rpm. Tested with real drives on USB 2 on all four: DVD-RW, DVD+RW, DVD-RAM, CD-RW, DVD-R, DVD+R and CD-R; BD-R on 7.0. Read-write mounts there: `mount.udf26 /dev/sr0 /mnt`.
+- BD discs on Linux 2.4, and any disc in some slim USB drives there: those drives answer some read commands shorter than asked, which Linux 2.4's usb-storage turned into an error with no data ("CDROM (ioctl) error ... sense key None"), and `mkudf26` and `udf26-tools` kept asking. Such a command now goes again with the length the drive fills (programs and module).
+- A DVD or BD whose first session is still open (READ CAPACITY gives 0) is read up to its next writable address.
+- `udf26-test DEVICE`: checks writing and reading on a real disc (it erases a rewritable one), with the time, free memory and swap of each step; installed by `setup.sh`, the package and `install.sh`.
+
 ## 0.5.28 (December 2026)
 
 - Write speeds by media ID: `udf26fs -o save_speed` (`mkudf26 --save-speed`) keeps the speed a disc was written at, after an unmount with nothing failed or read back wrong, and discs with the same media ID are then written at it by themselves (`~/.config/udf26/media-speeds`, `/etc/udf26/media-speeds`); a failure under a saved speed takes it out.

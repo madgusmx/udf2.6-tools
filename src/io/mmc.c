@@ -43,8 +43,83 @@ int udf_mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf
 #elif !defined(_WIN32)    /* Windows: SPTI, in src/win/spti.c */
 /* Linux 2.4: SG_IO is for /dev/sgN only; what a drive's own node takes is the
  * CDROM_SEND_PACKET of the cdrom layer (IDE and SCSI drives alike). */
+static int packet_cmd_once(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len,
+                           unsigned timeout_ms, uint8_t sense[3]);
+
+/* The offset of the 16-bit allocation length in the CDB of the read
+ * commands whose answer has a length of its own; 0 for the others. */
+static unsigned alloc_at(uint8_t op)
+{
+    switch (op) {
+    case 0x23: case 0x43: case 0x46: case 0x4A: case 0x51: case 0x52: return 7;
+    case 0xAD: return 8;
+    default: return 0;
+    }
+}
+
+/* Linux 2.4's usb-storage takes an answer shorter than the allocation length
+ * for a failed command: it fetches the sense, which says nothing wrong (key
+ * 0), the SCSI layer still marks it, and sr returns EIO and no data ("CDROM
+ * (ioctl) error ... sense key None"). A BD in any drive answers short, and
+ * any disc in some slim drives (the track information of a BD-R in one BD
+ * writer: 40 bytes of the 48 asked for). Nor does the answer's own length tell
+ * the real one: asked for less, that drive puts there what was asked for.
+ * So the command goes again with the largest allocation length that the
+ * drive fills: that is its whole answer. The length found is tried first
+ * the next time (with one more byte, to be sure it is not cut). */
+static int fitted_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, void *buf, size_t len, unsigned timeout_ms,
+                      uint8_t sense[3])
+{
+    static unsigned last[256];  /* by opcode: the length found the last time */
+    unsigned at = alloc_at(cdb[0]);
+    uint8_t c[16];
+    if (!at || cdb_len > sizeof(c) || len > 0xFFFF || len < 2)
+        return -EIO;
+    memcpy(c, cdb, cdb_len);
+#define TRY(n) (c[at] = (uint8_t)((n) >> 8), c[at + 1] = (uint8_t)(n), \
+                packet_cmd_once(fd, c, cdb_len, 1, buf, (n), timeout_ms, sense) == 0)
+    unsigned lo = 0, hi = (unsigned)len;        /* lo: filled (0: none yet); hi: not filled */
+    unsigned g = last[cdb[0]];
+    if (g >= 2 && g < len && TRY(g)) {
+        lo = g;
+        if (TRY(g + 1))
+            lo = g + 1;
+        else
+            hi = g + 1;
+    }
+    if (!lo) {
+        if (!TRY(2u))
+            return -EIO;                        /* not a short answer: a real failure */
+        lo = 2;
+    }
+    while (hi - lo > 1) {
+        unsigned mid = lo + (hi - lo) / 2;
+        if (TRY(mid))
+            lo = mid;
+        else
+            hi = mid;
+    }
+    if (!TRY(lo))                               /* (the buffer holds the last that was filled: again) */
+        return -EIO;
+#undef TRY
+    last[cdb[0]] = lo;
+    memset((uint8_t *)buf + lo, 0, len - lo);
+    return 0;
+}
+
 static int packet_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len, unsigned timeout_ms,
                       uint8_t sense[3])
+{
+    uint8_t sk[3] = { 0 };
+    int r = packet_cmd_once(fd, cdb, cdb_len, dir, buf, len, timeout_ms, sense ? sense : sk);
+    const uint8_t *k = sense ? sense : sk;
+    if (r == -EIO && dir == 1 && buf && alloc_at(cdb[0]) && k[0] == 0 && k[1] == 0 && k[2] == 0)
+        return fitted_cmd(fd, cdb, cdb_len, buf, len, timeout_ms, sense);
+    return r;
+}
+
+static int packet_cmd_once(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len,
+                           unsigned timeout_ms, uint8_t sense[3])
 {
     union { struct request_sense rs; uint8_t b[64]; } sb;
     struct cdrom_generic_command c;
@@ -348,6 +423,11 @@ int udf_mmc_probe(int fd, udf_mmc_info_t *in)
         } else if (cd && !in->nwa_valid && in->disc_status == 2 && in->track_start &&
                    in->capacity > in->track_start + in->track_size)
             in->capacity = in->track_start + in->track_size;
+        /* A DVD or BD whose first session is still open: READ CAPACITY gives
+         * 0 (a BD writer with such a BD-R), what is written goes up to the
+         * next writable address. (Not a CD: there the run-out comes first.) */
+        if (!cd && !empty && in->nwa_valid && in->capacity < in->next_writable)
+            in->capacity = in->next_writable;
     }
 
     /* READ FORMAT CAPACITIES: the current/maximum capacity descriptor, and
