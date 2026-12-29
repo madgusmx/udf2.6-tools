@@ -319,7 +319,9 @@ SuSE 7.0 to 5.3 (Linux 2.4 from the ISO, version 0.5.29):
   `mkudf26` and `udf26-tools` on Linux 2.4: those drives answer some
   commands with fewer bytes than asked, which Linux 2.4's USB driver turned
   into an error; they are now asked again with the length the drive fills.
-- Encrypted discs do not open on Linux 2.4 yet (being looked into).
+- Encrypted discs: from 0.5.30 they open there with their volume key file
+  (see [Encrypted discs](#encrypted-discs-luks2), memory); tested with a
+  DVD-R and a BD-R.
 
 The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
 real BD drive passed through to it, Windows ME stops as soon as the drive
