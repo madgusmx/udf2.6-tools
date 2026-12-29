@@ -1,3 +1,15 @@
+udf26 (0.5.29-1) trixie; urgency=medium
+
+  * SuSE 7.0 to 5.3: the ISO installs Linux 2.4 (k_retro24, also for a
+    486 without FPU) and udf26 for it, as RPMs; nothing is compiled there.
+  * BD discs on Linux 2.4 (and some slim drives): short answers to read
+    commands are taken; mkudf26 and udf26-tools no longer loop.
+  * A DVD or BD with its first session open is read up to the next
+    writable address.
+  * udf26-test: checks writing and reading on a real disc.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Tue, 29 Dec 2026 04:32:20 -0600
+
 udf26 (0.5.28-1) trixie; urgency=medium
 
   * A CD-R of several sessions no longer hangs the drive on Linux 2.4:

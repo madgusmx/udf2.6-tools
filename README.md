@@ -67,6 +67,13 @@ adds the repository in the format their apt knows.
 SuSE 8.0 to 9.3, openSUSE 10 (from version 0.5.23): `install.sh` of the ISO builds
 the programs and the module, without a network, with the `gcc`, `make` and
 `kernel-source` of the system's own discs (in 8.0 also `gcc30`).
+SuSE 7.0, 6.4, 6.1 and 5.3 (from version 0.5.29; Linux 2.2 and 2.0): `install.sh`
+of the ISO installs, as root and without compiling anything, two RPMs made
+with each system's own `rpm`: `k_retro24`, a Linux 2.4.37 for that system
+(it adds a `linux24` entry to LILO; the old kernel stays as it was), and
+`udf26-k24`, the module and the programs for it. Boot `linux24`, then
+`mount.udf26 /dev/sr0 /mnt` mounts a disc read-write; `udf26-test /dev/sr0`
+checks a real disc.
 Anywhere else, build from source (see [Building](#building)).
 
 ### Distributions
@@ -93,7 +100,10 @@ Anywhere else, build from source (see [Building](#building)).
 | SuSE 8.1 | 2.4.19 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, drive on USB); the module for Linux 2.4; no FUSE; built by `install.sh` |
 | SuSE 8.0 | 2.4.18 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, drive on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
 | SuSE 7.3 | 2.4.10 | ➖ | ✅ | ➖ | ✅ | ✅ | after version 0.5.23; tested (VMs; DVD-RW and CD-RW, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
-| SuSE 7.2 to 5 (Linux 2.4, 2.2, 2.0) | | ➖ | 🔜 | ➖ | 🔜 | 🔜 | next |
+| SuSE 7.2 and 7.1 | 2.4 | ➖ | 🔜 | ➖ | 🔜 | 🔜 | next |
+| SuSE 7.0 | 2.2 (2.4 from the ISO) | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.29; tested (VMs; BD-RE, BD-R, DVD-RW, DVD+RW, DVD-RAM, CD-RW and the write-once DVD and CD, drives on USB 2); Linux 2.4.37 (`k_retro24`) and the module as RPMs from `install.sh` |
+| SuSE 6.4 and 6.1 | 2.2 (2.4 from the ISO) | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.29; tested (VMs; DVD-RW, DVD+RW, DVD-RAM, CD-RW and the write-once DVD and CD, drives on USB 2); as SuSE 7.0 |
+| SuSE 5.3 | 2.0 (2.4 from the ISO) | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.29; tested as SuSE 6.4; with its own Linux 2.0: 🔜 |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Debian 13 on ARM, 64-bit (as a Raspberry Pi) | 6.12 | ✅ | ➖ | ✅ | ✅ | 🔜 | tested on images and the package installed, on an emulated machine with 512 MB, with memory pages of 4 KB and of 16 KB (Raspberry Pi 5); Raspberry Pi OS and a real one: not tried yet |
@@ -266,6 +276,8 @@ module and `fsck.udf26`:
 | SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| SuSE 7.0 (Linux 2.4 from the ISO) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔧 | 🔧 | 🔧 |
+| SuSE 6.4, 6.1 and 5.3 (Linux 2.4 from the ISO) | 🔜 | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔧 | 🔧 | 🔧 |
 | Windows 11 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
@@ -295,6 +307,19 @@ writes that disc (🔧). **Before 0.5.28, do not use a CD-R of several
 sessions on SuSE 7.3:** a read in the gap between two sessions never came
 back from its USB driver (Linux 2.4.10), and the drive stayed hung until a
 restart; from 0.5.28 the gaps are never read.
+
+SuSE 7.0 to 5.3 (Linux 2.4 from the ISO, version 0.5.29):
+- To write, mount with `mount.udf26 /dev/sr0 /mnt`; a plain `mount -t udf26`
+  of that time's `mount` mounts read-only.
+- Boot the `linux24` entry of LILO; the system's own kernel has no udf26.
+- USB drives: on a USB 2 (EHCI) port. IDE writers: boot with
+  `hdc=ide-scsi` (the drive's `hdX`), so the drive is `/dev/sr0`.
+- A 486 without a coprocessor (486SX) runs it: the kernel emulates the FPU.
+- Before 0.5.29, BD discs (and any disc in some slim USB drives) hung
+  `mkudf26` and `udf26-tools` on Linux 2.4: those drives answer some
+  commands with fewer bytes than asked, which Linux 2.4's USB driver turned
+  into an error; they are now asked again with the length the drive fills.
+- Encrypted discs do not open on Linux 2.4 yet (being looked into).
 
 The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
 real BD drive passed through to it, Windows ME stops as soon as the drive

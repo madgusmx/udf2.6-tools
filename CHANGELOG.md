@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.29 (December 2026)
 
 - **SuSE 7.0, 6.4, 6.1 and 5.3** (Linux 2.2 and 2.0): the ISO's `install.sh` installs, without compiling anything, a Linux 2.4 for them (`k_retro24`, also for a 486 without FPU: the coprocessor is emulated) and the udf26 module and tools for it (`udf26-k24`), packages made with each system's own rpm. Tested with real drives on USB 2 on all four: DVD-RW, DVD+RW, DVD-RAM, CD-RW, DVD-R, DVD+R and CD-R; BD-R on 7.0. Read-write mounts there: `mount.udf26 /dev/sr0 /mnt`.
 - BD discs on Linux 2.4, and any disc in some slim USB drives there: those drives answer some read commands shorter than asked, which Linux 2.4's usb-storage turned into an error with no data ("CDROM (ioctl) error ... sense key None"), and `mkudf26` and `udf26-tools` kept asking. Such a command now goes again with the length the drive fills (programs and module).
