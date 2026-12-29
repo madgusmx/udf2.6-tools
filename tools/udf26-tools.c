@@ -1391,6 +1391,39 @@ static int cmd_df(int argc, char **argv)
 }
 
 /* What a disc is: "key value" lines (write-once yes|no: each change is one more session) */
+/* save-key DEVICE OUT: the volume key of an encrypted medium, asked with its passphrase */
+static int cmd_save_key(int argc, char **argv)
+{
+    udf_luks2_t l;
+    int e;
+    if (argc != 3) {
+        fprintf(stderr, "usage: udf26-tools save-key DEVICE OUT   (OUT: a new file; the passphrase is asked,\n"
+                        "       or read from $UDF26_KEY_FILE)\n");
+        return 2;
+    }
+    if (udf_dev_is_encrypted(argv[1]) != 1) {
+        say("%s: not an encrypted medium", argv[1]);
+        return 1;
+    }
+    if ((e = udf_dev_unlock(argv[1], getenv("UDF26_KEY_FILE")))) {
+        say("cannot open %s: %s", argv[1], udf_dev_crypt_why()[0] ? udf_dev_crypt_why() : strerror(-e));
+        return 1;
+    }
+    if (udf_dev_volume_key(argv[1], &l)) {
+        say("%s: no volume key", argv[1]);
+        return 1;
+    }
+    e = udf_luks2_save_volume_key(argv[2], &l);
+    udf_crypt_wipe(&l, sizeof(l));
+    if (e) {
+        say("%s: %s", argv[2], strerror(-e));
+        return 1;
+    }
+    printf("the volume key of %s is in %s: give it in place of the passphrase ($UDF26_KEY_FILE,\n"
+           "--key-file) where there is little memory; whoever has it opens the medium\n", argv[1], argv[2]);
+    return 0;
+}
+
 static int cmd_info(int argc, char **argv)
 {
     char *dflt[] = { "::/", NULL };
@@ -1534,6 +1567,7 @@ static const struct {
     { "mv", cmd_mv, "rename on a disc" },
     { "df", cmd_df, "free space" },
     { "info", cmd_info, "what a disc is (write-once yes|no, label, medium)" },
+    { "save-key", cmd_save_key, "save an encrypted disc's volume key to a file (opens it with no passphrase)" },
 };
 
 static void usage(void)

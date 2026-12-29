@@ -16,6 +16,9 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -452,12 +455,18 @@ static int kdf(const jnode_t *k, const void *pass, size_t plen, uint8_t *out, si
     }
     if (!strcmp(type, "argon2id")) {
         uint64_t t, m, p;
+        int e;
         if (juint(k, "time", &t) || juint(k, "memory", &m) || juint(k, "cpus", &p) || p < 1 || p > 64 ||
             m > (4u << 20)) {
             say(why, wl, "a key slot with bad argon2id parameters");
             return -EINVAL;
         }
-        return udf_argon2id(pass, plen, salt, (size_t)slen, (uint32_t)t, (uint32_t)m, (uint32_t)p, out, outlen);
+        e = udf_argon2id(pass, plen, salt, (size_t)slen, (uint32_t)t, (uint32_t)m, (uint32_t)p, out, outlen);
+        if (e == -ENOMEM)
+            say(why, wl, "its passphrase needs %u MB of memory, more than is free here (nor room for it "
+                "in /var/tmp): open it with its volume key file, saved on a larger machine with "
+                "udf26-tools save-key", (unsigned)(m >> 10));
+        return e;
     }
     if (!strcmp(type, "pbkdf2")) {
         uint64_t it;
@@ -473,6 +482,7 @@ static int kdf(const jnode_t *k, const void *pass, size_t plen, uint8_t *out, si
     return -ENOTSUP;
 }
 
+/* slot NULL: a digest of any key slot (a volume key given as it is) */
 static int digest_ok(const jnode_t *digests, const char *slot, const uint8_t *vk, size_t vklen)
 {
     const jnode_t *d;
@@ -484,7 +494,7 @@ static int digest_ok(const jnode_t *digests, const char *slot, const uint8_t *vk
         int sl, dl;
 
         if (!type || strcmp(type, "pbkdf2") || !h || strcmp(h, "sha256") || !s64 || !d64 ||
-            !jarr_has(d, "keyslots", slot) || juint(d, "iterations", &it) || !it || it > 0xFFFFFFFFu)
+            (slot && !jarr_has(d, "keyslots", slot)) || juint(d, "iterations", &it) || !it || it > 0xFFFFFFFFu)
             continue;
         sl = b64_decode(s64, salt, sizeof(salt));
         dl = b64_decode(d64, want, sizeof(want));
@@ -621,6 +631,95 @@ static int parse_segment(const jnode_t *root, udf_luks2_t *out, char *why, size_
     return 0;
 }
 
+/* A volume key file (udf26-unlock --save-volume-key) instead of a passphrase:
+ *   udf26-volume-key 1
+ *   uuid <the LUKS2 UUID>
+ *   key <the volume key, hex>
+ * It opens the medium with no key slot, so with no Argon2id: in no time and
+ * with no memory, on a machine too small for the slot's derivation. */
+static int hexval(int c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+           c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+static int open_volume_key(const jnode_t *root, const char *f, size_t flen, udf_luks2_t *out, char *why, size_t wl)
+{
+    const char *p = f, *end = f + flen, *uuid = NULL, *key = NULL;
+    size_t ulen = 0, n = 0;
+    uint8_t vk[64];
+
+    while (p < end) {
+        const char *e = memchr(p, '\n', (size_t)(end - p));
+        if (!e)
+            e = end;
+        if (e - p > 5 && !memcmp(p, "uuid ", 5)) {
+            uuid = p + 5;
+            ulen = (size_t)(e - uuid);
+        } else if (e - p > 4 && !memcmp(p, "key ", 4))
+            key = p + 4;
+        p = e + 1;
+    }
+    if (!key) {
+        say(why, wl, "a volume key file without its key line");
+        return -EINVAL;
+    }
+    if (uuid && (ulen != strlen(out->uuid) || memcmp(uuid, out->uuid, ulen))) {
+        say(why, wl, "this volume key file is for another medium (UUID %.*s, this one is %s)",
+            (int)(ulen < 40 ? ulen : 40), uuid, out->uuid);
+        return -EACCES;
+    }
+    while (n < sizeof(vk) && key + 1 < end && hexval(key[0]) >= 0 && hexval(key[1]) >= 0) {
+        vk[n++] = (uint8_t)(hexval(key[0]) << 4 | hexval(key[1]));
+        key += 2;
+    }
+    if ((n != 32 && n != 64) || !digest_ok(jget(root, "digests"), NULL, vk, n)) {
+        udf_crypt_wipe(vk, sizeof(vk));
+        say(why, wl, "the volume key in this file does not open this medium");
+        return -EACCES;
+    }
+    memcpy(out->key, vk, n);
+    out->key_size = (unsigned)n;
+    udf_crypt_wipe(vk, sizeof(vk));
+    return 0;
+}
+
+int udf_luks2_save_volume_key(const char *path, const udf_luks2_t *l)
+{
+    char line[256];
+    unsigned i;
+    int fd, n, err = 0;
+
+    if (l->key_size != 32 && l->key_size != 64)
+        return -EINVAL;
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);   /* never over another file */
+    if (fd < 0)
+        return -errno;
+    n = snprintf(line, sizeof(line), UDF_LUKS2_VK_MAGIC
+                 "# The volume key of one encrypted medium: whoever has this file opens it\n"
+                 "# without its passphrase. Keep it as you would the passphrase.\n"
+                 "uuid %s\nkey ", l->uuid);
+    if (write(fd, line, (size_t)n) != n)
+        err = -errno;
+    for (i = 0; i < l->key_size && !err; i++) {
+        snprintf(line, sizeof(line), "%02x", l->key[i]);
+        if (write(fd, line, 2) != 2)
+            err = -errno;
+    }
+    if (!err && write(fd, "\n", 1) != 1)
+        err = -errno;
+#if !defined(_WIN32) && !defined(__DJGPP__)
+    if (!err && fsync(fd))
+        err = -errno;
+#endif
+    if (close(fd) && !err)
+        err = -errno;
+    udf_crypt_wipe(line, sizeof(line));
+    if (err)
+        unlink(path);
+    return err ? err : 0;
+}
+
 int udf_luks2_open(udf_luks2_read_fn rd, void *arg, const void *pass, size_t plen, udf_luks2_t *out,
                    char *why, size_t whylen)
 {
@@ -666,6 +765,10 @@ int udf_luks2_open(udf_luks2_read_fn rd, void *arg, const void *pass, size_t ple
     }
     if ((err = parse_segment(root, out, why, whylen)))
         goto out;
+    if (plen > strlen(UDF_LUKS2_VK_MAGIC) && !memcmp(pass, UDF_LUKS2_VK_MAGIC, strlen(UDF_LUKS2_VK_MAGIC))) {
+        err = open_volume_key(root, pass, plen, out, why, whylen);
+        goto out;
+    }
     kss = jget(root, "keyslots");
     err = -EACCES;
     /* priority 2 (preferred) first, then 1 (normal); 0 is never tried unasked */

@@ -300,13 +300,42 @@ static int ask_systemd(const char *dev)
 static void usage(FILE *f)
 {
     fprintf(f, "usage: udf26-unlock [--key-file FILE] [-o OPTIONS] DEVICE MOUNTPOINT\n"
+               "       udf26-unlock [--key-file FILE] --save-volume-key OUT DEVICE\n"
                "Mount an encrypted medium (LUKS2, made by mkudf26 --encrypt or cryptsetup) with the\n"
                "udf26 kernel module. The passphrase is asked at the terminal unless --key-file\n"
                "(whole contents of FILE; - for standard input). OPTIONS: ro, and the module's.\n"
-               "As mount.udf26 (a link) it is what mount -t udf26 runs: encrypted or not, one mount.\n");
+               "As mount.udf26 (a link) it is what mount -t udf26 runs: encrypted or not, one mount.\n"
+               "--save-volume-key OUT: writes the medium's volume key to the new file OUT (mode 600);\n"
+               "given to --key-file (or $UDF26_KEY_FILE) in place of the passphrase it opens that\n"
+               "medium at once and with no memory (no Argon2id), as on a small machine. Whoever has\n"
+               "the file opens the medium: keep it as you would the passphrase.\n");
 }
 
 static const char *prog = "udf26-unlock";
+
+static int save_volume_key(const char *dev, const char *keyfile, const char *out)
+{
+    udf_luks2_t l;
+    int bad;
+
+    if ((bad = udf_dev_unlock(dev, keyfile))) {
+        fprintf(stderr, "%s: %s: %s\n", prog, dev, udf_dev_crypt_why()[0] ? udf_dev_crypt_why() : strerror(-bad));
+        return 32;
+    }
+    if (udf_dev_volume_key(dev, &l)) {
+        fprintf(stderr, "%s: %s: not an encrypted medium\n", prog, dev);
+        return 32;
+    }
+    bad = udf_luks2_save_volume_key(out, &l);
+    udf_crypt_wipe(&l, sizeof(l));
+    if (bad) {
+        fprintf(stderr, "%s: %s: %s\n", prog, out, strerror(-bad));
+        return 1;
+    }
+    printf("%s: the volume key of %s is in %s: give it to --key-file or UDF26_KEY_FILE\n"
+           "in place of the passphrase (for example on a machine with little memory)\n", prog, dev, out);
+    return 0;
+}
 
 /*
  * mount(8) of before 2007 does not say that the loop device it runs us with
@@ -629,7 +658,7 @@ static void note_in_mtab(const char *mnt)
 int main(int argc, char **argv)
 {
     char *keyfile = NULL;
-    const char *opts = "", *pos[2];
+    const char *opts = "", *pos[2], *save = NULL;
     int i, npos = 0, mtab = 1;
     int helper = !strncmp(basename(argv[0]), "mount.", 6);
 
@@ -639,6 +668,8 @@ int main(int argc, char **argv)
         const char *a = argv[i];
         if (!strcmp(a, "--key-file") && i + 1 < argc)
             keyfile = strdup(argv[++i]);
+        else if (!helper && !strcmp(a, "--save-volume-key") && i + 1 < argc)
+            save = argv[++i];
         else if (!strcmp(a, "-o") && i + 1 < argc)
             opts = argv[++i];
         else if ((!strcmp(a, "-t") || !strcmp(a, "-N")) && i + 1 < argc)
@@ -663,7 +694,9 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (npos != 2) {
+    if (save && npos == 1)
+        return save_volume_key(pos[0], keyfile, save);
+    if (npos != 2 || save) {
         usage(stderr);
         return 2;
     }

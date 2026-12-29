@@ -79,6 +79,9 @@ int udf_xts_crypt(udf_xts_t *x, int encrypt, uint64_t sector, unsigned unit, uin
 #define UDF_LUKS2_KEYSLOTS_OFF  32768u          /* after both header copies */
 #define UDF_LUKS2_DATA_OFF      (16u << 20)     /* where the encrypted area starts (as cryptsetup) */
 
+/* the first line of a volume key file, given where a passphrase goes */
+#define UDF_LUKS2_VK_MAGIC      "udf26-volume-key 1\n"
+
 typedef struct udf_luks2 {
     uint64_t data_offset;       /* bytes */
     uint64_t data_size;         /* bytes; 0: to the end of the medium */
@@ -102,6 +105,10 @@ int udf_luks2_probe(udf_luks2_read_fn rd, void *arg);
  * message says why), -EIO. */
 int udf_luks2_open(udf_luks2_read_fn rd, void *arg, const void *pass, size_t plen, udf_luks2_t *out,
                    char *why, size_t whylen);
+/* writes the volume key file of an unlocked medium to the new file PATH (mode 600;
+ * an existing file is never overwritten): given in place of the passphrase, it opens
+ * that medium with no key slot. 0 or -errno */
+int udf_luks2_save_volume_key(const char *path, const udf_luks2_t *l);
 
 /* Parameters of a new header */
 typedef struct udf_luks2_params {

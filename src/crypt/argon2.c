@@ -18,6 +18,64 @@
 
 #include "udf_crypt.h"
 
+#ifdef __linux__
+#include <stdio.h>
+#include <sys/mman.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+/* Argon2id cannot be computed in less memory than the key slot asks: that
+ * is what it is for. A slot made on a large machine (1 GiB by default)
+ * still opens on one with less RAM (an old system, a 486 with 8 MB): the
+ * memory is then a file in $TMPDIR, /var/tmp or /tmp, written in full first
+ * (so a full disk is an error, not a crash), wiped and removed at the end.
+ * Much slower; nothing changes where the RAM is there. */
+static void *mem_file(size_t n)
+{
+    static const char *dirs[3];
+    char path[4096];
+    unsigned i;
+    dirs[0] = getenv("TMPDIR"); dirs[1] = "/var/tmp"; dirs[2] = "/tmp";
+    for (i = 0; i < 3; i++) {
+        struct statvfs st;
+        static char zero[65536];
+        size_t done = 0;
+        void *m;
+        int fd;
+        if (!dirs[i] || !dirs[i][0] || statvfs(dirs[i], &st) ||
+            (unsigned long long)st.f_bavail * st.f_frsize < (unsigned long long)n + (64u << 20))
+            continue;
+        snprintf(path, sizeof(path), "%s/udf26-argon2.XXXXXX", dirs[i]);
+        if ((fd = mkstemp(path)) < 0)
+            continue;
+        unlink(path);
+        while (done < n) {
+            size_t k = n - done < sizeof(zero) ? n - done : sizeof(zero);
+            ssize_t w = write(fd, zero, k);
+            if (w <= 0)
+                break;
+            done += (size_t)w;
+        }
+        m = done == n ? mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+        close(fd);
+        if (m != MAP_FAILED) {
+            fprintf(stderr, "udf26: the passphrase needs %lu MB of memory, more than is free here: "
+                    "it is worked out in %s instead (slow; at once with the disc's volume key file, "
+                    "udf26-tools save-key on a larger machine)\n", (unsigned long)(n >> 20), dirs[i]);
+            return m;
+        }
+    }
+    return NULL;
+}
+
+static void mem_file_free(void *m, size_t n)
+{
+    memset(m, 0, n);
+    msync(m, n, MS_SYNC);
+    munmap(m, n);
+}
+#endif
+
 /* ---------- BLAKE2b ---------- */
 
 static const uint64_t B2IV[8] = {
@@ -353,7 +411,7 @@ int udf_argon2id(const void *pass, size_t plen, const void *salt, size_t slen, u
     uint8_t h0[64 + 8], word[4], bytes[1024];
     uint32_t l, p, s;
     blk_t fin;
-    int i;
+    int i, in_file = 0;
 
     if (lanes < 1 || lanes > 64 || time_cost < 1 || memory_kib < 8 * lanes || outlen < 4)
         return -EINVAL;
@@ -362,7 +420,13 @@ int udf_argon2id(const void *pass, size_t plen, const void *salt, size_t slen, u
     a.mblocks = memory_kib / (SLICES * lanes) * (SLICES * lanes);
     a.lane_len = a.mblocks / lanes;
     a.seg_len = a.lane_len / SLICES;
+    if ((uint64_t)a.mblocks * sizeof(blk_t) > (size_t)-1)
+        return -ENOMEM;             /* more than this machine can address */
     a.mem = malloc((size_t)a.mblocks * sizeof(blk_t));
+#ifdef __linux__
+    if (!a.mem && (a.mem = mem_file((size_t)a.mblocks * sizeof(blk_t))))
+        in_file = 1;
+#endif
     if (!a.mem)
         return -ENOMEM;
 
@@ -414,8 +478,16 @@ int udf_argon2id(const void *pass, size_t plen, const void *salt, size_t slen, u
         put_le64(bytes + 8 * i, fin.v[i]);
     hprime(out, (uint32_t)outlen, bytes, 1024);
 
-    udf_crypt_wipe(a.mem, (size_t)a.mblocks * sizeof(blk_t));
-    free(a.mem);
+#ifdef __linux__
+    if (in_file)
+        mem_file_free(a.mem, (size_t)a.mblocks * sizeof(blk_t));
+    else
+#endif
+    {
+        udf_crypt_wipe(a.mem, (size_t)a.mblocks * sizeof(blk_t));
+        free(a.mem);
+    }
+    (void)in_file;
     udf_crypt_wipe(h0, sizeof(h0));
     udf_crypt_wipe(bytes, sizeof(bytes));
     udf_crypt_wipe(&fin, sizeof(fin));

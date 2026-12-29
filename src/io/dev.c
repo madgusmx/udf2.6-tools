@@ -2045,6 +2045,9 @@ int udf_dev_unlock(const char *path, const char *keyfile)
             udf_dev_close(&d);
         if (err == -ENOKEY || err == -EACCES)
             return err;             /* the passphrase, not the block size */
+        if (err && err != -EINVAL && err != -ENOTSUP)
+            break;                  /* memory, I/O: another block size will not help, and its
+                                     * error would hide this one */
     }
     if (key_cached(path))
         return 0;
@@ -2096,12 +2099,12 @@ int udf_dev_encrypt(const char *path, uint32_t block_size, const udf_luks2_param
         p.sector_size = block_size < 4096 ? block_size : 4096;
     if (!p.argon_memory_kib) {
         /* 1 GiB as cryptsetup, but at most half the memory: the medium must
-         * open on the machine that made it */
+         * open on the machine that made it (a 486 with 8 MB: 4 MB) */
         long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
         uint64_t half = pages > 0 && psz > 0 ? (uint64_t)pages * (uint64_t)psz / 2 / 1024 : 1048576;
         p.argon_memory_kib = half < 1048576 ? (uint32_t)half : 1048576;
-        if (p.argon_memory_kib < 65536)
-            p.argon_memory_kib = 65536;
+        if (p.argon_memory_kib < 1024)
+            p.argon_memory_kib = 1024;
     }
     if (!p.argon_lanes) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);

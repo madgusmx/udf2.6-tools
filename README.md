@@ -506,6 +506,27 @@ Two things to know:
   (as cryptsetup). A phone with 2 GB opens it, slower (7 s on a 2 GB Android,
   2 s on 4 GB), closing other apps to make room. For a disc meant for phones,
   format it with `mkudf26 --encrypt --argon-memory 256`.
+- **Memory, on old or small machines**: the medium opens only where that
+  memory (1 GiB by default; `mkudf26` takes at most half of the machine it
+  runs on) can be had. Most machines never need anything else. Where less is
+  free (Linux 2.4 on SuSE 7.0 to 5.3 with 256 MB, a 486 with 8 MB), udf26
+  works it out in a file in `/var/tmp` instead, which it says, and which is
+  slow: from minutes to hours, and as much free disk. Then, and only then:
+  - **The disc's volume key file.** On a machine that opens the disc,
+    `udf26-tools save-key /dev/sr0 disc.key` (or `udf26-unlock --key-file
+    FILE --save-volume-key disc.key /dev/sr0`) asks for the passphrase and
+    writes a new file, mode 600. Given in place of the passphrase
+    (`UDF26_KEY_FILE=disc.key udf26-tools ls /dev/sr0:/`, `--key-file
+    disc.key`, `udf26fs -o keyfile=disc.key`, `mount.udf26 --key-file
+    disc.key`), it opens that disc at once, with no memory: the only way
+    for a write-once disc (BD-R, DVD-R, CD-R) already made, whose
+    passphrase cannot change. **Whoever has that file opens the disc
+    without the passphrase**: keep it as you would the passphrase, and do
+    not make one a disc does not need. A file for another disc is refused.
+  - **A new disc for such a machine**: `mkudf26 --encrypt --argon-memory 4`
+    (1 to 4096 MB; on the small machine itself `mkudf26` already picks half
+    its memory). Below 64 MB a guessed passphrase costs less to try:
+    choose a long one.
 
 ### Optical drives that refuse large reads
 

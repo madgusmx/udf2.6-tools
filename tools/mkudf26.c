@@ -117,7 +117,10 @@ static void usage(FILE *f)
         "      --luks-sector N    encryption unit in bytes (default 2048, as the blocks of an encrypted\n"
         "                         medium; 4096 on a disk with 4096-byte sectors)\n"
         "      --argon-memory MB  memory of the passphrase derivation (default 1024, at most half\n"
-        "                         of this machine's memory)\n"
+        "                         of this machine's memory). The medium needs it to open: on a\n"
+        "                         smaller machine it opens only slowly (from a file on disk), or\n"
+        "                         with its volume key file (udf26-tools save-key). Below 64 MB a\n"
+        "                         guessed passphrase costs less to try\n"
         "  -n, --dry-run          show the layout, write nothing\n"
         "  -f, --force            format even if the device is mounted (dangerous)\n"
         "      --noeject          a BD-RE with spare areas (removed: the driver verifies and sets\n"
@@ -370,10 +373,13 @@ int main(int argc, char **argv)
             lp.sector_size = (uint32_t)v;
             break;
         case 'M':
-            if (parse_u64(optarg, &v) < 0 || v < 64 || v > 4096) {
-                fprintf(stderr, "mkudf26: bad memory '%s' (64 to 4096 MB)\n", optarg);
+            if (parse_u64(optarg, &v) < 0 || v < 1 || v > 4096) {
+                fprintf(stderr, "mkudf26: bad memory '%s' (1 to 4096 MB)\n", optarg);
                 return 2;
             }
+            if (v < 64)
+                fprintf(stderr, "mkudf26: note: with %u MB a guessed passphrase costs less to try than "
+                        "with 64 MB or more: choose a long one\n", (unsigned)v);
             lp.argon_memory_kib = (uint32_t)(v * 1024);
             break;
         case 'C': check = 1; break;
