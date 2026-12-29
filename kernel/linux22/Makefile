@@ -11,7 +11,7 @@ CPU := $(shell $(CC) -march=i486 -S -o /dev/null -xc /dev/null >/dev/null 2>&1 &
 	$(shell $(CC) -fno-strict-aliasing -S -o /dev/null -xc /dev/null >/dev/null 2>&1 && echo -fno-strict-aliasing)
 VERS := $(shell grep -qs '^.define CONFIG_MODVERSIONS 1' $(KDIR)/include/linux/autoconf.h && \
 	echo -DMODVERSIONS -include $(KDIR)/include/linux/modversions.h)
-CFLAGS_22 = $(CPU) -D__KERNEL__ -DMODULE -I$(KDIR)/include $(VERS) -I$(HERE) -I$(HERE)/../core \
+CFLAGS_22 = $(CPU) -D__KERNEL__ -DMODULE -I$(KDIR)/include -I$(KDIR)/drivers/scsi $(VERS) -I$(HERE) -I$(HERE)/../core \
 	-Wall -Wno-trigraphs -O2 -fomit-frame-pointer -fno-common -Wno-unused -Wno-sign-compare
 
 all: udf26.o

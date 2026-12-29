@@ -33,6 +33,25 @@
 #undef BLKGETSIZE64             /* (the header of Linux 2.4 uses a type that only the kernel knows) */
 #define BLKGETSIZE64 _IOR(0x12, 114, size_t)
 #endif
+
+#if defined(__linux__)
+/* The size of a block device where BLKGETSIZE64 is not known (Linux 2.2,
+ * and 2.4 before 2.4.18): in 512-byte sectors. 0, or -1 with errno */
+static int block_sectors(int fd, uint64_t *bytes)
+{
+    unsigned long sectors;
+    if (ioctl(fd, BLKGETSIZE, &sectors) < 0)
+        return -1;
+    *bytes = (uint64_t)sectors << 9;
+    return 0;
+}
+#elif !defined(_WIN32) && !defined(__DJGPP__)
+static int block_sectors(int fd, uint64_t *bytes)
+{
+    (void)fd, (void)bytes;
+    return -1;
+}
+#endif
 #ifdef _WIN32
 #include "../win/udf_win.h"
 #endif
@@ -493,7 +512,7 @@ int udf_dev_open(udf_dev_t *dev, const char *path, bool read_only, uint32_t bloc
         char drive[16];
         if (optical_name(st.st_rdev, drive)) {
             dev->kind = UDF_DEV_OPTICAL;            /* size from the drive, below */
-        } else if (ioctl(fd, BLKGETSIZE64, &bytes) < 0) {
+        } else if (ioctl(fd, BLKGETSIZE64, &bytes) < 0 && block_sectors(fd, &bytes)) {
             int err = -errno;
             close(fd);
             return err;
@@ -2370,7 +2389,7 @@ int udf_dev_kernel_reread(const char *path, uint64_t *bytes, unsigned *host)
         *bytes = 0;
         int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
-            if (ioctl(fd, BLKGETSIZE64, bytes) < 0)
+            if (ioctl(fd, BLKGETSIZE64, bytes) < 0 && block_sectors(fd, bytes))
                 *bytes = 0;
             close(fd);
         }
