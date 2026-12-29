@@ -525,6 +525,9 @@ Two things to know:
     passphrase cannot change. **Whoever has that file opens the disc
     without the passphrase**: keep it as you would the passphrase, and do
     not make one a disc does not need. A file for another disc is refused.
+    A new passphrase does not undo it: it changes the key slot, not the
+    volume key, so a file saved before still opens the disc (only a new
+    format, which erases the disc, makes a new volume key).
   - **A new disc for such a machine**: `mkudf26 --encrypt --argon-memory 4`
     (1 to 4096 MB; on the small machine itself `mkudf26` already picks half
     its memory). Below 64 MB a guessed passphrase costs less to try:
