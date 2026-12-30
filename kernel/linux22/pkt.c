@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * pkt.c - rewritable optical discs on Linux 2.2: a block device with a cache
- * of whole packets on top of the drive. The same cache as ../linux24/pkt.c.
+ * pkt.c - rewritable optical discs on Linux 2.2 and 2.0 (built there by
+ * ../linux20, U26_L20): a block device with a cache of whole packets on top
+ * of the drive. The same cache as ../linux24/pkt.c.
  *
  * The CD-ROM drivers of Linux 2.2 write nothing, and its CDROM_SEND_PACKET
  * is not in every kernel of it. The drive is found in the SCSI layer from
@@ -33,12 +34,25 @@
 #include <linux/blkdev.h>
 #include <linux/cdrom.h>
 #include <linux/smp_lock.h>
+#ifndef U26_L20
 #include <asm/scatterlist.h>
+#endif
 #include "scsi.h"                               /* (drivers/scsi of the kernel's source) */
 #include "hosts.h"
 
+#ifdef U26_L20
+/* a request whose buffers were taken: free again (as end_request of 2.0's blk.h ends) */
+static void end_that_request_last(struct request *rq)
+{
+	if (rq->sem)
+		up(rq->sem);
+	rq->rq_status = RQ_INACTIVE;
+	wake_up(&wait_for_request);
+}
+#else
 /* exported by ll_rw_blk.c in every 2.2, but 2.2.7's blk.h declares it only for a driver with MAJOR_NR */
 void end_that_request_last(struct request *req);
+#endif
 
 #define SECT    2048
 #define LINE    32768                           /* a piece of the cache */
@@ -105,7 +119,7 @@ static int sizes[MAX_DEV], blksizes[MAX_DEV], hardsects[MAX_DEV];
 
 /* ---- commands ---- */
 
-static void pause(unsigned long ticks)
+static void nap(unsigned long ticks)
 {
 	current->state = TASK_UNINTERRUPTIBLE;
 	schedule_timeout(ticks);
@@ -193,12 +207,20 @@ static int command_once(struct pkt *p, const u8 *cdb, int n, int dir, void *buf,
 		data = p->sg, sg = (int)pages;
 	p->sense = 0;
 	memset(sense, 0, sizeof(sense));
+#ifdef U26_L20
+	/* (as 2.0's scsi_ioctl.c: allocate_device may sleep, with interrupts on) */
+	c = allocate_device(NULL, sd, 1);
+	if (!c)
+		return -1;
+	save_flags(flags);
+#else
 	spin_lock_irqsave(&io_request_lock, flags);
 	c = scsi_allocate_device(NULL, sd, 1);
 	if (!c) {
 		spin_unlock_irqrestore(&io_request_lock, flags);
 		return -1;
 	}
+#endif
 	{
 		struct semaphore sem = MUTEX_LOCKED;
 
@@ -213,7 +235,11 @@ static int command_once(struct pkt *p, const u8 *cdb, int n, int dir, void *buf,
 	}
 	result = c->result;
 	memcpy(sense, c->sense_buffer, sizeof(sense));
+#ifdef U26_L20
+	c->request.rq_status = RQ_INACTIVE;
+#else
 	scsi_release_command(c);
+#endif
 	if (!sd->was_reset && sd->scsi_request_fn)
 		(*sd->scsi_request_fn)();
 	wake_up(&sd->device_wait);
@@ -243,7 +269,7 @@ static int scsi(struct pkt *p, const u8 *cdb, int n, int dir, void *buf, u32 len
 			if (++i > 5 || cdb[0] == 0x2A)
 				return err;
 		} else if ((p->sense & 0xFFFF00) == 0x020400) {
-			pause(HZ / 10);
+			nap(HZ / 10);
 		} else {
 			return err;
 		}
@@ -262,7 +288,7 @@ static int wait_ready(struct pkt *p, int seconds)
 
 		if ((k != 0x020400 && k != 0x023A00 && p->sense >> 16 != 6) || time_after(jiffies, end))
 			return -1;
-		pause(HZ / 4);
+		nap(HZ / 4);
 	}
 	return 0;
 }
@@ -286,17 +312,20 @@ static void put32(u8 *p, u32 v)
  */
 #define DBH (IOPAGES * (PAGE_SIZE / SECT))
 
+#ifndef U26_L20
 static void disk_end_io(struct buffer_head *bh, int uptodate)
 {
 	mark_buffer_uptodate(bh, uptodate);
 	unlock_buffer(bh);
 }
+#endif
 
 static int disk_io(struct pkt *p, int write, u32 first, u32 count, u8 *buf)
 {
 	struct buffer_head *b[DBH];
 	u32 n, i, per = PAGE_SIZE / SECT, max = p->iomax / SECT < DBH ? p->iomax / SECT : DBH;
 	int err = 0;
+	U26_TR("disk_io %d %lu %lu", write, (unsigned long)first, (unsigned long)count);
 
 	for (; !err && count; count -= n, first += n, buf += n * SECT) {
 		n = count < max ? count : max;
@@ -309,7 +338,9 @@ static int disk_io(struct pkt *p, int write, u32 first, u32 count, u8 *buf)
 			bh->b_size = SECT;
 			bh->b_count = 1;
 			bh->b_data = (char *)p->io[i / per] + i % per * SECT;
-			bh->b_end_io = disk_end_io;
+#ifndef U26_L20
+			bh->b_end_io = disk_end_io;     /* (2.0: the driver's end_request unlocks it) */
+#endif
 			if (write) {
 				memcpy(bh->b_data, buf + i * SECT, SECT);
 				bh->b_state = 1 << BH_Uptodate | 1 << BH_Dirty;
@@ -317,6 +348,7 @@ static int disk_io(struct pkt *p, int write, u32 first, u32 count, u8 *buf)
 			b[i] = bh;
 		}
 		ll_rw_block(write ? WRITE : READ, n, b);
+		U26_TR("disk_io submitted");
 		for (i = 0; i < n; i++) {
 			wait_on_buffer(b[i]);
 			if (!buffer_uptodate(b[i]))
@@ -646,6 +678,7 @@ static int probe_disk(struct pkt *p, int write)
 {
 	kdev_t dev = p->dev;
 	u64 n = device_size(dev) >> 11;
+	U26_TR("probe_disk %d", write);
 
 	p->disk = p->blind = 1;
 	p->plen = PER;
@@ -661,7 +694,7 @@ static int probe_disk(struct pkt *p, int write)
 /* What udf26-unlock says of the encryption */
 static int set_key(struct pkt *p, const struct keyblob *k)
 {
-	if (k->data_offset % SECT || k->data_offset >> 43 || (k->sector_size != 512 && k->sector_size != 1024 && k->sector_size != SECT) ||
+	if (((u32)k->data_offset & (SECT - 1)) || k->data_offset >> 43 || (k->sector_size != 512 && k->sector_size != 1024 && k->sector_size != SECT) ||
 	    (k->key_size != 32 && k->key_size != 64) || !(p->xts = kmalloc(sizeof(*p->xts), GFP_KERNEL)))
 		return -1;
 	xts_key(p->xts, k->key, k->key_size);
@@ -858,6 +891,7 @@ static int flush(struct pkt *p)
 	u32 step = p->plen / PER, at, packets = 0, again = 0, seen = 0, i;
 	struct line *l;
 	int err = 0;
+	U26_TR("flush");
 
 	if (!p->ndirty)
 		return 0;
@@ -1034,6 +1068,7 @@ static int serve(struct buffer_head *bh, int write)
 	u32 s, n, i;
 	int err = !p || bh->b_rsector % (SECT / 512) || bh->b_size % SECT;
 	unsigned long was;
+	U26_TR("serve %d %lu %lu", write, bh->b_rsector, bh->b_size);
 
 	if (err)
 		return -1;
@@ -1056,10 +1091,11 @@ static void pkt_request(void)
 		blk_dev[major].current_request = rq->next;
 		for (bh = rq->bh; bh; bh = next) {
 			next = bh->b_reqnext;
+			U26_TR("request %d %lu", rq->cmd, bh->b_rsector);
 			if (rq->cmd == READ || rq->cmd == READA || rq->cmd == WRITE)
 				queue_bh(bh, rq->cmd == WRITE);
 			else
-				bh->b_end_io(bh, 0);
+				U26_BH_DONE(bh, 0);
 		}
 		rq->bh = rq->bhtail = NULL;
 		end_that_request_last(rq);
@@ -1108,15 +1144,20 @@ static int pkt_thread(void *unused)
 	struct buffer_head *bh;
 	int err, write;
 
-	lock_kernel();                          /* (as the kernel's own threads of 2.2) */
+	lock_kernel();                          /* (as the kernel's own threads of 2.2; 2.0: nfsiod) */
 	exit_mm(current);
 	current->session = 1;
 	current->pgrp = 1;
 	strcpy(current->comm, "udf26");
+#ifdef U26_L20
+	current->blocked = ~0UL;
+	current->signal = 0;
+#else
 	spin_lock_irq(&current->sigmask_lock);
 	sigfillset(&current->blocked);
 	recalc_sigpending(current);
 	spin_unlock_irq(&current->sigmask_lock);
+#endif
 	while (!stop_thread) {
 		add_wait_queue(&work, &wait);
 		current->state = TASK_INTERRUPTIBLE;
@@ -1131,7 +1172,7 @@ static int pkt_thread(void *unused)
 			if (err)
 				printk(KERN_ERR "udf26: I/O error, sector %lu\n", bh->b_rsector);
 			spin_lock_irq(&io_request_lock);
-			bh->b_end_io(bh, !err);
+			U26_BH_DONE(bh, !err);
 			spin_unlock_irq(&io_request_lock);
 		}
 		if (time_after(jiffies, last + HZ)) {
@@ -1151,6 +1192,14 @@ int pkt_optical(kdev_t dev)
 		return 1;
 #ifdef CDROM_GET_CAPABILITY
 	return dev_ioctl(dev, CDROM_GET_CAPABILITY, 0) > 0;
+#elif defined(U26_L20)
+	{
+		/* an IDE CD-ROM (ide-cd) knows the table of contents; a disk says EINVAL */
+		struct cdrom_tochdr h;
+		int r = dev_ioctl(dev, CDROMREADTOCHDR, (unsigned long)&h);
+
+		return r != -EINVAL && r != -ENOTTY && r != -ENOSYS;
+	}
 #else
 	return 0;
 #endif
@@ -1169,11 +1218,19 @@ static Scsi_Device *find_drive(kdev_t dev)
 	if (dev_ioctl(dev, SCSI_IOCTL_GET_IDLUN, (unsigned long)&idlun) ||
 	    dev_ioctl(dev, SCSI_IOCTL_GET_BUS_NUMBER, (unsigned long)&host))
 		return NULL;
+#ifdef U26_L20
+	(void)h;
+	for (sd = scsi_devices; sd; sd = sd->next)      /* (2.0: one list of every device) */
+		if (sd->host->host_no == host && sd->id == (idlun.dev_id & 0xFF) &&
+		    sd->lun == (idlun.dev_id >> 8 & 0xFF) && sd->channel == (idlun.dev_id >> 16 & 0xFF))
+			return sd;
+#else
 	for (h = scsi_hostlist; h; h = h->next)
 		for (sd = h->host_no == host ? h->host_queue : NULL; sd; sd = sd->next)
 			if (sd->id == (idlun.dev_id & 0xFF) && sd->lun == (idlun.dev_id >> 8 & 0xFF) &&
 			    sd->channel == (idlun.dev_id >> 16 & 0xFF))
 				return sd;
+#endif
 	return NULL;
 }
 
@@ -1342,23 +1399,23 @@ static int pkt_ioctl(struct inode *in, struct file *f, unsigned int cmd, unsigne
 {
 	if (!in || MINOR(in->i_rdev) >= MAX_DEV)
 		return -ENODEV;
+#ifdef U26_L20
+	if (cmd == BLKGETSIZE) {                /* (2.0's put_user gives nothing back) */
+		put_user((long)sizes[MINOR(in->i_rdev)] * 2, (long *)arg);
+		return 0;
+	}
+#else
 	if (cmd == BLKGETSIZE)
 		return put_user((long)sizes[MINOR(in->i_rdev)] * 2, (long *)arg);
+#endif
 	return -EINVAL;
 }
 
 static struct file_operations pkt_fops = {
-	NULL,                   /* llseek */
-	block_read,
-	block_write,
-	NULL,                   /* readdir */
-	NULL,                   /* poll */
-	pkt_ioctl,
-	NULL,                   /* mmap */
-	NULL,                   /* open */
-	NULL,                   /* flush */
-	NULL,                   /* release */
-	block_fsync,
+	read:   block_read,
+	write:  block_write,
+	ioctl:  pkt_ioctl,
+	fsync:  block_fsync,
 };
 
 int pkt_init(void)

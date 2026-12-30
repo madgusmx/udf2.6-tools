@@ -1,0 +1,163 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# udf26-build-module - build the udf26 kernel module for the kernel that runs
+# (Linux 2.0, 2.2 or 2.4: old SuSE Linux, a 486) and install it in
+# /lib/modules/VERSION/misc. For a kernel none of the package's modules was
+# made for: the packages bring one built already for each system's own kernel.
+#
+#   udf26-build-module [--kdir DIR] [--no-install] [--yes]
+#
+# It needs gcc, make, binutils and the source of the running kernel. What is
+# missing is named, with the SuSE package that has it, and YaST can be opened
+# to install it. Nothing is changed in the kernel's source.
+#
+
+KVER=`uname -r`
+KDIR=
+INSTALL=1
+YES=
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --kdir) KDIR="$2"; shift ;;
+    --kdir=*) KDIR=`echo "$1" | sed 's/^--kdir=//'` ;;
+    --no-install) INSTALL= ;;
+    --yes|-y) YES=1 ;;
+    -h|--help) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "udf26-build-module: unknown option $1 (--help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+say() { echo "udf26-build-module: $*"; }
+die() { echo "udf26-build-module: $*" >&2; exit 1; }
+
+# yes/no from the terminal; no terminal: no
+ask() {
+    [ -n "$YES" ] && return 0
+    [ -t 0 ] || return 1
+    printf "%s [y/N] " "$1"
+    read a
+    case "$a" in y|Y|yes|s|S|si|sí) return 0 ;; esac
+    return 1
+}
+
+case "$KVER" in
+2.0.*) SUB=linux20 ;;
+2.2.*) SUB=linux22 ;;
+2.4.*) SUB=linux24 ;;
+*) die "Linux $KVER: this is for Linux 2.0, 2.2 and 2.4; newer kernels build udf26 with the main package (DKMS or make module)" ;;
+esac
+
+# the module's sources: the package's, or next to this script (the source tree, an unpacked tarball)
+HERE=`dirname "$0"`
+for d in /usr/src/udf26/kernel "$HERE" "$HERE/../kernel" "$HERE/kernel"; do
+    if [ -f "$d/$SUB/Makefile" ] && [ -f "$d/core/udf26_core.c" ]; then SRC="$d"; break; fi
+done
+[ -n "$SRC" ] || die "the module's sources are not here (/usr/src/udf26/kernel): install the udf26 package again"
+
+# the kernel's source: the one named, the running kernel's, /usr/src/linux
+if [ -z "$KDIR" ]; then
+    for d in /lib/modules/$KVER/build /usr/src/linux-$KVER /usr/src/linux-$KVER.SuSE /usr/src/linux; do
+        if [ -f "$d/Makefile" ] && [ -d "$d/include/linux" ]; then KDIR="$d"; break; fi
+    done
+fi
+
+# What is missing, as the packages of SuSE Linux name it (series d, "development")
+check() {
+    MISSING=
+    for p in gcc make ld; do
+        type $p >/dev/null 2>&1 || MISSING="$MISSING $p"
+    done
+    if [ -z "$KDIR" ] || [ ! -f "$KDIR/include/linux/version.h" ]; then
+        MISSING="$MISSING kernel-source"
+    fi
+}
+
+pkgs() {
+    for m in $MISSING; do
+        case $m in
+        gcc) echo "  gcc        - the C compiler: package gcc (series d)" ;;
+        make) echo "  make       - package make (series d)" ;;
+        ld) echo "  ld         - the linker: package binutils (series d)" ;;
+        kernel-source)
+            case "$KVER" in
+            2.0.*) echo "  the source of Linux $KVER: package lx_suse (SuSE 5.3, 6.0) or lx_old (SuSE 6.1), series d" ;;
+            2.2.*) echo "  the source of Linux $KVER: package lx_suse (series d; SuSE 6.1 to 7.0)" ;;
+            *) echo "  the source of Linux $KVER: package lx_suse or kernel-source (series d)" ;;
+            esac ;;
+        esac
+    done
+}
+
+check
+if [ -n "$MISSING" ]; then
+    say "to build the module for Linux $KVER this is missing:"
+    pkgs
+    if type yast >/dev/null 2>&1 && ask "Open YaST now to install it (Choose/Install packages, series d)?"; then
+        yast
+        hash -r 2>/dev/null
+        KDIR=
+        for d in /usr/src/linux-$KVER /usr/src/linux-$KVER.SuSE /usr/src/linux; do
+            if [ -f "$d/Makefile" ] && [ -d "$d/include/linux" ]; then KDIR="$d"; break; fi
+        done
+        check
+    fi
+    if [ -n "$MISSING" ]; then
+        echo "Install it (with YaST, or rpm -i from the CD: suse/d1/...) and run udf26-build-module again." >&2
+        exit 1
+    fi
+fi
+
+# a kernel source that was never configured has no autoconf.h: make oldconfig and make dep do it
+if [ ! -f "$KDIR/include/linux/autoconf.h" ]; then
+    say "the kernel source in $KDIR is not configured yet (no include/linux/autoconf.h)."
+    say "It has to be configured as the running kernel was: its .config (SuSE: /usr/src/linux/.config,"
+    say "or the one of the kernel package), then make oldconfig and make dep."
+    if [ -f "$KDIR/.config" ] && ask "Run 'make oldconfig' and 'make dep' in $KDIR now?"; then
+        (cd "$KDIR" && make oldconfig < /dev/null && make dep) || die "make oldconfig / make dep failed in $KDIR"
+    else
+        die "configure $KDIR first:  cd $KDIR; make oldconfig; make dep"
+    fi
+fi
+
+# the version the module will carry: insmod takes it only where it is the running kernel's
+SVER=`sed -n 's/^#define UTS_RELEASE "\(.*\)"/\1/p' "$KDIR/include/linux/version.h" | head -1`
+if [ -n "$SVER" ] && [ "$SVER" != "$KVER" ]; then
+    say "warning: $KDIR is the source of Linux $SVER, and Linux $KVER is running:"
+    say "insmod will refuse the module (kernel-module version mismatch) unless forced (insmod -f),"
+    say "and it may not work there. The right source is that of the running kernel."
+    ask "Build it anyway?" || exit 1
+fi
+
+# little memory: gcc is slow, and without swap it is killed
+MEM=`sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
+[ -z "$MEM" ] && MEM=`awk '/^Mem:/ { print int($2 / 1024); exit }' /proc/meminfo 2>/dev/null`
+SWAP=`awk '/^Swap:/ { print $2; exit }' /proc/meminfo 2>/dev/null`
+if [ -n "$MEM" ] && [ "$MEM" -lt 16384 ]; then
+    say "this machine has `expr $MEM / 1024` MB of memory: building takes a while${SWAP:+ (swap: `expr $SWAP / 1024` KB)}."
+    [ "${SWAP:-0}" = 0 ] && say "there is no swap: gcc may be killed for want of memory (see the README: a swap file)."
+fi
+
+W=/var/tmp/udf26-build.$$
+rm -rf "$W"; mkdir -p "$W/kernel" || die "cannot write in /var/tmp"
+cp -r "$SRC/core" "$W/kernel/"
+for s in linux20 linux22 linux24; do [ -d "$SRC/$s" ] && cp -r "$SRC/$s" "$W/kernel/"; done
+rm -f "$W"/kernel/*/*.o
+say "building for Linux $KVER with $KDIR (`gcc --version 2>&1 | head -1`)..."
+if ! (cd "$W/kernel/$SUB" && make KDIR="$KDIR" KVER="$KVER" > "$W/make.log" 2>&1); then
+    tail -25 "$W/make.log" >&2
+    die "the build failed: the whole log is $W/make.log"
+fi
+O="$W/kernel/$SUB/udf26.o"
+
+if [ -z "$INSTALL" ]; then
+    say "built: $O (not installed)"
+    exit 0
+fi
+[ "`id -u`" = 0 ] || die "built in $O; run it as root to install it (or copy it to /lib/modules/$KVER/misc/)"
+mkdir -p /lib/modules/$KVER/misc && cp "$O" /lib/modules/$KVER/misc/udf26.o || die "cannot copy it to /lib/modules/$KVER/misc"
+type depmod >/dev/null 2>&1 && depmod -a 2>/dev/null
+rm -rf "$W"
+say "installed: /lib/modules/$KVER/misc/udf26.o"
+say "load it with:  insmod udf26   (or modprobe udf26); then:  mount.udf26 /dev/scd0 /mnt"

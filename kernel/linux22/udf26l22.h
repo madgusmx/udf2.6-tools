@@ -41,6 +41,8 @@
 #define DT_UNKNOWN 0
 #endif
 #define NAME_UTF8 (255 * 4)
+#define U26_TR(fmt, args...) do { } while (0)
+#define U26_BH_DONE(bh, ok) ((bh)->b_end_io((bh), (ok)))   /* a buffer of a request, done */
 /* where a page of the page cache starts in its file: page->offset in bytes,
  * page->index in pages with the large file patch (SuSE's 2.2.16) */
 #ifdef PAGE_MASK_loff

@@ -83,6 +83,15 @@ endif
 # Linker flags
 LDFLAGS := $(NPTL) $(shell $(PKG_CONFIG) --libs $(FUSE_PKG) 2>/dev/null) -lpthread -lrt      # (clock_gettime is in librt before glibc 2.17)
 
+# Linux 2.0 (COOP_THREADS=1): the cooperative threads of the MS-DOS build, not
+# LinuxThreads, which loses its wake-up signals on that kernel
+PTHREAD := -pthread
+ifdef COOP_THREADS
+CFLAGS += -DUDF_COOP_THREADS -I$(INC_DIR)/coop -include $(INC_DIR)/coop/pthread.h   # (first: a struct with a mutex is the same everywhere)
+LDFLAGS := $(filter-out -lpthread,$(LDFLAGS))
+PTHREAD :=
+endif
+
 # Extra flags from a packager (Debian: dpkg-buildflags, hardening)
 CFLAGS += $(EXTRA_CFLAGS)
 LDFLAGS += $(EXTRA_LDFLAGS)
@@ -121,6 +130,9 @@ endif
 # New core (docs/WRITE_ENGINE.md): volume layer, space management, formatter,
 # block cache, device layer. The tools (mkudf26, udf-inspect) use only this.
 CORE_SRCS := $(wildcard $(SRC_DIR)/core/*.c) $(SRC_DIR)/io/dev.c $(SRC_DIR)/io/bcache.c $(SRC_DIR)/io/mmc.c $(wildcard $(SRC_DIR)/crypt/*.c)
+ifdef COOP_THREADS
+CORE_SRCS += $(SRC_DIR)/dos/thread.c
+endif
 CORE_OBJS := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(CORE_SRCS))
 
 # File system layer on top of the core (src/fs/) and the FUSE front end
@@ -183,19 +195,19 @@ tools: $(TOOL_BINS)
 $(BIN_DIR)/tools/fsck.udf26: $(TOOL_DIR)/fsck.udf26.c $(FS_OBJS) $(CORE_OBJS)
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools $(@D)
-	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/fsck.udf26.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) $(NPTL) $(PTHREAD) $(EXTRA_LDFLAGS) -lrt -o $@
 
 # udf26-tools (ls, cp, add... by the name it is called with) works through the file system layer too
 $(BIN_DIR)/tools/udf26-tools: $(TOOL_DIR)/udf26-tools.c $(FS_OBJS) $(CORE_OBJS)
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools $(@D)
-	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/udf26-tools.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/udf26-tools.d -MT $@ $< $(FS_OBJS) $(CORE_OBJS) $(NPTL) $(PTHREAD) $(EXTRA_LDFLAGS) -lrt -o $@
 
 # mkudf26 (formatter) and udf-inspect (volume dump) link only the new core
 $(BIN_DIR)/tools/%: $(TOOL_DIR)/%.c $(CORE_OBJS)
 	$(ECHO) "  LD      $@"
 	$(Q)mkdir -p $(OBJ_DIR)/tools $(@D)
-	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) $(NPTL) -pthread $(EXTRA_LDFLAGS) -lrt -o $@
+	$(Q)$(CC) $(CFLAGS) -MF $(OBJ_DIR)/tools/$*.d -MT $@ $< $(CORE_OBJS) $(NPTL) $(PTHREAD) $(EXTRA_LDFLAGS) -lrt -o $@
 
 # ============================================================================
 # Tests

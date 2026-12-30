@@ -1,5 +1,6 @@
 /*
- * thread.c - MS-DOS (DJGPP): the cooperative threads of src/dos/include/pthread.h.
+ * thread.c - MS-DOS (DJGPP), and Linux 2.0 (UDF_COOP_THREADS): the
+ * cooperative threads of src/dos/include/pthread.h.
  *
  * Every thread has a stack of its own; one runs until it waits, then the
  * next one that can go on runs (round robin). A wait is a loop that gives
@@ -9,7 +10,7 @@
  *
  * Copyright (C) 2025-2026 Gustavo Guillermo. GPL-3.0-or-later.
  */
-#ifdef __DJGPP__
+#if defined(__DJGPP__) || defined(UDF_COOP_THREADS)
 
 #include <errno.h>
 #include <pthread.h>
@@ -38,9 +39,14 @@ static unsigned nkeys;
 
 /* udf_dos_swap(&from->sp, to->sp): the registers a C call keeps, then the stack */
 void udf_dos_swap(uint32_t *save, uint32_t sp);
+#ifdef __DJGPP__
+#define SWAP_SYM "_udf_dos_swap"            /* (COFF: C names start with _) */
+#else
+#define SWAP_SYM "udf_dos_swap"
+#endif
 __asm__(".text\n"
-        ".globl _udf_dos_swap\n"
-        "_udf_dos_swap:\n"
+        ".globl " SWAP_SYM "\n"
+        SWAP_SYM ":\n"
         "    pushl %ebp\n"
         "    pushl %ebx\n"
         "    pushl %esi\n"
@@ -174,9 +180,24 @@ int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a)
 
 int pthread_cond_destroy(pthread_cond_t *c) { (void)c; return 0; }
 
+#ifdef UDF_COOP_THREADS
+#include <sys/select.h>
+/* Linux: the other threads wait too (all of them in a loop like this one), or
+ * are in a system call that blocks: a moment for the rest of the system */
+static void rest(unsigned spins)
+{
+    if (spins % 64 == 63) {
+        struct timeval tv = { 0, 2000 };
+        select(0, NULL, NULL, NULL, &tv);
+    }
+}
+#else
+#define rest(spins) ((void)(spins))
+#endif
+
 static int wait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until)
 {
-    unsigned seq = c->seq;
+    unsigned seq = c->seq, spins = 0;
     int err = 0;
 
     pthread_mutex_unlock(m);
@@ -184,6 +205,7 @@ static int wait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *un
         udf_dos_yield();
         if (c->seq != seq)
             break;
+        rest(spins++);
         if (until) {
             struct timespec now;
             clock_gettime(c->clock, &now);

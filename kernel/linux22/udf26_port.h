@@ -5,20 +5,23 @@
 #include <linux/types.h>
 #include <linux/string.h>
 
-/* 64-bit by 32-bit division with divl, as Linux 2.4's asm/div64.h does it:
- * these kernels have neither that header nor the helpers of gcc's / on 64 bits */
-#define u26_do_div(n, base) ({ \
-	unsigned long __upper, __low, __high, __mod; \
-	asm("" : "=a" (__low), "=d" (__high) : "A" (n)); \
-	__upper = __high; \
-	if (__high) { \
-		__upper = __high % (base); \
-		__high = __high / (base); \
-	} \
-	asm("divl %2" : "=a" (__low), "=d" (__mod) : "rm" (base), "0" (__low), "1" (__upper)); \
-	asm("" : "=A" (n) : "a" (__low), "d" (__high)); \
-	__mod; \
-})
+/* 64-bit by 32-bit division with divl: these kernels have neither asm/div64.h nor the
+ * helpers of gcc's / on 64 bits. The halves are passed as 32-bit values: gcc 2.7 (SuSE
+ * 5.3, 6.0) gets the "A" (edx:eax) operands of Linux 2.4's do_div wrong, and the quotient
+ * came out as garbage (a bitmap read 375 blocks long, over the memory after it). */
+static inline u32 u26_divmod64(u64 *n, u32 base)
+{
+	u32 hi = (u32)(*n >> 32), lo = (u32)*n, qhi = 0, rem;
+
+	if (hi >= base) {
+		qhi = hi / base;
+		hi %= base;
+	}
+	__asm__("divl %4" : "=a" (lo), "=d" (rem) : "0" (lo), "1" (hi), "r" (base));
+	*n = (u64)qhi << 32 | lo;
+	return rem;
+}
+#define u26_do_div(n, base) u26_divmod64(&(n), (base))
 
 static inline u64 u26_div(u64 a, u32 b)
 {
