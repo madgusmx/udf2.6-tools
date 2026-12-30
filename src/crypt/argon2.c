@@ -42,8 +42,11 @@ static void *mem_file(size_t n)
         size_t done = 0;
         void *m;
         int fd;
-        if (!dirs[i] || !dirs[i][0] || statvfs(dirs[i], &st) ||
-            (unsigned long long)st.f_bavail * st.f_frsize < (unsigned long long)n + (64u << 20))
+        if (!dirs[i] || !dirs[i][0] || statvfs(dirs[i], &st))
+            continue;
+        /* (Linux 2.2 leaves f_frsize unset: there it is 1 or anything) */
+        unsigned long fr = st.f_frsize >= 512 && st.f_frsize <= st.f_bsize ? st.f_frsize : st.f_bsize;
+        if ((unsigned long long)st.f_bavail * fr < (unsigned long long)n + (64u << 20))
             continue;
         snprintf(path, sizeof(path), "%s/udf26-argon2.XXXXXX", dirs[i]);
         if ((fd = mkstemp(path)) < 0)
