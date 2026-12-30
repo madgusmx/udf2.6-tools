@@ -4,6 +4,10 @@
 
 - Encrypted discs where memory is short (Linux 2.4 on SuSE 7.0 to 5.3, a 486): the passphrase's derivation (Argon2id, 1 GiB by default) was "Invalid argument" there; the memory it needs is now worked out in a file in `/var/tmp` when the RAM is short (slow, and said), and the error says what it needs.
 - The volume key file: `udf26-tools save-key DEVICE FILE` (or `udf26-unlock --save-volume-key FILE DEVICE`) saves an encrypted disc's volume key, asked with its passphrase; given in place of the passphrase (`--key-file`, `UDF26_KEY_FILE`, `udf26fs -o keyfile=`) it opens that disc at once with no memory. Whoever has the file opens the disc: only for machines that need it.
+- **Linux 2.2** (SuSE 7.0 to 6.1 with their own kernel): the udf26 kernel module for Linux 2.2 (`kernel/linux22`), rewritable discs through the SCSI layer (IDE writers with `hdX=ide-scsi`) and encrypted media. Tested with image files, plain and encrypted, on 2.2.7, 2.2.14 and 2.2.16, and with a CD through `ide-scsi` with 8 MB of memory; writing real discs on Linux 2.2: first tests under way.
+- The programs on Linux 2.2 and 2.0: drive commands go through the drive's `/dev/sgN` (those kernels have neither `SG_IO` nor `CDROM_SEND_PACKET`: `modprobe sg`); block devices are opened there and on Linux 2.4 before 2.4.18 (no `BLKGETSIZE64`).
+- `udf26-unlock` on Linux 2.2 and 2.0: the volume key reaches the module (those kernels drop the options of a mount without the old magic number), and an optical drive is mounted read-write.
+- Argon2id from a file on Linux 2.2: the free space of `/var/tmp` was misread (the kernel leaves `f_frsize` unset).
 - `mkudf26 --argon-memory` takes 1 MB and up (64 before), with a note below 64 MB; on a machine with less than 128 MB the default is half its memory (64 MB before, more than it had).
 
 ## 0.5.29 (December 2026)

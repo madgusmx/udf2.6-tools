@@ -323,6 +323,24 @@ SuSE 7.0 to 5.3 (Linux 2.4 from the ISO, version 0.5.29):
   (see [Encrypted discs](#encrypted-discs-luks2), memory); tested with a
   DVD-R and a BD-R.
 
+Linux 2.2 with the system's own kernel (SuSE 7.0 to 6.1; not in a release
+yet):
+- The udf26 module for Linux 2.2 (`kernel/linux22`): tested in VMs with
+  image files, plain and encrypted, on 2.2.7, 2.2.14 and 2.2.16, and with a
+  CD on an IDE drive through `ide-scsi` with 8 MB of memory. Writing real
+  discs: first tests under way (none of the SCSI or USB adapters QEMU
+  emulates works with Linux 2.2's drivers).
+- IDE writers: boot with `hdc=ide-scsi max_scsi_luns=1` (the drive's
+  `hdX`; without `max_scsi_luns=1` an ATAPI drive can appear on all eight
+  LUNs), then `modprobe ide-scsi; modprobe sg`. On Linux 2.2 and 2.0 the
+  programs reach a drive only through its `/dev/sgN`: without `sg`,
+  `mkudf26` and `udf-drive` say so.
+- To write, mount with `mount.udf26 /dev/scd0 /mnt`.
+- With 8 MB of memory a swap is needed (16 MB is enough): without one the
+  kernel kills programs as soon as memory runs out.
+- The kernel SuSE 6.4 installs does not emulate the FPU: it does not boot on
+  a 486SX. A kernel that boots there emulates it, and that is enough.
+
 The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
 real BD drive passed through to it, Windows ME stops as soon as the drive
 appears, before the driver is asked to mount anything (it does so with two
@@ -513,7 +531,8 @@ Two things to know:
   runs on) can be had. Most machines never need anything else. Where less is
   free (Linux 2.4 on SuSE 7.0 to 5.3 with 256 MB, a 486 with 8 MB), udf26
   works it out in a file in `/var/tmp` instead, which it says, and which is
-  slow: from minutes to hours, and as much free disk. Then, and only then:
+  slow: from minutes to hours (1 GiB on a machine with 256 MB had not
+  finished after 5 hours), and as much free disk. Then, and only then:
   - **The disc's volume key file.** On a machine that opens the disc,
     `udf26-tools save-key /dev/sr0 disc.key` (or `udf26-unlock --key-file
     FILE --save-volume-key disc.key /dev/sr0`) asks for the passphrase and
