@@ -37,6 +37,10 @@
 #include "scsi.h"                               /* (drivers/scsi of the kernel's source) */
 #include "hosts.h"
 
+/* exported by ll_rw_blk.c in every 2.2, but 2.2.7's blk.h declares them only for a driver with MAJOR_NR */
+int end_that_request_first(struct request *req, int uptodate, char *name);
+void end_that_request_last(struct request *req);
+
 #define SECT    2048
 #define LINE    32768                           /* a piece of the cache */
 #define PER     (LINE / SECT)

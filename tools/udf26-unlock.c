@@ -145,6 +145,17 @@ static const struct { const char *name; unsigned long set, clear; int drop; } ge
     { "nofail", 0, 0, 1 }, { "_netdev", 0, 0, 1 }, { "loop", 0, 0, 1 },
 };
 
+/* mount(2) with the magic number Linux before 2.4 wants in the top bits of the
+ * flags: without it 2.2 and 2.0 drop the options (the volume key among them)
+ * and the flags; every mount(8) sets it, later kernels ignore it */
+#ifndef MS_MGC_VAL
+#define MS_MGC_VAL 0xC0ED0000UL
+#endif
+static int mount_k(const char *dev, const char *mnt, unsigned long flags, const void *data)
+{
+    return mount(dev, mnt, "udf26", flags | MS_MGC_VAL, data);
+}
+
 /* a loop device that does not go away by itself at the unmount (Linux before
  * 2.6.25): umount(8) detaches it when /etc/mtab says so */
 static char loop_to_detach[64];
@@ -388,7 +399,7 @@ static int mount_it(const char *dev, const char *mnt, const char *opts, char *ke
     if (flags & MS_REMOUNT) {
         /* mount -o remount[,rw|ro...] DIR: the mount exists (its key, if
          * any, is in the module already); only its flags change */
-        if (mount(dev, mnt, "udf26", flags, data[0] ? data : NULL) < 0) {
+        if (mount_k(dev, mnt, flags, data[0] ? data : NULL) < 0) {
             fprintf(stderr, "%s: cannot remount %s: %s\n", prog, mnt, strerror(errno));
             return 32;
         }
@@ -458,7 +469,7 @@ static int mount_24(const char *dev, const char *mnt, unsigned long flags, const
     if (uname(&u) || strncmp(u.release, "2.4.", 4))
         return 1;
     snprintf(all, sizeof(all), "%s%swrite", data ? data : "", data && *data ? "," : "");
-    if (mount(dev, mnt, "udf26", flags | MS_RDONLY, all))
+    if (mount_k(dev, mnt, flags | MS_RDONLY, all))
         return -1;
     dir = realpath(mnt, NULL);
     f = setmntent("/proc/mounts", "r");
@@ -477,14 +488,14 @@ static int mount_24(const char *dev, const char *mnt, unsigned long flags, const
  * write protection on) is mounted read-only, as mount(8) does by itself */
 static int mount_once(const char *dev, const char *mnt, unsigned long flags, const char *data)
 {
-    if (mount(dev, mnt, "udf26", flags, data) == 0)
+    if (mount_k(dev, mnt, flags, data) == 0)
         return 0;
     if ((errno != EROFS && errno != EACCES) || (flags & MS_RDONLY))
         return -1;
     int r = mount_24(dev, mnt, flags, data);
     if (r <= 0)
         return r;
-    if (mount(dev, mnt, "udf26", flags | MS_RDONLY, data))
+    if (mount_k(dev, mnt, flags | MS_RDONLY, data))
         return -1;
     fprintf(stderr, "%s: %s cannot be written: mounted read-only\n", prog, dev);
     return 0;
