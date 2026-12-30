@@ -181,6 +181,7 @@ void node_read(struct inode *in)
 	int err = -EIO;
 	u64 blk;
 
+	in->i_dev = s->dev;                     /* what generic_readpage reads (not sb->s_dev: see super.c) */
 	in->u.generic_ip = s->iget_set ? big_alloc(sizeof(struct ninfo), GFP_KERNEL) : NULL;
 	if (in->u.generic_ip && !vol_map(sb, s->iget_pref, s->iget_lbn, &blk) && (bh = vol_bread(sb, blk))) {
 		err = u26_parse_fe((u8 *)bh->b_data, sb->s_blocksize, s->iget_lbn, &fe);
@@ -230,7 +231,7 @@ struct inode *node_new(struct inode *dir, int mode, u8 ftype)
 	if (!in)
 		return ERR_PTR(-ENOMEM);
 	in->i_sb = sb;
-	in->i_dev = sb->s_dev;
+	in->i_dev = SBI(sb)->dev;               /* (not sb->s_dev: see read_super in super.c) */
 	in->i_flags = sb->s_flags;
 	in->u.generic_ip = ni = big_alloc(sizeof(*ni), GFP_NOFS);
 	if (!ni)

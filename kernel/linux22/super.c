@@ -674,7 +674,11 @@ static struct super_block *udf26_read_super(struct super_block *sb, void *data, 
 			s->pkt = NULL;
 			goto fail;
 		}
-		sb->s_dev = s->dev;             /* what the kernel syncs, and its page buffers go to */
+		/* (only for the rest of the mount: 2.2's read_super() puts the
+		 * mounted device back in sb->s_dev afterwards, so the inodes take
+		 * the packet device from SBI(sb)->dev, and generic_readpage reads
+		 * their pages there) */
+		sb->s_dev = s->dev;
 	}
 	if (optical)
 		sb->s_flags |= MS_NOATIME | MS_NODIRATIME;      /* reading should not write a disc */
