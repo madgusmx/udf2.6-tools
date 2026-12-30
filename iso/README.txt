@@ -5,7 +5,7 @@ Reads and writes UDF 2.01, 2.50 and 2.60 (DVD-RW, DVD+RW, DVD-RAM, BD-RE,
 USB sticks, disks), formats them, and repairs them after a power cut.
 
   Windows   run setup.exe: it picks the version for this Windows
-  Linux     sudo sh install.sh
+  Linux     sudo sh install.sh   (or setup.sh: the same; old SuSE: as root, sh install.sh)
 
 WIN64       Windows 7, 10 and 11, 64-bit (on WinFsp, inside the installer)
 WIN32       Windows XP SP3, 7 and 10, 32-bit (its own driver, not signed)
@@ -17,6 +17,12 @@ LINUX       Debian 3.1 and later and relatives: the package (apt brings
             openSUSE and others: install.sh builds it from the source, with
             the gcc, make and kernel-source of the system's own discs
             (SuSE 8.0: also gcc30)
+LINUX/SUSE-NATIVE  SuSE 7.0 to 5.3 with their own kernel (Linux 2.2, 2.0):
+            install.sh installs the package of the running kernel, with the
+            udf26 module built for it (RPM, or .tar.gz with an install.sh);
+            for another kernel, udf26-build-module builds the module
+LINUX/SUSE-5.3, -6.1, -7.0  the same systems with Linux 2.4 (k_retro24, also
+            for a 486 without FPU) and udf26 for it (udf26-k24), by hand: rpm -U
 
 Windows 7, 64-bit: to mount discs it needs two updates of Microsoft's, KB4490628
 and then KB4474419; without them it only formats, checks and repairs. They

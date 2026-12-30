@@ -308,10 +308,11 @@ sessions on SuSE 7.3:** a read in the gap between two sessions never came
 back from its USB driver (Linux 2.4.10), and the drive stayed hung until a
 restart; from 0.5.28 the gaps are never read.
 
-SuSE 7.0 to 5.3 (Linux 2.4 from the ISO, version 0.5.29):
+SuSE 7.0 to 5.3 with Linux 2.4 from the ISO (`k_retro24`, version 0.5.29):
 - To write, mount with `mount.udf26 /dev/sr0 /mnt`; a plain `mount -t udf26`
   of that time's `mount` mounts read-only.
-- Boot the `linux24` entry of LILO; the system's own kernel has no udf26.
+- Boot the `linux24` entry of LILO. From 0.5.30 the system's own kernel
+  has udf26 as well (below); Linux 2.4 remains the choice for USB drives.
 - USB drives: on a USB 2 (EHCI) port. IDE writers: boot with
   `hdc=ide-scsi` (the drive's `hdX`), so the drive is `/dev/sr0`.
 - A 486 without a coprocessor (486SX) runs it: the kernel emulates the FPU.
@@ -323,21 +324,36 @@ SuSE 7.0 to 5.3 (Linux 2.4 from the ISO, version 0.5.29):
   (see [Encrypted discs](#encrypted-discs-luks2), memory); tested with a
   DVD-R and a BD-R.
 
-Linux 2.2 with the system's own kernel (SuSE 7.0 to 6.1; not in a release
-yet):
-- The udf26 module for Linux 2.2 (`kernel/linux22`): tested in VMs with
-  image files, plain and encrypted, on 2.2.7, 2.2.14 and 2.2.16, and with a
-  CD on an IDE drive through `ide-scsi` with 8 MB of memory. Writing real
-  discs: first tests under way (none of the SCSI or USB adapters QEMU
-  emulates works with Linux 2.2's drivers).
+SuSE 7.0 to 5.3 with the system's own kernel (Linux 2.2 and 2.0, version
+0.5.30): no other kernel to boot.
+- The ISO's `install.sh` installs the package of the running kernel,
+  `udf26-suse53` (Linux 2.0.35), `udf26-suse60` (2.0.36), `udf26-suse61`
+  (2.2.7), `udf26-suse64` (2.2.14) or `udf26-suse70` (2.2.16): the udf26
+  module built for that kernel and the programs. Each is an RPM, and a
+  `.tar.gz` with an `install.sh` for a system without `rpm`
+  (`LINUX/SUSE-NATIVE` on the ISO).
+- Another 2.0 or 2.2 kernel (one you built, an update): `install.sh`
+  installs the package of its series and says to run `udf26-build-module`,
+  which builds the module for the running kernel from the sources the
+  package brings (`/usr/src/udf26`). It needs gcc, make, binutils and the
+  kernel's source (series d: `lx_suse`); it names what is missing and can
+  open YaST to install it.
+- Tested in VMs with image files, plain and encrypted: 2.0.35, 2.0.36 (also
+  with 8 MB of memory), 2.2.7, 2.2.14 and 2.2.16; on 2.2 also a CD on an IDE
+  drive through `ide-scsi` with 8 MB. Writing real discs with these kernels
+  has not been tried yet: none of the SCSI or USB adapters QEMU emulates
+  works with their drivers, so it waits for a real machine.
 - IDE writers: boot with `hdc=ide-scsi max_scsi_luns=1` (the drive's
   `hdX`; without `max_scsi_luns=1` an ATAPI drive can appear on all eight
-  LUNs), then `modprobe ide-scsi; modprobe sg`. On Linux 2.2 and 2.0 the
-  programs reach a drive only through its `/dev/sgN`: without `sg`,
-  `mkudf26` and `udf-drive` say so.
-- To write, mount with `mount.udf26 /dev/scd0 /mnt`.
+  LUNs), then `modprobe ide-scsi; modprobe sg` (and `modprobe sr_mod` on
+  2.0). On Linux 2.2 and 2.0 the programs reach a drive only through its
+  `/dev/sgN`: without `sg`, `mkudf26` and `udf-drive` say so.
+- To write, mount with `mount.udf26 /dev/scd0 /mnt`; `insmod udf26` (or
+  `modprobe udf26`) first, once per boot.
 - With 8 MB of memory a swap is needed (16 MB is enough): without one the
   kernel kills programs as soon as memory runs out.
+- The packages of SuSE 6.1 to 7.0 and `udf26-k24` bring the same programs:
+  with both installed, the second goes in with `rpm -i --replacefiles`.
 - The kernel SuSE 6.4 installs does not emulate the FPU: it does not boot on
   a 486SX. A kernel that boots there emulates it, and that is enough.
 

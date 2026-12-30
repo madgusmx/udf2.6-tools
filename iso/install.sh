@@ -57,9 +57,49 @@ from_source() {
     exit 0
 }
 
-# SuSE 5.3 to 7.0 (Linux 2.0/2.2, i386): their kernels have no UDF writing. The packages on this disc
-# bring a Linux 2.4 for them (k_retro24, also for a 486 without FPU) and the udf26 module and tools for it
-# (udf26-k24), built with each system's own rpm.
+# SuSE 7.0 to 5.3 with their own kernel (Linux 2.0 and 2.2, i386): the package of the running kernel,
+# its udf26 module built for it, from LINUX/SUSE-NATIVE; another 2.0 or 2.2 kernel gets the package of its
+# series, and udf26-build-module makes the module for it. Nothing to boot. (rpm, or the .tar.gz's install.sh)
+native_suse() {
+    [ "$(id -u)" = 0 ] || { echo "It takes root: su -c \"sh '$here/install.sh'\""; exit 1; }
+    k=$(uname -r); other=
+    case $k in
+        2.0.35) n=53 ;; 2.0.36) n=60 ;; 2.2.7) n=61 ;; 2.2.14) n=64 ;; 2.2.16) n=70 ;;
+        2.0.*) n=60; other=1 ;; 2.2.*) n=70; other=1 ;;
+        *) return 1 ;;
+    esac
+    dir=$here/LINUX/SUSE-NATIVE
+    rpmf=$(ls "$dir"/udf26-suse$n-*.rpm 2>/dev/null | head -n 1)
+    tgz=$(ls "$dir"/udf26-suse$n-*.tar.gz 2>/dev/null | head -n 1)
+    [ -n "$rpmf$tgz" ] || return 1
+    echo "Linux $k: installing udf26-suse$n (the udf26 module and the programs for this system's own kernel)..."
+    if [ -n "$rpmf" ] && command -v rpm > /dev/null 2>&1; then
+        # (--replacefiles: udf26-k24, if there, brings the same programs)
+        rpm -Uvh --replacefiles "$rpmf" || rpm -q udf26-suse$n > /dev/null ||
+            { echo "rpm could not install it (on a damaged rpm database: rpm --rebuilddb, then again)"; exit 1; }
+    else
+        [ -n "$tgz" ] || { echo "There is no rpm here, and no .tar.gz of udf26-suse$n on this disc."; exit 1; }
+        t=/var/tmp/udf26-install.$$; rm -rf "$t"; mkdir -p "$t"
+        (cd "$t" && gzip -dc "$tgz" | tar xf - && sh */install.sh) || { echo "install.sh of udf26-suse$n failed"; exit 1; }
+        rm -rf "$t"
+    fi
+    echo
+    if [ -n "$other" ]; then
+        echo "Its module is for another kernel than Linux $k: build the one for this kernel now with"
+        echo "    udf26-build-module"
+        echo "(it needs gcc, make, binutils and this kernel's source; it says what is missing, and can open YaST)."
+    else
+        echo "Ready:  insmod udf26   (once per boot), then:"
+    fi
+    echo "  mkudf26 /dev/scd0   mount.udf26 /dev/scd0 /mnt   fsck.udf26 /dev/scd0   udf26-test /dev/scd0"
+    echo "An IDE (ATAPI) writer needs hdX=ide-scsi max_scsi_luns=1 at boot, and modprobe ide-scsi sg (README)."
+    echo "Linux 2.4 for these systems is on this disc as well (LINUX/SUSE-5.3, -6.1, -7.0: k_retro24, udf26-k24)."
+    exit 0
+}
+
+# SuSE 5.3 to 7.0 on Linux 2.4 (k_retro24): the udf26 module for that kernel. The packages on this disc
+# The packages on this disc bring a Linux 2.4 for them (k_retro24, also for a 486 without FPU) and the
+# udf26 module and tools for it (udf26-k24), built with each system's own rpm.
 old_suse() {
     [ "$(id -u)" = 0 ] || { echo "It takes root: su -c \"sh '$here/install.sh'\""; exit 1; }
     case $(rpm --version 2>/dev/null | sed 's/.* //') in
@@ -79,7 +119,8 @@ old_suse() {
 
 case "$(uname -s)" in Linux) ;; *) echo "This script is for Linux; on Windows run setup.exe."; exit 1 ;; esac
 case "$(uname -r)-$(uname -m)" in
-    2.0.*-i?86|2.2.*-i?86|2.4.37.11-retro-i?86) command -v rpm > /dev/null 2>&1 && old_suse ;;
+    2.0.*-i?86|2.2.*-i?86) native_suse || { command -v rpm > /dev/null 2>&1 && old_suse; } ;;
+    2.4.37.11-retro-i?86) command -v rpm > /dev/null 2>&1 && old_suse ;;
 esac
 command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 || from_source "There is no package for this system: it is built here."
 [ -n "$deb" ] || from_source "The package is not on this disc."
