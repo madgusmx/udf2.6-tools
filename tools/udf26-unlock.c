@@ -456,8 +456,9 @@ static const char *mount_hint(const char *mnt)
     return " (see dmesg)";
 }
 
-/* Linux 2.4: an optical drive can only be opened to read, also by mount(2):
- * the module is told by an option that it may write, and does it by commands */
+/* Linux 2.4, 2.2 and 2.0: an optical drive can only be opened to read, also
+ * by mount(2): the module is told by an option that it may write, and does it
+ * by commands */
 static int mount_24(const char *dev, const char *mnt, unsigned long flags, const char *data)
 {
     struct utsname u;
@@ -466,7 +467,8 @@ static int mount_24(const char *dev, const char *mnt, unsigned long flags, const
     int ro = 1;
     FILE *f;
 
-    if (uname(&u) || strncmp(u.release, "2.4.", 4))
+    if (uname(&u) || u.release[0] != '2' || u.release[1] != '.' || !strchr("0124", u.release[2]) ||
+        !u.release[2] || u.release[3] != '.')
         return 1;
     snprintf(all, sizeof(all), "%s%swrite", data ? data : "", data && *data ? "," : "");
     if (mount_k(dev, mnt, flags | MS_RDONLY, all))
