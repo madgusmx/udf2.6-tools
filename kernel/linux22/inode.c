@@ -441,7 +441,7 @@ static int udf26_readpage(struct file *f, struct page *page)
 	if (n->inicb) {
 		vol_lock(s);
 		if (n->inicb) {
-			unsigned len = page->offset ? 0 : (unsigned)in->i_size;
+			unsigned len = U26_PAGE_POS(page) ? 0 : (unsigned)in->i_size;
 			char *p = (char *)page_address(page);
 
 			memcpy(p, n->idata, len);

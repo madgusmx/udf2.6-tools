@@ -41,6 +41,13 @@
 #define DT_UNKNOWN 0
 #endif
 #define NAME_UTF8 (255 * 4)
+/* where a page of the page cache starts in its file: page->offset in bytes,
+ * page->index in pages with the large file patch (SuSE's 2.2.16) */
+#ifdef PAGE_MASK_loff
+#define U26_PAGE_POS(pg) ((loff_t)(pg)->index << PAGE_SHIFT)
+#else
+#define U26_PAGE_POS(pg) ((pg)->offset)
+#endif
 
 struct pkt;
 
