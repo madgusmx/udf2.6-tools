@@ -18,6 +18,12 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/utsname.h>
+#endif
 #if !defined(_WIN32) && !defined(__DJGPP__)
 #include <linux/cdrom.h>
 #endif
@@ -145,6 +151,130 @@ static int packet_cmd_once(int fd, const uint8_t *cdb, unsigned cdb_len, int dir
     return -EIO;
 }
 
+#ifdef __linux__
+/*
+ * Linux 2.2 and 2.0 know neither SG_IO nor CDROM_SEND_PACKET: a command
+ * reaches a drive only through its /dev/sgN, in the sg driver's first
+ * interface (as cdrecord did): write() a struct sg_header, the command and
+ * the data to send; read() the header back with the data that came. The
+ * sg node of a /dev/scdN is the one with its host, channel, id and lun.
+ */
+#ifndef SCSI_IOCTL_GET_IDLUN
+#define SCSI_IOCTL_GET_IDLUN 0x5382
+#endif
+#ifndef SCSI_IOCTL_GET_BUS_NUMBER
+#define SCSI_IOCTL_GET_BUS_NUMBER 0x5386
+#endif
+#ifndef SG_SET_RESERVED_SIZE
+#define SG_SET_RESERVED_SIZE 0x2275
+#endif
+
+static int old_linux(void)
+{
+    static int old = -1;
+    struct utsname u;
+    if (old < 0)
+        old = uname(&u) == 0 && u.release[0] == '2' && u.release[1] == '.' &&
+              (u.release[2] == '0' || u.release[2] == '1' || u.release[2] == '2') && u.release[3] == '.';
+    return old;
+}
+
+/* the sg node of the drive open as FD (FD itself if it is one), -1: none */
+static int sg_of(int fd)
+{
+    static int of_fd = -1, sg = -1;
+    static dev_t of_rdev;
+    struct stat st;
+    int idlun[2], bus = -1, my[2], mybus = -1;
+    char name[32];
+
+    if (fstat(fd, &st) || (!S_ISCHR(st.st_mode) && !S_ISBLK(st.st_mode)))
+        return -1;
+    if (S_ISCHR(st.st_mode) && major(st.st_rdev) == 21)
+        return fd;
+    if (fd == of_fd && st.st_rdev == of_rdev && sg >= 0)
+        return sg;
+    if (sg >= 0)
+        close(sg);
+    sg = -1;
+    if (ioctl(fd, SCSI_IOCTL_GET_IDLUN, my) < 0)
+        return -1;                      /* not a drive of the SCSI layer (an IDE drive without ide-scsi) */
+    ioctl(fd, SCSI_IOCTL_GET_BUS_NUMBER, &mybus);
+    for (int i = 0; i < 64 && sg < 0; i++) {
+        if (i < 32)
+            snprintf(name, sizeof(name), "/dev/sg%d", i);
+        else
+            snprintf(name, sizeof(name), "/dev/sg%c", 'a' + (i - 32));      /* (the names of 2.0) */
+        int s = open(name, O_RDWR | O_CLOEXEC);
+        if (s < 0)
+            continue;
+        if (ioctl(s, SCSI_IOCTL_GET_IDLUN, idlun) == 0 && idlun[0] == my[0] &&
+            (ioctl(s, SCSI_IOCTL_GET_BUS_NUMBER, &bus) < 0 || bus == mybus))
+            sg = s;
+        else
+            close(s);
+    }
+    if (sg < 0) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "udf: no /dev/sgN for this drive: the sg driver is needed (modprobe sg)\n");
+        return -1;
+    }
+    int big = 65536;
+    ioctl(sg, SG_SET_RESERVED_SIZE, &big);      /* (32 KB by default; 2.0 knows no such call) */
+    of_fd = fd;
+    of_rdev = st.st_rdev;
+    return sg;
+}
+
+static int sg_v2_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf, size_t len,
+                     unsigned timeout_ms, uint8_t sense[3])
+{
+    static int last_timeout = -1, pack;
+    int sg = sg_of(fd);
+    struct sg_header h;
+    size_t out = dir == 2 ? len : 0, in = dir == 1 ? len : 0;
+    uint8_t *b;
+
+    if (sg < 0)
+        return -ENOTTY;
+    if (cdb_len > 16 || !(b = malloc(sizeof(h) + 16 + (out > in ? out : in))))
+        return -ENOMEM;
+    int t = (int)((uint64_t)timeout_ms * sysconf(_SC_CLK_TCK) / 1000);
+    if (t != last_timeout && ioctl(sg, SG_SET_TIMEOUT, &t) == 0)
+        last_timeout = t;
+    memset(&h, 0, sizeof(h));
+    h.reply_len = (int)(sizeof(h) + in);
+    h.pack_id = pack++;
+    h.twelve_byte = cdb_len == 12 && cdb[0] >= 0xC0;    /* (groups 6 and 7 have no length of their own) */
+    memcpy(b, &h, sizeof(h));
+    memcpy(b + sizeof(h), cdb, cdb_len);
+    if (out)
+        memcpy(b + sizeof(h) + cdb_len, buf, out);
+    int err = 0;
+    if (write(sg, b, sizeof(h) + cdb_len + out) < 0 || read(sg, b, sizeof(h) + in) < 0)
+        err = errno == ENOMEM || errno == EINVAL || errno == E2BIG ? -EINVAL : -EIO;   /* -EINVAL: too big, smaller */
+    memcpy(&h, b, sizeof(h));
+    if (!err && in)
+        memcpy(buf, b + sizeof(h), in);
+    free(b);
+    if (err)
+        return err;
+    if ((h.sense_buffer[0] & 0x70) == 0x70) {                   /* (2.0 says nothing else of a check condition) */
+        if (sense) {
+            sense[0] = h.sense_buffer[2] & 0x0F; sense[1] = h.sense_buffer[12]; sense[2] = h.sense_buffer[13];
+        }
+        return -EIO;
+    }
+    if (h.result || h.target_status || h.host_status) {
+        if (sense)
+            sense[0] = sense[1] = sense[2] = 0;
+        return h.host_status == 0x01 || h.host_status == 0x04 ? -ENODEV : -EIO;
+    }
+    return 0;
+}
+#endif
+
 static int mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *buf,
                    size_t len, unsigned timeout_ms, uint8_t sense[3]);
 
@@ -186,6 +316,10 @@ static int mmc_cmd(int fd, const uint8_t *cdb, unsigned cdb_len, int dir, void *
 #ifdef UDF_USBHOST
     if (udf_usbhost_fd(fd))
         return udf_usbhost_cmd(cdb, cdb_len, dir, buf, len, timeout_ms, sense);
+#endif
+#ifdef __linux__
+    if (old_linux())
+        return sg_v2_cmd(fd, cdb, cdb_len, dir, buf, len, timeout_ms, sense);
 #endif
     memset(&io, 0, sizeof(io));
     memset(sb, 0, sizeof(sb));

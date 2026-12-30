@@ -37,8 +37,7 @@
 #include "scsi.h"                               /* (drivers/scsi of the kernel's source) */
 #include "hosts.h"
 
-/* exported by ll_rw_blk.c in every 2.2, but 2.2.7's blk.h declares them only for a driver with MAJOR_NR */
-int end_that_request_first(struct request *req, int uptodate, char *name);
+/* exported by ll_rw_blk.c in every 2.2, but 2.2.7's blk.h declares it only for a driver with MAJOR_NR */
 void end_that_request_last(struct request *req);
 
 #define SECT    2048
@@ -63,6 +62,7 @@ struct pkt {
 	Scsi_Device *sd;                        /* its drive, NULL: a disk */
 	u8 *io[IOPAGES];                        /* what a command carries, page by page */
 	struct scatterlist sg[IOPAGES];
+	struct buffer_head dbh[IOPAGES * (PAGE_SIZE / 2048)];    /* a disk's I/O */
 	u32 iomax;                              /* bytes in one command */
 	struct super_block *sb;
 	int minor;
@@ -277,27 +277,55 @@ static void put32(u8 *p, u32 v)
 	p[0] = (u8)(v >> 24), p[1] = (u8)(v >> 16), p[2] = (u8)(v >> 8), p[3] = (u8)v;
 }
 
-/* A disk: one block after the other, and what is written waited for */
+/*
+ * A disk (an encrypted image through loop, a partition): through buffers of
+ * our own over the io pages, each piece waited for. Not through the buffer
+ * cache: its dirty blocks would be written by kupdate and sync, and waiting
+ * for them (fsync_dev) from the flush, which can run in a sync or an
+ * umount, waited for the superblock those hold.
+ */
+#define DBH (IOPAGES * (PAGE_SIZE / SECT))
+
+static void disk_end_io(struct buffer_head *bh, int uptodate)
+{
+	mark_buffer_uptodate(bh, uptodate);
+	unlock_buffer(bh);
+}
+
 static int disk_io(struct pkt *p, int write, u32 first, u32 count, u8 *buf)
 {
-	struct buffer_head *bh;
+	struct buffer_head *b[DBH];
+	u32 n, i, per = PAGE_SIZE / SECT, max = p->iomax / SECT < DBH ? p->iomax / SECT : DBH;
+	int err = 0;
 
-	for (; count; count--, first++, buf += SECT) {
-		bh = write ? getblk(p->dev, first, SECT) : bread(p->dev, first, SECT);
-		if (!bh)
-			return -1;
-		if (write) {
-			lock_buffer(bh);
-			memcpy(bh->b_data, buf, SECT);
-			mark_buffer_uptodate(bh, 1);
-			unlock_buffer(bh);
-			mark_buffer_dirty(bh, 0);       /* (record() waits for them) */
-		} else {
-			memcpy(buf, bh->b_data, SECT);
+	for (; !err && count; count -= n, first += n, buf += n * SECT) {
+		n = count < max ? count : max;
+		for (i = 0; i < n; i++) {
+			struct buffer_head *bh = &p->dbh[i];
+
+			memset(bh, 0, sizeof(*bh));
+			bh->b_dev = p->dev;
+			bh->b_blocknr = first + i;
+			bh->b_size = SECT;
+			bh->b_count = 1;
+			bh->b_data = (char *)p->io[i / per] + i % per * SECT;
+			bh->b_end_io = disk_end_io;
+			if (write) {
+				memcpy(bh->b_data, buf + i * SECT, SECT);
+				bh->b_state = 1 << BH_Uptodate | 1 << BH_Dirty;
+			}
+			b[i] = bh;
 		}
-		brelse(bh);
+		ll_rw_block(write ? WRITE : READ, n, b);
+		for (i = 0; i < n; i++) {
+			wait_on_buffer(b[i]);
+			if (!buffer_uptodate(b[i]))
+				err = -1;
+			else if (!write)
+				memcpy(buf + i * SECT, b[i]->b_data, SECT);
+		}
 	}
-	return 0;
+	return err;
 }
 
 /* Sectors between the medium and what the cache holds; what is written is encrypted where it is */
@@ -352,7 +380,7 @@ static int record(struct pkt *p)
 	u8 c[10] = { 0x35, 2 };
 
 	if (p->disk)
-		return fsync_dev(p->dev) ? -1 : 0;
+		return 0;                       /* (each write was waited for) */
 	if (!scsi(p, c, 10, 0, NULL, 0, 60))
 		return wait_ready(p, 600);
 	if (p->sense >> 16 != 5)
@@ -948,22 +976,72 @@ static int one_sector(struct pkt *p, int write, u32 s, u8 *data)
 	return 0;
 }
 
-/* A request of the block device, in the thread (devs_lock held). 0: done */
-static int serve(struct request *rq)
+/*
+ * The requests of the block device. Linux 2.2 has one pool of requests for
+ * every device: a sync can fill it with ours, and then the thread, which
+ * needs requests of its own to reach an image or a disk below (loop, IDE),
+ * would wait for itself. So pkt_request() takes the buffers off each
+ * request and frees the request at once; the thread serves the buffers
+ * from these two lists (io_request_lock), reads first.
+ */
+static struct buffer_head *rd_first, *rd_last, *wr_first, *wr_last;
+
+static void queue_bh(struct buffer_head *bh, int write)
 {
-	struct pkt *p = MINOR(rq->rq_dev) < MAX_DEV ? devs[MINOR(rq->rq_dev)] : NULL;
+	struct buffer_head **first = write ? &wr_first : &rd_first, **last = write ? &wr_last : &rd_last;
+
+	bh->b_reqnext = NULL;
+	if (*first)
+		(*last)->b_reqnext = bh;
+	else
+		*first = bh;
+	*last = bh;
+}
+
+/* the next buffer to serve, NULL: none; *write: what it asks */
+static struct buffer_head *take_bh(int *write)
+{
+	struct buffer_head *bh;
+
+	spin_lock_irq(&io_request_lock);
+	if ((bh = rd_first)) {
+		rd_first = bh->b_reqnext;
+		*write = 0;
+	} else if ((bh = wr_first)) {
+		wr_first = bh->b_reqnext;
+		*write = 1;
+	}
+	if (bh)
+		bh->b_reqnext = NULL;
+	spin_unlock_irq(&io_request_lock);
+	return bh;
+}
+
+static int bh_waiting(void)
+{
+	int any;
+
+	spin_lock_irq(&io_request_lock);
+	any = rd_first || wr_first;
+	spin_unlock_irq(&io_request_lock);
+	return any;
+}
+
+/* One buffer, in the thread (devs_lock held). 0: done */
+static int serve(struct buffer_head *bh, int write)
+{
+	struct pkt *p = MINOR(bh->b_rdev) < MAX_DEV ? devs[MINOR(bh->b_rdev)] : NULL;
 	u32 s, n, i;
-	int err = !p || rq->sector % (SECT / 512) || rq->current_nr_sectors % (SECT / 512) ||
-		  (rq->cmd != READ && rq->cmd != WRITE);
+	int err = !p || bh->b_rsector % (SECT / 512) || bh->b_size % SECT;
 	unsigned long was;
 
 	if (err)
 		return -1;
-	s = rq->sector / (SECT / 512) + p->coff;
-	n = rq->current_nr_sectors / (SECT / 512);
+	s = bh->b_rsector / (SECT / 512) + p->coff;
+	n = bh->b_size / SECT;
 	was = enter(p);
 	for (i = 0; !err && i < n; i++)
-		err = one_sector(p, rq->cmd == WRITE, s + i, (u8 *)rq->buffer + i * SECT);
+		err = one_sector(p, write, s + i, (u8 *)bh->b_data + i * SECT);
 	leave(p, was);
 	return err;
 }
@@ -971,20 +1049,22 @@ static int serve(struct request *rq)
 /* blk_dev[major].request_fn: io_request_lock held, and nothing here may sleep */
 static void pkt_request(void)
 {
-	wake_up(&work);
-}
-
-/* The request at the head of the queue, NULL: none (or only the plug of a queue that waits for more) */
-static struct request *head(void)
-{
 	struct request *rq;
+	struct buffer_head *bh, *next;
 
-	spin_lock_irq(&io_request_lock);
-	rq = blk_dev[major].current_request;
-	if (rq == &blk_dev[major].plug)
-		rq = NULL;
-	spin_unlock_irq(&io_request_lock);
-	return rq;
+	while ((rq = blk_dev[major].current_request) && rq != &blk_dev[major].plug) {
+		blk_dev[major].current_request = rq->next;
+		for (bh = rq->bh; bh; bh = next) {
+			next = bh->b_reqnext;
+			if (rq->cmd == READ || rq->cmd == READA || rq->cmd == WRITE)
+				queue_bh(bh, rq->cmd == WRITE);
+			else
+				bh->b_end_io(bh, 0);
+		}
+		rq->bh = rq->bhtail = NULL;
+		end_that_request_last(rq);
+	}
+	wake_up(&work);
 }
 
 int pkt_flush(struct pkt *p)
@@ -1025,8 +1105,8 @@ static int pkt_thread(void *unused)
 {
 	struct wait_queue wait = { current, NULL };
 	unsigned long last = jiffies;
-	struct request *rq;
-	int err;
+	struct buffer_head *bh;
+	int err, write;
 
 	lock_kernel();                          /* (as the kernel's own threads of 2.2) */
 	exit_mm(current);
@@ -1040,19 +1120,18 @@ static int pkt_thread(void *unused)
 	while (!stop_thread) {
 		add_wait_queue(&work, &wait);
 		current->state = TASK_INTERRUPTIBLE;
-		if (!head() && !stop_thread)
+		if (!bh_waiting() && !stop_thread)
 			schedule_timeout(HZ);
 		current->state = TASK_RUNNING;
 		remove_wait_queue(&work, &wait);
-		while ((rq = head())) {
+		while ((bh = take_bh(&write))) {
 			down(&devs_lock);
-			err = serve(rq);
+			err = serve(bh, write);
 			up(&devs_lock);
+			if (err)
+				printk(KERN_ERR "udf26: I/O error, sector %lu\n", bh->b_rsector);
 			spin_lock_irq(&io_request_lock);
-			if (!end_that_request_first(rq, !err, "udf26")) {
-				blk_dev[major].current_request = rq->next;
-				end_that_request_last(rq);
-			}
+			bh->b_end_io(bh, !err);
 			spin_unlock_irq(&io_request_lock);
 		}
 		if (time_after(jiffies, last + HZ)) {
@@ -1170,7 +1249,12 @@ struct pkt *pkt_attach(struct super_block *sb, int write, const struct keyblob *
 	p->suspect = 0;                                 /* (a drive always says once that the disc is new) */
 
 	/* a sixteenth of the memory, from 512 KB (a machine of 8 MB) to 16 MB */
-	n = num_physpages / (16 * (LINE / PAGE_SIZE));
+	{
+		struct sysinfo si;              /* (2.2.7 does not export num_physpages) */
+
+		si_meminfo(&si);                /* totalram in bytes, on 2.2 */
+		n = (si.totalram >> PAGE_SHIFT) / (16 * (LINE / PAGE_SIZE));
+	}
 	n = n < 16 ? 16 : n > 512 ? 512 : n;
 	p->lines = big_alloc(n * sizeof(*p->lines), GFP_KERNEL);
 	for (; p->lines && p->nlines < n; p->nlines++) {
