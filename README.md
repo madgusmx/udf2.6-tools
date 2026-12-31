@@ -650,6 +650,27 @@ What to know:
 - A DVD-R loses 16 sectors (32 KB) each time the drive stops recording; a
   DVD+R, BD-R or CD-R loses nothing.
 - A closed disc (finalized) is read only, as it should.
+- On Windows 95, 98 and ME the next session is added when the disc rests:
+  half a minute without changes and no file open, when a program ends,
+  when the disc is taken out from Windows, and at shutdown. Until then the
+  tray stays locked. To have it added a few seconds after every change
+  instead (a power cut loses less, but Windows 98 and ME are less steady
+  with it), set the DWORD `PowerSafe` to 1 in
+  `HKLM\System\CurrentControlSet\Services\udf26\Parameters`.
+- Windows 98 and ME: some drives report no
+  table of contents for a write-once disc whose first session is still
+  open, and Windows 98 and ME do not survive that: a fault ("0E") when the
+  drive is plugged in while Windows runs, or when an MS-DOS window opens.
+  Close the first session once, on Linux, before using the disc there:
+  `udf-drive --close /dev/sr0` (right after `mkudf26 -w`, or at any time).
+  The disc stays appendable; it costs about 4 MB on a DVD+R and about
+  180 MB on a DVD-R. Windows 95 and the NT systems do not need it.
+- If a session was not finished (a power cut, Windows stopped, the drive
+  unplugged), what it wrote is lost, and readers that look for the table
+  only at the end of the disc do not find the volume. `udf26fs` and
+  `fsck.udf26` (from 0.5.31) look further back and find the last finished
+  session; mounting the disc read-write and changing anything writes a new
+  table at the end, and every reader finds it again.
 - Running Windows 7 32-bit in QEMU with the drive passed through an emulated
   USB storage device: with a blank write-once disc in the drive, Windows may
   hang at shutdown, with or without udf26 (QEMU's `usb-storage`; being looked
