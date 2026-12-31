@@ -17,6 +17,7 @@ and the format of Blu-ray data discs) mount read-only. This project provides:
 | `udf-drive` | Shows what the driver learns from an optical drive (medium, formatting, write unit) |
 | `udf26.ko` | Linux kernel module (experimental): `mount -t udf26`, reads every volume above, writes disks, images and every rewritable disc (DVD-RW and CD-RW through its own packet layer) |
 | `udf26-unlock` | Mounts an encrypted medium (LUKS2) with the kernel module |
+| `udf26-tools` | Without the module or FUSE (and on Windows, MS-DOS and Android as `udf26-tools.exe`, `UDF26.EXE` and the app): lists, copies to and from, makes directories, renames, deletes and formats, every session of a write-once disc read and one more added; for scripts, and where there is no driver ([below](#without-the-module-or-fuse-udf26-tools)) |
 | `udf26top` | Watches the drivers live, as `btop` does: speed, buffers, commands, errors, what is left to write and its ETA, and their messages |
 
 The names are chosen so they never collide with `mkudffs`/udftools or with
@@ -107,14 +108,13 @@ Anywhere else, build from source (see [Building](#building)).
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
 | Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Debian 13 on ARM, 64-bit (as a Raspberry Pi) | 6.12 | ✅ | ➖ | ✅ | ✅ | 🔜 | tested on images and the package installed, on an emulated machine with 512 MB, with memory pages of 4 KB and of 16 KB (Raspberry Pi 5); Raspberry Pi OS and a real one: not tried yet |
-| Other distributions | | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | not considered yet (udf26fs builds anywhere with libfuse 3.2 or later, or 2.5 to 2.9) |
 | Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with every kind of disc (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
-| Windows 10 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit on WinFsp; 32-bit: the driver of 7 and XP, write-once discs written with udf26-tools |
-| Windows 7 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver |
-| Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, DVD+RW and BD-RE (VM, drives on USB; IDE not tested yet) |
-| Windows ME | | ➖ | ✅ | ➖ | ✅ | ✅ | the driver of 98 and 95, from version 0.5.25 (it hung writing large files before); tested on disks and on every rewritable and write-once kind of disc but BD (VM, real drive) |
-| Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25; tested with DVD+RW and BD-RE (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
-| Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25; tested with DVD+RW (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 10 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit on WinFsp; 32-bit: the driver of 7 and XP, which writes write-once discs too from version 0.5.31 |
+| Windows 7 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver, write-once discs too from version 0.5.31 |
+| Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, every rewritable kind and, from version 0.5.31, BD-R, DVD-R, DVD+R and CD-R (VM, drives on USB; IDE not tested yet) |
+| Windows ME | | ➖ | ✅ | ➖ | ✅ | ✅ | the driver of 98 and 95, from version 0.5.25 (it hung writing large files before); tested on disks and on every rewritable and write-once kind of disc but BD (VM, real drive); write-once discs written from 0.5.31 (the drive there when ME starts, or the first session closed: `mkudf26 -w --w9x-compat`) |
+| Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25, and written from 0.5.31 (their first session closed: `mkudf26 -w --w9x-compat`); tested with DVD+RW, BD-RE, DVD+R and DVD-R (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25, and written from 0.5.31; tested with DVD+RW, DVD+R and DVD-R (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 | MS-DOS (6.22, 7 of Windows 9x, FreeDOS) | | ➖ | ✅ | ➖ | ➖ | 🔜 | after version 0.5.26: `UDF26.EXE` (a 486 or newer, 8 MB, with `CWSDPMI.EXE`), the commands of `udf26-tools` and `UDF26 format`; tested in a VM on images (read, write, format; each checked by `fsck.udf26` on Linux) and on a CD in an emulated IDE drive (every block the same as on Linux); real drives (IDE, or SCSI through ASPI) not tried yet: see [udf26-tools](#without-the-module-or-fuse-udf26-tools) |
 | Android 13 (Bliss OS, x86) | | ✅ | 🔨 | ➖ | ➖ | ✅ | the app ([android/README.md](android/README.md)), without root: it speaks to the drive over USB itself; every rewritable kind (BD-RE, DVD-RW, DVD+RW, DVD-RAM, CD-RW) formatted (also encrypted), written, links, repaired, the DVD-RW closed at unmount, a worn disc's damaged zone set aside; each read back on Linux (VM, drives on USB); write-once discs (BD-R, also encrypted; DVD-R, DVD+R, CD-R) formatted or written in new sessions and closed, read back by the Linux kernel |
 | Android 16 and 10 | | ✅ | 🔨 | ➖ | ➖ | ⬜ | the app on emulators (16: memory pages of 16 KB): images, Rock Ridge, encrypted images; no drive there |
@@ -278,15 +278,16 @@ module and `fsck.udf26`:
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 7.0 (Linux 2.4 from the ISO) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔧 | 🔧 | 🔧 |
 | SuSE 6.4, 6.1 and 5.3 (Linux 2.4 from the ISO) | 🔜 | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔧 | 🔧 | 🔧 |
+| SuSE 5.3 (its own Linux 2.0) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 11 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
+| Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | ⚡ | 🔧 |
-| Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔜 | 🔧 | 🔧 |
-| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | 🔧 | ⚡ |
-| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | 🔧 | ⚡ |
-| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚡ | 🔧 | ⚡ |
+| Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ⚡ |
+| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ⚡ |
+| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ⚡ |
 | MS-DOS (`UDF26.EXE`) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Android 13 (the app, Bliss OS x86) | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 |
 
