@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.30 (December 2026)
 
 - Encrypted discs where memory is short (Linux 2.4 on SuSE 7.0 to 5.3, a 486): the passphrase's derivation (Argon2id, 1 GiB by default) was "Invalid argument" there; the memory it needs is now worked out in a file in `/var/tmp` when the RAM is short (slow, and said), and the error says what it needs.
 - The volume key file: `udf26-tools save-key DEVICE FILE` (or `udf26-unlock --save-volume-key FILE DEVICE`) saves an encrypted disc's volume key, asked with its passphrase; given in place of the passphrase (`--key-file`, `UDF26_KEY_FILE`, `udf26fs -o keyfile=`) it opens that disc at once with no memory. Whoever has the file opens the disc: only for machines that need it.
