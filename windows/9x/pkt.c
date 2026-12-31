@@ -730,6 +730,19 @@ static int complete(struct vol *v, struct line *l)
 	return 0;
 }
 
+/* Write-once: what is on the disc, the core does not change again (it moves what changes). */
+static void wo_frozen(struct vol *v)
+{
+	struct u26_app *a = v->rw.app;
+	u32 f, ratio = v->vol.bits - v->sbits;
+
+	if (!a)
+		return;
+	f = (v->end >> ratio) - (u32)v->vol.pmaps[a->phys].start;
+	if (f > a->frozen && f <= a->nwa)
+		a->frozen = f;
+}
+
 /* One packet to the disc, from piece no on; once more if it fails. */
 static int put(struct vol *v, u32 no)
 {
@@ -751,10 +764,23 @@ static int put(struct vol *v, u32 no)
 			return E_WRITE_FAULT;
 		v->end += PER;
 	}
-	for (i = 0; i < 2; i++) {
+	/* a write-once disc: tried for a few seconds (behind some adapters a drive's "buffer full, wait" comes
+	   without its sense), and what the drive took is not sent again */
+	for (i = 0; i < (v->wo_rw ? 20 : 2); i++) {
 		err = pkt_same(v);
 		if (err)
 			break;
+		if (i && v->wo_rw) {
+			u32 w, nwa = next_writable(v, v->pcmd + 128, NULL, NULL, NULL);
+			if (nwa >= no * PER + v->plen) {
+				trace("udf26: write-once: packet at %u recorded after all (the drive goes on at %u)\n", no * PER, nwa);
+				v->end = nwa;
+				wo_frozen(v);
+				return 0;
+			}
+			for (w = ms_now(); ms_now() - w < 250; )
+				ilb.wait();
+		}
 		from = a->data;
 		if (b) {
 			from = v->pbuf;
@@ -762,8 +788,15 @@ static int put(struct vol *v, u32 no)
 			memcpy(from + LINE, b->data, LINE);
 		}
 		if (!transfer(v, 0x2A, 0, no * PER, v->plen, from)) {
-			if (v->end == no * PER)
+			if (i)
+				trace("udf26: packet at %u written at try %u\n", no * PER, i + 1);
+			if (v->wo_rw) {
+				if (v->end < no * PER + v->plen)
+					v->end = no * PER + v->plen;
+				wo_frozen(v);
+			} else if (v->end == no * PER) {
 				v->end += PER;
+			}
 			return 0;
 		}
 		err = E_WRITE_FAULT;
@@ -774,6 +807,7 @@ static int put(struct vol *v, u32 no)
 		      no * PER, v->sense, nwa, v->end);
 		if (nwa > v->end)
 			v->end = nwa;                   /* (what it took is recorded: not again) */
+		wo_frozen(v);
 	}
 	return err;
 }
