@@ -126,6 +126,12 @@ static void usage(FILE *f)
         "      --noeject          a BD-RE with spare areas (removed: the driver verifies and sets\n"
         "                         damaged zones aside itself): never eject it afterwards, when the\n"
         "                         kernel cannot be made to read it anew (drives that throw the tray)\n"
+        );
+    fprintf(f,
+        "      --w9x-compat       with -w: close the first session afterwards (the disc stays\n"
+        "                         appendable): Windows 98 and ME fault on a write-once disc with\n"
+        "                         no table of contents, which some drives give while its first\n"
+        "                         session is open. Costs about 4 MB on a DVD+R, 180 MB on a DVD-R\n"
         "  -q, --quiet            print nothing but errors\n"
         "  -V, --version          print the version\n"
         "  -h, --help             this help\n"
@@ -261,6 +267,36 @@ static int set_aside(const char *path, const udf_mkfs_layout_t *L, const udf_sur
 /* a BD-RE whose spare areas were removed: eject it (or, with --noeject,
  * make the kernel read it anew) once mkudf26 is done with it, also on error */
 static bool g_noeject;
+static bool g_w9x;                              /* --w9x-compat */
+
+/* Write-once, --w9x-compat: the first session closed, so that the disc has a table of contents. */
+static int close_first_session(const char *path, bool quiet)
+{
+    int fd = open(path, O_RDWR | O_NONBLOCK);
+    udf_mmc_info_t m;
+    uint8_t sk[3] = { 0 };
+    int err;
+
+    if (fd < 0) {
+        fprintf(stderr, "mkudf26: %s: %s\n", path, strerror(errno));
+        return 1;
+    }
+    err = udf_mmc_probe(fd, &m);
+    if (!err && m.write_once && m.nwa_valid && m.next_writable != m.track_start) {
+        if (!quiet) {
+            printf("%s: closing the first session (for Windows 98 and ME)...\n", path);
+            fflush(stdout);
+        }
+        err = udf_mmc_close_track_session(fd, m.track, sk);
+    }
+    close(fd);
+    if (err) {
+        fprintf(stderr, "mkudf26: %s: the first session cannot be closed: %s (drive sense %02X/%02X/%02X);\n"
+                "  the volume is made, and udf-drive --close closes it later\n", path, strerror(-err), sk[0], sk[1], sk[2]);
+        return 1;
+    }
+    return 0;
+}
 #if !defined(UDF_MKUDF26_ENTRY) || defined(__DJGPP__)
 static const char *g_spare_path;
 static void spare_done(void)
@@ -289,7 +325,7 @@ int main(int argc, char **argv)
         { "encrypt", no_argument, 0, 'e' }, { "plain", no_argument, 0, 'p' }, { "key-file", required_argument, 0, 'K' }, { "low-entropy", optional_argument, 0, 2001 },
         { "luks-sector", required_argument, 0, 1001 }, { "argon-memory", required_argument, 0, 'M' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
-        { "noeject", no_argument, 0, 1002 },
+        { "noeject", no_argument, 0, 1002 }, { "w9x-compat", no_argument, 0, 1003 },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
     udf_mkfs_opts_t o = { .udf_rev = 0x0260, .uid = UINT32_MAX, .gid = UINT32_MAX };
@@ -364,6 +400,9 @@ int main(int argc, char **argv)
         case 'K': keyfile = optarg; break;
         case 1002:
             g_noeject = true;
+            break;
+        case 1003:
+            g_w9x = true;
             break;
         case 1001:
             if (parse_u64(optarg, &v) < 0 || v < 512 || v > 4096 || (v & (v - 1))) {
@@ -470,6 +509,10 @@ int main(int argc, char **argv)
         }
     }
 
+    if (g_w9x && !o.write_once) {
+        fprintf(stderr, "mkudf26: --w9x-compat is for write-once discs (with -w)\n");
+        return 2;
+    }
     if (!o.dry_run && !o.create && !o.write_once) {
         int r = udf_dev_remove_spare(path, "mkudf26");
         if (r < 0)
@@ -527,6 +570,8 @@ int main(int argc, char **argv)
         return 1;
     }
     if (ndmg && set_aside(path, &L, dmg, ndmg))
+        return 1;
+    if (g_w9x && L.write_once && !o.dry_run && close_first_session(path, quiet))
         return 1;
     if (!quiet) {
         bool meta = o.udf_rev >= 0x0250;

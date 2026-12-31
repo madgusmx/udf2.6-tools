@@ -158,6 +158,14 @@ it anew (root); when it cannot be, the disc is ejected and you are asked to
 put it back. With \-\-noeject it is never ejected (drives that throw the
 tray, tests): only what to do is said.
 .TP
+.B \-\-w9x\-compat
+With \-w: the first session is closed right after the volume is made, and
+the disc stays appendable. Some drives report no table of contents for a
+write-once disc whose first session is open, and Windows 98 and ME do not
+survive that (a fault when the drive is plugged in, or when an MS\-DOS
+window opens). It costs about 4 MB on a DVD+R and about 180 MB on a DVD\-R.
+A disc formatted already: \fBudf\-drive \-\-close\fP.
+.TP
 .BR \-q ", " \-\-quiet
 Print only errors.
 .SH EXAMPLES

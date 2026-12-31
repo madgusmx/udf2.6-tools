@@ -661,8 +661,9 @@ What to know:
   table of contents for a write-once disc whose first session is still
   open, and Windows 98 and ME do not survive that: a fault ("0E") when the
   drive is plugged in while Windows runs, or when an MS-DOS window opens.
-  Close the first session once, on Linux, before using the disc there:
-  `udf-drive --close /dev/sr0` (right after `mkudf26 -w`, or at any time).
+  Format the disc for them with `mkudf26 -w --w9x-compat`, which closes
+  its first session right away; a disc formatted already: `udf-drive
+  --close /dev/sr0` (on Linux, at any time).
   The disc stays appendable; it costs about 4 MB on a DVD+R and about
   180 MB on a DVD-R. Windows 95 and the NT systems do not need it.
 - If a session was not finished (a power cut, Windows stopped, the drive
