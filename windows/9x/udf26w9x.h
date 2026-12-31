@@ -193,6 +193,7 @@ int vol_sync(struct vol *v, int close);
 int node_store(struct node *n);
 void flusher(void);
 int vol_in_use(struct vol *v);
+int cache_full(struct vol *v);
 int wo_rests(struct vol *v);
 int make_file(struct vol *v, const struct parsed_path *p, const u16 *name, int dir, u32 attr, struct node **out);
 int delete_file(struct vol *v, const struct parsed_path *p, int dir);

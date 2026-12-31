@@ -22,6 +22,8 @@ static int end(struct ioreq *r, int err)
 
 	if (v->wthrough && v->changed)
 		vol_sync(v, 1);
+	else if (v->wo_gap && v->wo_rw && cache_full(v))
+		vol_sync(v, 0);                         /* (a DVD-R: see the write above) */
 	leave();
 	return fail(r, err);
 }
@@ -166,6 +168,8 @@ static int __cdecl fs_write(struct ioreq *r)
 		trace("udf26: chunk %lx: %d, %lx\n", k, err, wrote);
 		if (!err && want == k && (h->commit || n->v->wthrough))
 			err = vol_sync(n->v, 0);
+		else if (!err && n->v->wo_gap && n->v->wo_rw && cache_full(n->v))
+			err = vol_sync(n->v, 0);        /* (a DVD-R: what waits for the commit fills the cache) */
 		leave();
 		unpin(page, pages);
 		r->pos += wrote;

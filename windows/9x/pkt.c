@@ -758,6 +758,7 @@ static int put(struct vol *v, u32 no)
 {
 	struct line *a = line_of(v, no), *b = v->plen == 32 ? line_of(v, no + 1) : NULL;
 	int i, err = E_WRITE_FAULT;
+	u32 sense = 0;
 	u8 *from;
 
 	if (!a || (v->plen == 32 && !b))
@@ -770,8 +771,16 @@ static int put(struct vol *v, u32 no)
 	}
 	while (v->end < no * PER) {                     /* (a DVD-RW: pbuf is free) */
 		memset(v->pbuf, 0, LINE);
-		if (pkt_same(v) || transfer(v, 0x2A, 0, v->end, PER, v->pbuf))
+		if (pkt_same(v))
 			return E_WRITE_FAULT;
+		if (transfer(v, 0x2A, 0, v->end, PER, v->pbuf)) {
+			u32 nwa = v->wo_rw ? next_writable(v, v->pcmd + 128, NULL, NULL, NULL) : 0;
+			if (nwa <= v->end || nwa > no * PER)
+				return E_WRITE_FAULT;
+			trace("udf26: write-once: the drive skipped from %u to %u (a linking block)\n", v->end, nwa);
+			v->end = nwa;                   /* (a DVD-R: what the core left for it) */
+			continue;
+		}
 		v->end += PER;
 	}
 	/* a write-once disc: tried for a few seconds (behind some adapters a drive's "buffer full, wait" comes
@@ -782,6 +791,13 @@ static int put(struct vol *v, u32 no)
 			break;
 		if (i && v->wo_rw) {
 			u32 w, nwa = next_writable(v, v->pcmd + 128, NULL, NULL, NULL);
+			if ((sense & 0xFFFF00) == 0x052100 && nwa > no * PER) {
+				/* not written: the drive went past its address (a linking block) */
+				trace("udf26: write-once: the drive skipped packet %u (it goes on at %u): not written\n",
+				      no * PER, nwa);
+				err = E_WRITE_FAULT;
+				break;
+			}
 			if (nwa >= no * PER + v->plen) {
 				trace("udf26: write-once: packet at %u recorded after all (the drive goes on at %u)\n", no * PER, nwa);
 				v->end = nwa;
@@ -797,6 +813,7 @@ static int put(struct vol *v, u32 no)
 			memcpy(from, a->data, LINE);
 			memcpy(from + LINE, b->data, LINE);
 		}
+		v->sense = 0;
 		if (!transfer(v, 0x2A, 0, no * PER, v->plen, from)) {
 			if (i)
 				trace("udf26: packet at %u written at try %u\n", no * PER, i + 1);
@@ -810,6 +827,7 @@ static int put(struct vol *v, u32 no)
 			return 0;
 		}
 		err = E_WRITE_FAULT;
+		sense = v->sense;
 	}
 	if (v->wo_rw) {
 		u32 nwa = next_writable(v, v->pcmd + 128, NULL, NULL, NULL);
@@ -870,6 +888,8 @@ static u32 wo_safe(struct vol *v)
 
 	if (!v->wo_rw || v->committing || !a)
 		return 0xFFFFFFFF;
+	if (v->wo_gap)
+		return 0;       /* a DVD-R: its drive skips a linking block each time it stops, so all goes at the commit */
 	nwa = ((u32)v->vol.pmaps[a->phys].start + a->nwa) << ratio;
 	return nwa > keep ? (nwa - keep) & ~(u32)(v->plen - 1) : 0;
 }
@@ -911,6 +931,8 @@ int pkt_flush(struct vol *v)
 
 	if (v->flushing)
 		return E_WRITE_FAULT;
+	if (!safe)
+		return 0;                               /* (write-once: nothing may go yet) */
 	v->flushing = 1;
 	/* first every read, then every write: turning from one to the other takes a drive seconds */
 	for (at = 0; !err && (l = dirty_upto(v, at, safe)); at = (l->no & ~(step - 1)) + step) {

@@ -416,6 +416,12 @@ static u32 dirty_limit(struct vol *v)
 	return v->plen || n < 129 ? n : 129;
 }
 
+/* The cache holds as much changed as it should: a write-once disc whose changes wait for the commit (a DVD-R) commits. */
+int cache_full(struct vol *v)
+{
+	return v->ndirty >= dirty_limit(v);
+}
+
 u8 *block_put(struct vol *v, u64 blk, int fresh)
 {
 	u32 shift = LINE_BITS - v->vol.bits, i = (u32)blk & ((1u << shift) - 1);
