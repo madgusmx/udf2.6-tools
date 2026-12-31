@@ -805,6 +805,8 @@ static int load_metadata_partition(udf_vol_t *vol, uint8_t *buf)
  * partition holding it (0xFFFFFFFF = unused). UDF 1.50 VATs (no header,
  * trailing identifier) are not supported.
  */
+#define UDF_VAT_SCAN 262144u    /* blocks looked at back from the last one written (512 MB) */
+
 static int load_vat(udf_vol_t *vol, uint8_t *buf)
 {
     udf_pmap_t *pm = &vol->pmaps[vol->virt_pref];
@@ -813,9 +815,14 @@ static int load_vat(udf_vol_t *vol, uint8_t *buf)
     uint64_t last = vol->dev.last_recorded ? vol->dev.last_recorded - 1
                   : vol->dev.write_once ? atomic_load(&vol->dev.seq_end) - 1 : vol->dev.total_blocks - 1;
 
-    /* the last written block; some writers leave a few blocks of padding after it */
-    for (uint64_t b = last; b + 32 > last && b >= pp->start; b--) {
+    /* the last written block; some writers leave a few blocks of padding after it.
+     * Not there: a session that was not finished (a writer stopped, power lost)
+     * left blocks after the last VAT; that one, further back, is the volume as it
+     * was (what came after it is lost), and the next commit puts one at the end. */
+    for (uint64_t b = last; b <= last && b + UDF_VAT_SCAN > last && b >= pp->start; b--) {
         uint32_t lbn = (uint32_t)(b - pp->start);
+        if (b + 32 == last)
+            vlog("no virtual allocation table near the last block (%llu): looking further back", (unsigned long long)last);
         if (udf_bc_read(vol->bc, b, 1, buf) < 0)
             continue;
         if (!udf_tag_ok(buf, vol->bs, TID_FE, lbn) && !udf_tag_ok(buf, vol->bs, TID_EFE, lbn))
@@ -881,6 +888,9 @@ static int load_vat(udf_vol_t *vol, uint8_t *buf)
         vol->num_files = get32(v, VAT_NUM_FILES);
         vol->num_dirs = get32(v, VAT_NUM_DIRS);
         pm->vat_block = b;
+        if (b + 32 <= last)
+            vlog("warning: the last virtual allocation table is at block %llu, %llu blocks before the last one written: "
+                 "a session was not finished, what it wrote is lost", (unsigned long long)b, (unsigned long long)(last - b));
         /* on write-once media the integrity descriptor stays open; a valid
          * VAT is what makes the volume consistent (UDF 2.2.11) */
         vol->lvid_open = false;

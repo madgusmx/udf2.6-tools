@@ -135,8 +135,8 @@ static int command(struct vol *v, const u8 *cdb, u32 n, int dir, void *buf, u32 
 	if (err && (s->status & SRB_HAS_SENSE || v->pcmd[2]))
 		v->sense = (u32)(v->pcmd[2] & 15) << 16 | (u32)v->pcmd[12] << 8 | v->pcmd[13];
 	if (err && v->sense >> 8 != 0x0204)
-		trace("udf26: command %x: srb %x, scsi %x, sense %x\n", cdb[0], s->status, s->scsi,
-		      v->sense);
+		trace("udf26: command %x at %x: srb %x, scsi %x, sense %x\n", cdb[0], (u32)cdb[2] << 24 | (u32)cdb[3] << 16 | (u32)cdb[4] << 8 | cdb[5],
+		      s->status, s->scsi, v->sense);
 	n = err && !v->sense && s->scsi == 2 && cdb[0] != 0x03;
 	free_iop(c.iop);
 	if (n) {                                        /* the adapter did not ask what was wrong */
@@ -768,6 +768,13 @@ static int put(struct vol *v, u32 no)
 		}
 		err = E_WRITE_FAULT;
 	}
+	if (v->wo_rw) {
+		u32 nwa = next_writable(v, v->pcmd + 128, NULL, NULL, NULL);
+		trace("udf26: write-once: packet at %u not written (sense %x); the drive goes on at %u, we at %u\n",
+		      no * PER, v->sense, nwa, v->end);
+		if (nwa > v->end)
+			v->end = nwa;                   /* (what it took is recorded: not again) */
+	}
 	return err;
 }
 
@@ -872,8 +879,18 @@ int pkt_flush(struct vol *v)
 		}
 	}
 	t1 = ms_now();
-	for (at = 0; !err && (l = dirty_upto(v, at, safe)); at = (l->no & ~(step - 1)) + step, packets++)
-		err = put(v, l->no & ~(step - 1));
+	for (at = 0; !err && (l = dirty_upto(v, at, safe)); at = (l->no & ~(step - 1)) + step, packets++) {
+		u32 no = l->no & ~(step - 1);
+		err = put(v, no);
+		if (!err && v->wo_rw) {                 /* (write-once: on the disc for good, whatever comes after) */
+			struct line *o;
+			for (o = line_of(v, no); o; o = step == 2 && o->no == no ? line_of(v, no + 1) : NULL)
+				if (o->dirty[0] | o->dirty[1]) {
+					o->dirty[0] = o->dirty[1] = 0;
+					v->ndirty--;
+				}
+		}
+	}
 	t2 = ms_now();
 	if (!err && packets && !v->wo_rw && record(v))
 		err = E_WRITE_FAULT;
