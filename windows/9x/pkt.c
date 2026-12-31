@@ -482,6 +482,27 @@ int pkt_read(struct vol *v, u32 first, u32 count, u8 *buf)
  * track that has any, plus one), and its sectors are read with READ(10) of
  * our own. As pkt_wo_end of the NT driver.
  */
+/* A drive just plugged, or after a bus reset: until it says it is ready (no disc: at once), up to 30 s. */
+static void wait_ready(struct vol *v)
+{
+	static const u8 tur[6] = { 0, 0, 0, 0, 0, 0 };
+	u32 t = ms_now(), w;
+	int i;
+
+	for (i = 0; ms_now() - t < 30000; i++) {
+		v->sense = 0;
+		if (!scsi(v, tur, 6, 0, NULL, 0, 10))
+			break;
+		if ((v->sense & 0xFFFF00) == 0x023A00)
+			break;                          /* no disc */
+		for (w = ms_now(); ms_now() - w < 500; )
+			ilb.wait();
+	}
+	t = ms_now() - t;
+	if (i)
+		trace("udf26: the drive was not ready: %u tries, %u ms, sense %x\n", i, t, v->sense);
+}
+
 void pkt_wo(struct vol *v)
 {
 	static const u8 config[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };
@@ -497,6 +518,7 @@ void pkt_wo(struct vol *v)
 	v->pcmd = v->pbuf + 65536;
 	v->pmax = 32;
 	b = v->pbuf;
+	wait_ready(v);
 	memset(b, 0, 64);
 	if (scsi(v, config, 10, 1, b, 8, 30))
 		goto out;
@@ -784,10 +806,55 @@ int pkt_commit(struct vol *v)
 	return 0;
 }
 
+/*
+ * A write-once disc between commits: up to which sector the cache may go to
+ * the disc. The core may still change any block from its frozen mark on (an
+ * entry, a directory), so only what lies well before its next block goes:
+ * the transfer being written and a packet more stay in memory. ~0: all.
+ */
+static u32 wo_safe(struct vol *v)
+{
+	struct u26_app *a = v->rw.app;
+	u32 ratio = v->vol.bits - v->sbits, nwa, keep = 65536 / SECT + 2 * v->plen;
+
+	if (!v->wo_rw || v->committing || !a)
+		return 0xFFFFFFFF;
+	nwa = ((u32)v->vol.pmaps[a->phys].start + a->nwa) << ratio;
+	return nwa > keep ? (nwa - keep) & ~(u32)(v->plen - 1) : 0;
+}
+
+/* The first changed piece from at on whose packet ends by safe. */
+static struct line *dirty_upto(struct vol *v, u32 at, u32 safe)
+{
+	struct line *l = dirty_from(v, at);
+
+	if (l && safe != 0xFFFFFFFF && (l->no & ~(v->plen / PER - 1)) * PER + v->plen > safe)
+		return NULL;
+	return l;
+}
+
+/* Written up to safe: those pieces are clean, and the core does not change them again (it moves what changes). */
+static void wo_written(struct vol *v, u32 safe)
+{
+	struct u26_app *a = v->rw.app;
+	u32 ratio = v->vol.bits - v->sbits, f, at = 0;
+	struct line *l;
+
+	while ((l = dirty_from(v, at)) && l->no * PER < safe) {
+		l->dirty[0] = l->dirty[1] = 0;
+		v->ndirty--;
+		at = l->no + 1;
+	}
+	f = (safe >> ratio) - (u32)v->vol.pmaps[a->phys].start;
+	if (f > a->frozen)
+		a->frozen = f;
+	trace("udf26: write-once: on the disc up to %u, frozen at %u\n", safe, a->frozen);
+}
+
 /* Every changed piece of the volume to the disc, and only then they are clean. */
 int pkt_flush(struct vol *v)
 {
-	u32 step = v->plen / PER, at, packets = 0, again = 0, seen = 0, t = ms_now(), t1, t2, t3;
+	u32 step = v->plen / PER, at, packets = 0, again = 0, seen = 0, t = ms_now(), t1, t2, t3, safe = wo_safe(v);
 	struct line *l;
 	int err = 0;
 
@@ -795,7 +862,7 @@ int pkt_flush(struct vol *v)
 		return E_WRITE_FAULT;
 	v->flushing = 1;
 	/* first every read, then every write: turning from one to the other takes a drive seconds */
-	for (at = 0; !err && (l = dirty_from(v, at)); at = (l->no & ~(step - 1)) + step) {
+	for (at = 0; !err && (l = dirty_upto(v, at, safe)); at = (l->no & ~(step - 1)) + step) {
 		err = pkt_same(v);
 		if (!err)
 			err = complete(v, l);
@@ -805,7 +872,7 @@ int pkt_flush(struct vol *v)
 		}
 	}
 	t1 = ms_now();
-	for (at = 0; !err && (l = dirty_from(v, at)); at = (l->no & ~(step - 1)) + step, packets++)
+	for (at = 0; !err && (l = dirty_upto(v, at, safe)); at = (l->no & ~(step - 1)) + step, packets++)
 		err = put(v, l->no & ~(step - 1));
 	t2 = ms_now();
 	if (!err && packets && !v->wo_rw && record(v))
@@ -833,7 +900,10 @@ int pkt_flush(struct vol *v)
 	}
 	trace("udf26: %u packets written, %u twice: %d; ms: %u completed, %u written", packets, again, err, t1 - t, t2 - t1);
 	trace(", %u recorded, %u verified\n", t3 - t2, ms_now() - t3);
-	if (!err) {
+	if (!err && safe != 0xFFFFFFFF) {
+		wo_written(v, safe);
+		v->failed = 0;
+	} else if (!err) {
 		all_clean(v);
 		v->failed = 0;
 	} else if (err == E_WRONG_DISK) {

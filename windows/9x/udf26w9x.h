@@ -57,7 +57,7 @@ struct vol {
 	struct node *nodes;
 	/* optical discs (pkt.c) */
 	u8 plen;                                /* sectors in a packet; 0: not one of those */
-	u8 held, blind, suspect, flushing, failed;
+	u8 held, blind, suspect, flushing, failed, committing;
 	u16 profile;
 	u8 closed;                              /* a DVD-RW: to be opened again before it is written */
 	u32 end;                                /* sectors from here on were never written: in order only */

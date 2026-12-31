@@ -190,9 +190,12 @@ int vol_begin(struct vol *v)
 		return 0;
 	now(&sec, &ns);
 	pkt_hold(v, 1);
-	err = dos_error(v, u26_rw_sync(&v->rw, &v->vol, &v->io, 0, sec, ns));
-	if (!err)
-		err = cache_flush(v);
+	err = 0;
+	if (!v->rw.app) {                               /* (write-once: nothing is marked; the next commit records it all) */
+		err = dos_error(v, u26_rw_sync(&v->rw, &v->vol, &v->io, 0, sec, ns));
+		if (!err)
+			err = cache_flush(v);
+	}
 	if (!err) {
 		v->open = 1;
 		v->synced = v->last;
@@ -219,8 +222,10 @@ int vol_sync(struct vol *v, int close)
 	one = cache_flush(v);                           /* everything before the mark that says all is well */
 	if (!one)
 		one = dos_error(v, u26_rw_sync(&v->rw, &v->vol, &v->io, close && !err, sec, ns));
+	v->committing = 1;                              /* (write-once: now all of it goes) */
 	if (!one)
 		one = cache_flush(v);
+	v->committing = 0;
 	if (!one)
 		one = pkt_commit(v);                    /* (write-once: recorded, and where it goes on) */
 	if (one)

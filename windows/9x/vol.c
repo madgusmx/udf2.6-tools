@@ -355,8 +355,17 @@ static int mount(struct ioreq *r)
 {
 	struct vrp *p = (struct vrp *)r->a1.volh;
 	struct vol *v, *old;
-	int err = vol_open(p, (u8)r->a2.ul, &v);
+	int err;
 
+	for (old = vols; old; old = old->next)
+		if (old->drive == (u8)r->a2.ul && old->held && !old->gone) {
+			/* its tray is locked by us: the same disc, and on a write-once one what is
+			   not committed yet is not on it (read anew, it would not be found) */
+			trace("udf26: drive %u: locked: the same disc\n", old->drive);
+			r->rh = old->vrp;
+			return E_VOLUME_EXISTS;
+		}
+	err = vol_open(p, (u8)r->a2.ul, &v);
 	if (err)
 		return err;
 	for (old = vols; old; old = old->next)          /* back again, with files open? */
