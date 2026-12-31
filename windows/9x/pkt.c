@@ -25,6 +25,7 @@
 
 #define SECT            2048
 #define PER             (LINE / SECT)           /* sectors in a piece of the cache */
+#define AT(no)          ((no) * PER - v->lpad)  /* its first sector (write-once: pieces start lpad early) */
 
 /* Where things are in the supervisor's structures (the DDK's dcb.h, iop.h) */
 #define DCB_EXPANSION   0x04                    /* what the layers add to a request */
@@ -511,6 +512,8 @@ static void wait_ready(struct vol *v)
 		trace("udf26: the drive was not ready: %u tries, %u ms, sense %x\n", i, t, v->sense);
 }
 
+static u32 next_writable(struct vol *v, u8 *b, u32 *start, u32 *size, u32 *fixed);
+
 void pkt_wo(struct vol *v)
 {
 	static const u8 config[10] = { 0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0 };
@@ -562,6 +565,16 @@ out:
 	trace("udf26: write-once disc (profile %x)? its end: %u\n", v->profile, end);
 	if (end) {
 		v->wo = v->end = end;
+		/* its open track's packets (32 sectors on a CD and a BD, 16 on a DVD) begin pieces of the cache: a CD's
+		   second track, after a closed session, starts anywhere */
+		if (next_writable(v, b, &start, NULL, NULL)) {
+			u32 unit = v->profile == 0x09 || v->profile >= 0x40 ? 32 : 16;
+			v->wo_skew = start;
+			v->lpad = (unit - start % unit) % unit;
+			if (v->lpad)
+				trace("udf26: write-once: the open track starts at %u: pieces of the cache %u sectors early\n",
+				      start, v->lpad);
+		}
 		return;
 	}
 	_PageFree(v->pbuf, 0);
@@ -721,17 +734,17 @@ static int complete(struct vol *v, struct line *l)
 		;
 	if (i == n)
 		return 0;
-	bad = pkt_read(v, l->no * PER, PER, v->pbuf);
+	bad = pkt_read(v, AT(l->no), PER, v->pbuf);
 	for (i = 0; i < n; i++) {
 		if (l->valid[0] >> i & 1)
 			continue;
 		for (k = 0; bad && k < 1u << ratio; k++) {
 			u32 at = (i << ratio) + k;
-			if (!pkt_read(v, l->no * PER + at, 1, v->pbuf + at * SECT))
+			if (!pkt_read(v, AT(l->no) + at, 1, v->pbuf + at * SECT))
 				continue;
 			if (v->sense >> 16 != 3)
 				return E_READ_FAULT;            /* not unreadable: gone, or worse */
-			trace("udf26: sector %u cannot be read: zeros\n", l->no * PER + at);
+			trace("udf26: sector %u cannot be read: zeros\n", AT(l->no) + at);
 			memset(v->pbuf + at * SECT, 0, SECT);
 		}
 		memcpy(l->data + i * bs, v->pbuf + i * bs, bs);
@@ -763,25 +776,26 @@ static int put(struct vol *v, u32 no)
 
 	if (!a || (v->plen == 32 && !b))
 		return E_WRITE_FAULT;
-	if (v->closed && no * PER >= v->end && (pkt_same(v) || reopen(v)))
+	if (v->closed && AT(no) >= v->end && (pkt_same(v) || reopen(v)))
 		return E_WRITE_FAULT;
-	if (v->wo_rw && no * PER < v->end) {
-		trace("udf26: write-once: sector %u is recorded (up to %u): refused\n", no * PER, v->end);
+	if (v->wo_rw && AT(no) < v->end) {
+		trace("udf26: write-once: sector %u is recorded (up to %u): refused\n", AT(no), v->end);
 		return E_WRITE_PROTECT;
 	}
-	while (v->end < no * PER) {                     /* (a DVD-RW: pbuf is free) */
-		memset(v->pbuf, 0, LINE);
+	while (v->end < AT(no)) {                     /* (a DVD-RW: pbuf is free) */
+		u32 fill = v->wo_rw ? v->plen : PER;    /* (write-once: whole packets; a CD's are fixed) */
+		memset(v->pbuf, 0, fill * SECT);
 		if (pkt_same(v))
 			return E_WRITE_FAULT;
-		if (transfer(v, 0x2A, 0, v->end, PER, v->pbuf)) {
+		if (transfer(v, 0x2A, 0, v->end, fill, v->pbuf)) {
 			u32 nwa = v->wo_rw ? next_writable(v, v->pcmd + 128, NULL, NULL, NULL) : 0;
-			if (nwa <= v->end || nwa > no * PER)
+			if (nwa <= v->end || nwa > AT(no))
 				return E_WRITE_FAULT;
 			trace("udf26: write-once: the drive skipped from %u to %u (a linking block)\n", v->end, nwa);
 			v->end = nwa;                   /* (a DVD-R: what the core left for it) */
 			continue;
 		}
-		v->end += PER;
+		v->end += fill;
 	}
 	/* a write-once disc: tried for a few seconds (behind some adapters a drive's "buffer full, wait" comes
 	   without its sense), and what the drive took is not sent again */
@@ -791,15 +805,15 @@ static int put(struct vol *v, u32 no)
 			break;
 		if (i && v->wo_rw) {
 			u32 w, nwa = next_writable(v, v->pcmd + 128, NULL, NULL, NULL);
-			if ((sense & 0xFFFF00) == 0x052100 && nwa > no * PER) {
+			if ((sense & 0xFFFF00) == 0x052100 && nwa > AT(no)) {
 				/* not written: the drive went past its address (a linking block) */
 				trace("udf26: write-once: the drive skipped packet %u (it goes on at %u): not written\n",
-				      no * PER, nwa);
+				      AT(no), nwa);
 				err = E_WRITE_FAULT;
 				break;
 			}
-			if (nwa >= no * PER + v->plen) {
-				trace("udf26: write-once: packet at %u recorded after all (the drive goes on at %u)\n", no * PER, nwa);
+			if (nwa >= AT(no) + v->plen) {
+				trace("udf26: write-once: packet at %u recorded after all (the drive goes on at %u)\n", AT(no), nwa);
 				v->end = nwa;
 				wo_frozen(v);
 				return 0;
@@ -814,14 +828,14 @@ static int put(struct vol *v, u32 no)
 			memcpy(from + LINE, b->data, LINE);
 		}
 		v->sense = 0;
-		if (!transfer(v, 0x2A, 0, no * PER, v->plen, from)) {
+		if (!transfer(v, 0x2A, 0, AT(no), v->plen, from)) {
 			if (i)
-				trace("udf26: packet at %u written at try %u\n", no * PER, i + 1);
+				trace("udf26: packet at %u written at try %u\n", AT(no), i + 1);
 			if (v->wo_rw) {
-				if (v->end < no * PER + v->plen)
-					v->end = no * PER + v->plen;
+				if (v->end < AT(no) + v->plen)
+					v->end = AT(no) + v->plen;
 				wo_frozen(v);
-			} else if (v->end == no * PER) {
+			} else if (v->end == AT(no)) {
 				v->end += PER;
 			}
 			return 0;
@@ -832,7 +846,7 @@ static int put(struct vol *v, u32 no)
 	if (v->wo_rw) {
 		u32 nwa = next_writable(v, v->pcmd + 128, NULL, NULL, NULL);
 		trace("udf26: write-once: packet at %u not written (sense %x); the drive goes on at %u, we at %u\n",
-		      no * PER, v->sense, nwa, v->end);
+		      AT(no), v->sense, nwa, v->end);
 		if (nwa > v->end)
 			v->end = nwa;                   /* (what it took is recorded: not again) */
 		wo_frozen(v);
@@ -847,7 +861,7 @@ static int check(struct vol *v, u32 no, struct line *a, struct line *b, u32 afte
 {
 	if (v->blind)
 		return 1;
-	if (transfer(v, 0x28, v->pbuffer && after > v->pbuffer + v->pbuffer / 4 + 131072 ? 0 : 8, no * PER, b ? 2 * PER : PER, v->pbuf)) {
+	if (transfer(v, 0x28, v->pbuffer && after > v->pbuffer + v->pbuffer / 4 + 131072 ? 0 : 8, AT(no), b ? 2 * PER : PER, v->pbuf)) {
 		if (v->sense >> 16 != 5)
 			return 0;
 		trace("udf26: the drive does not read back from the disc: no verification\n");
@@ -891,7 +905,9 @@ static u32 wo_safe(struct vol *v)
 	if (v->wo_gap)
 		return 0;       /* a DVD-R: its drive skips a linking block each time it stops, so all goes at the commit */
 	nwa = ((u32)v->vol.pmaps[a->phys].start + a->nwa) << ratio;
-	return nwa > keep ? (nwa - keep) & ~(u32)(v->plen - 1) : 0;
+	if (nwa < keep + v->wo_skew)
+		return 0;
+	return ((nwa - keep - v->wo_skew) & ~(u32)(v->plen - 1)) + v->wo_skew;     /* (packets from the track's start) */
 }
 
 /* The first changed piece from at on whose packet ends by safe. */
@@ -899,7 +915,7 @@ static struct line *dirty_upto(struct vol *v, u32 at, u32 safe)
 {
 	struct line *l = dirty_from(v, at);
 
-	if (l && safe != 0xFFFFFFFF && (l->no & ~(v->plen / PER - 1)) * PER + v->plen > safe)
+	if (l && safe != 0xFFFFFFFF && AT(l->no & ~(v->plen / PER - 1)) + v->plen > safe)
 		return NULL;
 	return l;
 }
@@ -911,7 +927,7 @@ static void wo_written(struct vol *v, u32 safe)
 	u32 ratio = v->vol.bits - v->sbits, f, at = 0;
 	struct line *l;
 
-	while ((l = dirty_from(v, at)) && l->no * PER < safe) {
+	while ((l = dirty_from(v, at)) && AT(l->no) < safe) {
 		l->dirty[0] = l->dirty[1] = 0;
 		v->ndirty--;
 		at = l->no + 1;

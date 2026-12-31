@@ -91,7 +91,7 @@ static int start_write_once(struct vol *v)
 		return -U26_EROFS;
 	}
 	v->fe_pref = (u16)virt;
-	err = u26_rw_setup_app(&v->rw, &v->vol, &v->io, v->vat_blk, v->end >> ratio, v->plen >> ratio, 0,
+	err = u26_rw_setup_app(&v->rw, &v->vol, &v->io, v->vat_blk, v->end >> ratio, v->plen >> ratio, v->wo_skew >> ratio,
 			       v->wo_gap >> ratio);
 	if (err) {
 		u26_rw_release(&v->rw, &v->io);

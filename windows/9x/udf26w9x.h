@@ -65,6 +65,8 @@ struct vol {
 	u8 wo_rw;                               /* that disc open for writing: appended at end, never before */
 	u8 wo_gap;                              /* sectors a DVD-R's drive may skip after it stops */
 	u32 wo_top;                             /* the end of its track, in sectors */
+	u32 lpad, wo_skew;                      /* write-once: the cache's pieces start lpad blocks early, so that
+	                                           packets of the open track (from wo_skew) begin pieces */
 	u32 vat_blk;                            /* the block of the VAT's file entry, as found at mount */
 	u32 pbuffer;                            /* bytes the drive keeps */
 	u32 pmax;                               /* sectors in one command */

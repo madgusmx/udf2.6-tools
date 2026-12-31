@@ -320,15 +320,32 @@ static int line_read(struct line *l, u32 i)
 {
 	struct vol *v = l->v;
 	u32 n = LINE >> v->vol.bits, ratio = v->vol.bits - v->sbits, k, bs = v->vol.bs;
-	u64 left = v->blocks - (u64)l->no * n;
+	s64 first = (s64)l->no * n - v->lpad;          /* (write-once: pieces start lpad blocks early) */
+	u64 left;
 	u8 *to = (l->valid[0] | l->valid[1]) ? bounce : l->data;
 	int err;
 
+	if (first < 0) {                                /* before the disc's first block: zeros */
+		for (k = 0; k < (u32)-first; k++) {
+			memset(l->data + k * bs, 0, bs);
+			SET(l->valid, k);
+		}
+		if (i < k)
+			return 0;
+	}
+	left = v->blocks - (u64)first;
 	if (left < n)
 		n = (u32)left;
-	err = read_in(v, (l->no * (LINE >> v->vol.bits)) << ratio, n << ratio, to);
+	if (first < 0) {
+		err = 0;
+		for (k = (u32)-first; k < n && !err; k++)
+			if (!BIT(l->valid, k) && !(err = read_in(v, (u32)(first + k) << ratio, 1u << ratio, l->data + k * bs)))
+				SET(l->valid, k);
+		return err;
+	}
+	err = read_in(v, (u32)first << ratio, n << ratio, to);
 	if (err && err != E_NOT_READY && err != E_WRONG_DISK) {         /* a bad neighbour is not our problem */
-		err = read_in(v, (l->no * (LINE >> v->vol.bits) + i) << ratio, 1u << ratio, l->data + i * bs);
+		err = read_in(v, ((u32)first + i) << ratio, 1u << ratio, l->data + i * bs);
 		if (!err)
 			SET(l->valid, i);
 	} else if (!err) {
@@ -394,14 +411,14 @@ void all_clean(struct vol *v)
 
 u8 *block_get(struct vol *v, u64 blk)
 {
-	u32 shift = LINE_BITS - v->vol.bits, i = (u32)blk & ((1u << shift) - 1);
+	u32 shift = LINE_BITS - v->vol.bits, i = (u32)(blk + v->lpad) & ((1u << shift) - 1);
 	struct line *l;
 
 	if (v->gone || blk >= v->blocks) {
 		v->err = v->gone ? E_WRONG_DISK : 0;
 		return NULL;
 	}
-	l = line_get(v, (u32)(blk >> shift));
+	l = line_get(v, (u32)((blk + v->lpad) >> shift));
 	if (!l || (!BIT(l->valid, i) && line_read(l, i)))
 		return NULL;
 	return l->data + (i << v->vol.bits);
@@ -424,7 +441,7 @@ int cache_full(struct vol *v)
 
 u8 *block_put(struct vol *v, u64 blk, int fresh)
 {
-	u32 shift = LINE_BITS - v->vol.bits, i = (u32)blk & ((1u << shift) - 1);
+	u32 shift = LINE_BITS - v->vol.bits, i = (u32)(blk + v->lpad) & ((1u << shift) - 1);
 	struct line *l;
 
 	if (v->gone || blk >= v->blocks) {
@@ -433,7 +450,7 @@ u8 *block_put(struct vol *v, u64 blk, int fresh)
 	}
 	if (v->ndirty >= dirty_limit(v) && cache_flush(v))
 		return NULL;
-	l = line_get(v, (u32)(blk >> shift));
+	l = line_get(v, (u32)((blk + v->lpad) >> shift));
 	if (!l || (!fresh && !BIT(l->valid, i) && line_read(l, i)))
 		return NULL;
 	if (!(l->dirty[0] | l->dirty[1]))
