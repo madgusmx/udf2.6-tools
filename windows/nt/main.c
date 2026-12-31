@@ -1153,5 +1153,8 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
 	IoRegisterFileSystem(g.cd);
 	IoRegisterFileSystem(g.disk);
 	trace("udf26: loaded\n");
+#ifdef UDF26_UNTESTED
+	DbgPrint("udf26: UNTESTED build (64-bit): it has not been tried on any Windows yet\n");
+#endif
 	return STATUS_SUCCESS;
 }

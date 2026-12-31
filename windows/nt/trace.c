@@ -8,7 +8,7 @@
 #include "udf26nt.h"
 
 #ifdef TRACE
-#define PORT ((PUCHAR)0xE9)
+#define PORT ((PUCHAR)(ULONG_PTR)0xE9)
 int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
 
 static KSPIN_LOCK lock;
@@ -43,6 +43,12 @@ NTKERNELAPI NTSTATUS NTAPI PsLookupThreadByThreadId(HANDLE id, PETHREAD *thread)
  * return addresses in its stack (XP's KTHREAD). For deadlocks: open
  * \udf26-threads on a volume that still answers. See scripts/nt-stacks.sh.
  */
+#ifdef _WIN64
+void trace_threads(void)
+{
+	trace("udf26: threads: only on 32-bit builds (the offsets are XP's KTHREAD)\n");
+}
+#else
 void trace_threads(void)
 {
 	ULONG base = (ULONG)g.driver->DriverStart, size = g.driver->DriverSize, id, *p, *top, n;
@@ -67,4 +73,5 @@ void trace_threads(void)
 		ObDereferenceObject(t);
 	}
 }
+#endif
 #endif
