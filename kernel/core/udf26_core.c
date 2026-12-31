@@ -297,7 +297,7 @@ int u26_map(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *block)
 		*block = (u64)pm->start + lbn;
 		return 0;
 	case U26_PM_VIRT:
-		if (lbn >= pm->nvat || pm->vat[lbn] == 0xFFFFFFFFu ||
+		if (lbn >= pm->nvat || pm->vat[lbn] >= U26_VAT_NEW ||
 		    pm->vat[lbn] >= vol->pmaps[pm->phys].length)
 			return -U26_EIO;
 		*block = (u64)vol->pmaps[pm->phys].start + pm->vat[lbn];
@@ -1718,7 +1718,8 @@ int u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u2
 
 	if (n->readonly)
 		return -U26_EOPNOTSUPP;
-	if ((err = node_block(vol, n->pref, n->lbn, &blk)) < 0)
+	/* (an entry not written yet may have no place: on a write-once disc, until written) */
+	if (!fresh && (err = node_block(vol, n->pref, n->lbn, &blk)) < 0)
 		return err;
 	if (fresh) {
 		struct u26_fe_new nf;
@@ -2187,10 +2188,11 @@ static int meta_grow_cb(void *ctx, u16 pref, u32 want)
 #define VAT_NUM_FILES   136
 #define VAT_NUM_DIRS    140
 
+/* x (partition block) up to the start of a write unit; units count from a->skew (medium blocks) */
 static u32 unit_up(const struct u26_app *a, u32 start, u32 x)
 {
-	u32 u = a->unit ? a->unit : 1, abs = start + x;
-	return (abs + u - 1) / u * u - start;
+	u32 u = a->unit ? a->unit : 1, abs = start + x - a->skew % u;
+	return (abs + u - 1) / u * u + a->skew % u - start;
 }
 
 static int app_alloc(struct u26_app *a, struct u26_pmap *vpm, u32 plen, u16 pref, u32 want, u32 *lbn, u32 *got)
@@ -2210,13 +2212,13 @@ static int app_alloc(struct u26_app *a, struct u26_pmap *vpm, u32 plen, u16 pref
 	}
 	if ((int)pref != a->virt)
 		return -U26_EROFS;
-	/* new virtual blocks, each on the next writable block right away
-	 * (reads of it before it is written: the glue's zeros) */
+	/* new virtual blocks: a place on the disc when they are written (u26_wmap),
+	 * so nothing taken waits unwritten among what is (a disc is written in order) */
 	if (vpm->nvat + want > a->vatcap || a->nwa + want > plen)
 		return -U26_ENOSPC;
 	*lbn = vpm->nvat;
 	for (i = 0; i < want; i++)
-		vpm->vat[vpm->nvat++] = a->nwa++;
+		vpm->vat[vpm->nvat++] = U26_VAT_NEW;
 	*got = want;
 	a->changed = 1;
 	return 0;
@@ -2257,7 +2259,7 @@ static int app_read_vat(const struct u26_io *io, const struct u26_vol *vol, cons
 }
 
 int u26_rw_setup_app(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io, u64 vat_blk, u64 next,
-		     u32 unit, u32 gap)
+		     u32 unit, u32 skew, u32 gap)
 {
 	struct u26_app *a;
 	struct u26_pmap *vpm;
@@ -2290,6 +2292,7 @@ int u26_rw_setup_app(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io
 	if (vat_blk < ph->start || vat_blk >= (u64)ph->start + ph->length)
 		return -U26_EIO;
 	a->unit = unit ? unit : 1;
+	a->skew = skew;
 	a->gap = gap;
 	/* the VAT: its entry, its header (kept for the next ones) */
 	if (!(a->fe = io->alloc(io->ctx, bs)))

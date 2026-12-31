@@ -111,7 +111,7 @@ static int kmount(kmnt_t *m, const char *img, unsigned bs, u32 unit)
     if (io_read(&m->im, last, b) || !u26_is_vat_fe(b, bs, (u32)(last - m->vol.pmaps[m->phys].start)))
         return -EIO;
     m->im.floor = last + 1;
-    if ((err = u26_rw_setup_app(&m->rw, &m->vol, &m->io, last, 0, unit, 0)))
+    if ((err = u26_rw_setup_app(&m->rw, &m->vol, &m->io, last, 0, unit, unit > 1 ? 7 : 0, 0)))
         return err;
     u64 fsd;
     if ((err = u26_map(&m->vol, m->vol.fsd_pref, m->vol.fsd_lbn, &fsd)) || io_read(&m->im, fsd, b) ||
@@ -366,7 +366,7 @@ static void vat_case(uint16_t rev, u32 unit)
     CHECK(!sub.n.inicb, "%04x: directory still embedded", rev);
     CHECK((err = kcommit(&m)) == 0, "%04x: commit 1: %d", rev, err);
     u32 end1 = m.rw.app->rec_end, pstart = m.vol.pmaps[m.phys].start;
-    CHECK((pstart + end1) % unit == 0, "%04x: the VAT does not end a unit of %u (%u)", rev, unit, pstart + end1);
+    CHECK((pstart + end1 - (unit > 1 ? 7 : 0)) % unit == 0, "%04x: the VAT does not end a unit of %u from 7 (%u)", rev, unit, pstart + end1);
     rewrites += m.im.rewrites;
     knode_done(&root); knode_done(&sub); knode_done(&f);
     kumount(&m);

@@ -156,6 +156,7 @@ int  u26_meta_extents(const u8 *b, unsigned bs, u32 loc, struct u26_ext *out, u3
 /* write-once volumes: the Virtual Allocation Table (UDF 2.2.11) */
 #define U26_FT_VAT20        248
 #define U26_VAT_FREE        0xFFFFFFFFu     /* VAT entry: virtual block not used */
+#define U26_VAT_NEW         0xFFFFFFFEu     /* (in memory) taken, not written yet: no place on the disc */
 /* An entry at loc (physical partition) that holds a UDF 2.x VAT: 1, else 0. */
 int  u26_is_vat_fe(const u8 *b, unsigned bs, u32 loc);
 /* The VAT's contents v[0, size): where its entries start, how many. */
@@ -386,7 +387,8 @@ struct u26_app {
 	int virt, phys;             /* the maps: virtual, and the physical one it is in */
 	u32 nwa, frozen;            /* physical partition blocks */
 	u32 rec_end;                /* after a commit: the block after the VAT's entry */
-	u32 unit, gap;              /* write unit (blocks); blocks a drive may skip after a commit */
+	u32 unit, skew, gap;        /* write unit (blocks), counted from skew (a medium block: a CD's track start);
+	                               blocks a drive may skip after a commit */
 	u32 prev_vat;               /* the VAT's entry on the disc (partition block) */
 	u32 nfiles, ndirs;          /* as the VAT header tells them */
 	u32 vatcap, *orig_vat, orig_n; int own_vat;  /* room in the map's vat[] (ours); the glue's array, given back */
@@ -411,10 +413,10 @@ struct u26_rw {
 int  u26_rw_setup(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io);
 /* The same for a write-once volume (one virtual map, VAT loaded): vat_blk,
  * the medium block of the VAT's entry; next, the disc's next writable block
- * (0: unknown, after the VAT); unit, the write unit (16 DVD, 32 BD, 1 CD...);
- * gap, link blocks a drive may skip after a commit (DVD-R: 0 to 16). */
+ * (0: unknown, after the VAT); unit, the write unit (16 DVD, 32 BD, a CD's
+ * packet), its units counted from medium block skew (a CD's track start); gap, link blocks a drive may skip after a commit (DVD-R: 0 to 16). */
 int  u26_rw_setup_app(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io, u64 vat_blk, u64 next,
-		      u32 unit, u32 gap);
+		      u32 unit, u32 skew, u32 gap);
 /* The metadata partition grows by at least want blocks (u26_space_alloc
  * does it by itself when the metadata partition is full): a run of the
  * physical partition, aligned to its units, added to the metadata file and
