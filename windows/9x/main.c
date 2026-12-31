@@ -332,6 +332,8 @@ int __cdecl control_c(u32 msg, u32 ebx, void *params)
 			for (v = vols; v; v = v->next)
 				if (v->open && !wo_rests(v))
 					vol_sync(v, 1);
+				else if (v->open && v->changed && !vol_in_use(v))
+					vol_sync(v, 0); /* (write-once: its session, the tray kept: ME may not say it shuts down) */
 			leave();
 		}
 		return 1;
