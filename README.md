@@ -114,8 +114,8 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows 7 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit (WinFsp) needs [two updates of Microsoft's](#windows-7-64-bit); 32-bit: own driver, write-once discs too from version 0.5.31 |
 | Windows XP | | 🔜 | ✅ | ➖ | ✅ | ✅ | 32-bit, SP3: the same driver, tested on disks, USB, every rewritable kind and, from version 0.5.31, BD-R, DVD-R, DVD+R and CD-R (VM, drives on USB; IDE not tested yet) |
 | Windows ME | | ➖ | ✅ | ➖ | ✅ | ✅ | the driver of 98 and 95, from version 0.5.25 (it hung writing large files before); tested on disks and on every rewritable and write-once kind of disc but BD (VM, real drive); write-once discs written from 0.5.31 (the drive there when ME starts, or the first session closed: `mkudf26 -w --w9x-compat`) |
-| Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25, and written from 0.5.31 (their first session closed: `mkudf26 -w --w9x-compat`); tested with DVD+RW, BD-RE, DVD+R and DVD-R (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
-| Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25, and written from 0.5.31; tested with DVD+RW, DVD+R and DVD-R (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25, and written from 0.5.31 (their first session closed: `mkudf26 -w --w9x-compat`); tested with DVD+RW, BD-RE, DVD+R, DVD-R and CD-R (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
+| Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25, and written from 0.5.31; tested with DVD+RW, DVD+R, DVD-R and CD-R (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 | MS-DOS (6.22, 7 of Windows 9x, FreeDOS) | | ➖ | ✅ | ➖ | ➖ | 🔜 | after version 0.5.26: `UDF26.EXE` (a 486 or newer, 8 MB, with `CWSDPMI.EXE`), the commands of `udf26-tools` and `UDF26 format`; tested in a VM on images (read, write, format; each checked by `fsck.udf26` on Linux) and on a CD in an emulated IDE drive (every block the same as on Linux); real drives (IDE, or SCSI through ASPI) not tried yet: see [udf26-tools](#without-the-module-or-fuse-udf26-tools) |
 | Android 13 (Bliss OS, x86) | | ✅ | 🔨 | ➖ | ➖ | ✅ | the app ([android/README.md](android/README.md)), without root: it speaks to the drive over USB itself; every rewritable kind (BD-RE, DVD-RW, DVD+RW, DVD-RAM, CD-RW) formatted (also encrypted), written, links, repaired, the DVD-RW closed at unmount, a worn disc's damaged zone set aside; each read back on Linux (VM, drives on USB); write-once discs (BD-R, also encrypted; DVD-R, DVD+R, CD-R) formatted or written in new sessions and closed, read back by the Linux kernel |
 | Android 16 and 10 | | ✅ | 🔨 | ➖ | ➖ | ⬜ | the app on emulators (16: memory pages of 16 KB): images, Rock Ridge, encrypted images; no drive there |
@@ -286,9 +286,9 @@ module and `fsck.udf26`:
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ⚡ |
-| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ⚡ |
-| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ⚡ |
+| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ✅ |
+| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ✅ |
+| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ✅ |
 | MS-DOS (`UDF26.EXE`) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Android 13 (the app, Bliss OS x86) | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 |
 
