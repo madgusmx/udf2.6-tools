@@ -329,8 +329,8 @@ static int slow_down(struct vol *v, u8 *b)
 	return 0;
 }
 
-/* A CD-RW: incremental recording in fixed packets */
-static int cd_packets(struct vol *v, u8 *b)
+/* Incremental recording: a CD in fixed packets of v->plen; packet 0: variable packets (a DVD-R) */
+static int write_params(struct vol *v, u8 *b, int packet)
 {
 	static const u8 get[10] = { 0x5A, 8, 5, 0, 0, 0, 0, 0, 72, 0 };
 	u8 set[10], *p;
@@ -346,11 +346,11 @@ static int cd_packets(struct vol *v, u8 *b)
 	n = 2 + p[1];
 	p[0] &= 0x7F;
 	p[2] = (p[2] & 0x80) | 0x40;                    /* buffer underrun protection, incremental */
-	p[3] = 0xC0 | 0x20 | 5;                         /* more sessions, fixed packets, data */
+	p[3] = 0xC0 | (packet ? 0x20 : 0) | 5;          /* more sessions, fixed packets (or not), data */
 	p[4] = 8;                                       /* mode 1, 2048 bytes */
 	p[5] = p[8] = 0;
 	p[10] = p[11] = p[12] = 0;
-	p[13] = (u8)v->plen;
+	p[13] = packet ? (u8)v->plen : 0;
 	memmove(b + 8, p, n);
 	memset(b, 0, 8);
 	memset(set, 0, sizeof(set));
@@ -414,7 +414,7 @@ static int probe(struct vol *v, u8 *b)
 	}
 	if ((v->plen != 16 && v->plen != 32) || start & (v->plen - 1))
 		return -1;
-	if (v->profile == 0x0A && cd_packets(v, b))
+	if (v->profile == 0x0A && write_params(v, b, 1))
 		return -1;
 	return slow_down(v, b);
 }
@@ -539,11 +539,104 @@ out:
 	v->profile = 0;
 }
 
+/* The open (invisible) track of a write-once disc: its next writable address, or 0. */
+static u32 next_writable(struct vol *v, u8 *b, u32 *start, u32 *size, u32 *fixed)
+{
+	static const u8 disc[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 };
+	u8 c[10] = { 0x52, 1, 0, 0, 0, 0xFF, 0, 0, 36, 0 };
+	u32 last;
+
+	memset(b, 0, 36);
+	if (scsi(v, c, 10, 1, b, 36, 30)) {
+		/* some drives refuse track 0xFF on a DVD-R: the last track of the last session, by number */
+		memset(b, 0, 34);
+		if (scsi(v, disc, 10, 1, b, 34, 30))
+			return 0;
+		last = (u32)b[11] << 8 | b[6];
+		c[4] = (u8)(last >> 8), c[5] = (u8)last;
+		memset(b, 0, 36);
+		if (scsi(v, c, 10, 1, b, 36, 30))
+			return 0;
+	}
+	if (!(b[7] & 1))
+		return 0;
+	if (start)
+		*start = be32(b + 8);
+	if (size)
+		*size = be32(b + 24);
+	if (fixed)
+		*fixed = (b[6] & 0x30) == 0x30 ? be32(b + 20) : b[6] & 0x40 ? 0 : 0xFFFFFFFF;  /* ~0: variable packets */
+	return be32(b + 12);
+}
+
+/*
+ * A write-once disc not closed, for writing: in order from its next writable
+ * address, in packets of 16 sectors (DVD), 32 (BD; a CD in fixed packets),
+ * counted from the track's start; a DVD-R in incremental recording (its
+ * drive may skip 16, a linking block, after it stops). As the NT driver.
+ */
+static int wo_start(struct vol *v, u8 *b)
+{
+	static const u8 disc[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 };
+	u32 start = 0, size = 0, fixed = 0, nwa;
+
+	memset(b, 0, 34);
+	if (scsi(v, disc, 10, 1, b, 34, 30))
+		return -1;
+	if ((b[2] & 3) == 2) {
+		trace("udf26: write-once disc closed: read-only\n");
+		return -1;
+	}
+	nwa = next_writable(v, b, &start, &size, &fixed);
+	if (!nwa || nwa < start || nwa >= start + size)
+		return -1;
+	v->wo_gap = 0;
+	switch (v->profile) {
+	case 0x09:                                      /* CD-R */
+		if (fixed == 0xFFFFFFFF) {
+			trace("udf26: CD-R track in variable packets: read-only\n");
+			return -1;
+		}
+		v->plen = (u8)(fixed ? fixed : 32);
+		if (write_params(v, b, 1))
+			return -1;
+		break;
+	case 0x11: case 0x14: case 0x15: case 0x16:     /* DVD-R, DVD-RW sequential, DVD-R DL */
+		v->plen = 16;
+		v->wo_gap = 16;
+		if (write_params(v, b, 0))
+			return -1;
+		break;
+	case 0x1B: case 0x2B:                           /* DVD+R */
+		v->plen = 16;
+		break;
+	default:                                        /* BD-R, sequential */
+		v->plen = 32;
+		break;
+	}
+	if (v->plen != 16 && v->plen != 32)
+		return -1;
+	v->end = nwa;
+	v->wo_top = start + size;
+	v->wo_rw = 1;
+	trace("udf26: write-once, profile %x: next writable %u, track %u+%u, packets of %u, gap %u\n",
+	      v->profile, nwa, start, size, v->plen, v->wo_gap);
+	return slow_down(v, b);
+}
+
 /* At mount: can this disc be written? If so, everything for it. */
 int pkt_start(struct vol *v)
 {
-	if (v->wo)
-		return -1;                              /* (write-once: read only, its buffer stays) */
+	if (v->wo) {                                    /* (write-once: if it cannot be written, its buffer stays) */
+		if (v->sector != SECT || wo_start(v, v->pbuf)) {
+			v->plen = 0;
+			v->wo_rw = 0;
+			v->end = v->wo;
+			return -1;
+		}
+		trace("udf26: written in packets of %u sectors\n", v->plen);
+		return 0;
+	}
 	v->pbuf = _PageAllocate(17, PG_SYS, 0, 0, 0, 0, NULL, PAGE_FIXED);      /* 64 KB, and a page for commands */
 	if (!v->pbuf)
 		return -1;
@@ -559,6 +652,12 @@ int pkt_start(struct vol *v)
 
 void pkt_end(struct vol *v)
 {
+	if (v->wo) {                                    /* its reads still go through pkt.c */
+		v->plen = 0;
+		v->wo_rw = 0;
+		v->end = v->wo;
+		return;
+	}
 	if (v->pbuf)
 		_PageFree(v->pbuf, 0);
 	v->pbuf = NULL;
@@ -620,6 +719,10 @@ static int put(struct vol *v, u32 no)
 		return E_WRITE_FAULT;
 	if (v->closed && no * PER >= v->end && (pkt_same(v) || reopen(v)))
 		return E_WRITE_FAULT;
+	if (v->wo_rw && no * PER < v->end) {
+		trace("udf26: write-once: sector %u is recorded (up to %u): refused\n", no * PER, v->end);
+		return E_WRITE_PROTECT;
+	}
 	while (v->end < no * PER) {                     /* (a DVD-RW: pbuf is free) */
 		memset(v->pbuf, 0, LINE);
 		if (pkt_same(v) || transfer(v, 0x2A, 0, v->end, PER, v->pbuf))
@@ -663,6 +766,24 @@ static int check(struct vol *v, u32 no, struct line *a, struct line *b, u32 afte
 	return !memcmp(v->pbuf, a->data, LINE) && (!b || !memcmp(v->pbuf + LINE, b->data, LINE));
 }
 
+/* A write-once disc: what was written is recorded; where it goes on (a DVD-R's drive may skip a linking block). */
+int pkt_commit(struct vol *v)
+{
+	u32 nwa;
+
+	if (!v->wo_rw)
+		return 0;
+	if (record(v))
+		return E_WRITE_FAULT;
+	nwa = next_writable(v, v->pbuf, NULL, NULL, NULL);
+	if (nwa > v->end)
+		v->end = nwa;
+	if (nwa > v->wo)
+		v->wo = nwa;                            /* recorded up to there: read through pkt.c */
+	trace("udf26: write-once: recorded up to %u\n", nwa);
+	return 0;
+}
+
 /* Every changed piece of the volume to the disc, and only then they are clean. */
 int pkt_flush(struct vol *v)
 {
@@ -687,10 +808,12 @@ int pkt_flush(struct vol *v)
 	for (at = 0; !err && (l = dirty_from(v, at)); at = (l->no & ~(step - 1)) + step, packets++)
 		err = put(v, l->no & ~(step - 1));
 	t2 = ms_now();
-	if (!err && packets && record(v))
+	if (!err && packets && !v->wo_rw && record(v))
 		err = E_WRITE_FAULT;
 	t3 = ms_now();
-	for (at = 0; !err && (l = dirty_from(v, at)); ) {
+	/* (write-once: recorded by pkt_commit, and not checked: a packet cannot be written twice;
+	   a SYNCHRONIZE CACHE here would make a DVD-R's drive skip a linking block in the middle) */
+	for (at = 0; !err && !v->wo_rw && (l = dirty_from(v, at)); ) {
 		u32 no = l->no & ~(step - 1);
 		struct line *a = line_of(v, no), *b = line_of(v, no + 1);
 		if (step == 1 && b && b->dirty[0] && check(v, no, a, b, (packets - seen - 2) * LINE)) {

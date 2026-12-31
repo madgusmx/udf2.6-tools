@@ -103,8 +103,10 @@ static int load_vat(struct vol *v, struct u26_pmap *pm)
 			err = -U26_ENOMEM;
 		for (i = 0; !err && i < n; i++)
 			pm->vat[i] = U26_G32(t, first + 4 * i);
-		if (!err)
+		if (!err) {
 			pm->nvat = n;
+			v->vat_blk = (u32)b;
+		}
 		zfree(t);
 		return err;
 	}

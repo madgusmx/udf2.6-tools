@@ -74,6 +74,58 @@ static int mirror_is_copy(struct vol *v, struct u26_pmap *pm)
 	return copy;
 }
 
+/*
+ * A write-once disc (with a VAT): kernel/core's append mode. Every change is
+ * written after what is recorded; at each sync a new VAT goes at the end.
+ */
+static int start_write_once(struct vol *v)
+{
+	u32 ratio = v->vol.bits - v->sbits;
+	int i, virt = -1, err;
+
+	for (i = 0; i < v->vol.npmaps; i++)
+		if (v->vol.pmaps[i].kind == U26_PM_VIRT)
+			virt = i;
+	if (virt < 0 || !v->vat_blk) {
+		pkt_end(v);
+		return -U26_EROFS;
+	}
+	v->fe_pref = (u16)virt;
+	err = u26_rw_setup_app(&v->rw, &v->vol, &v->io, v->vat_blk, v->end >> ratio, v->plen >> ratio, 0,
+			       v->wo_gap >> ratio);
+	if (err) {
+		u26_rw_release(&v->rw, &v->io);
+		memset(&v->rw, 0, sizeof(v->rw));
+		pkt_end(v);
+		trace("udf26: write-once: read-only: %d\n", err);
+		return err;
+	}
+	if ((u64)(v->wo_top >> ratio) > v->blocks)
+		v->blocks = v->wo_top >> ratio;         /* the whole track, not only what is recorded */
+	v->total_blocks = v->blocks;
+	v->writable = 1;
+	trace("udf26: write-once: appended from %u\n", v->end >> ratio);
+	return 0;
+}
+
+/* Free blocks of a writable volume. Write-once: what is left of the track, less room for one more VAT. */
+u64 vol_free_blocks(struct vol *v)
+{
+	struct u26_app *a = v->rw.app;
+	u64 at, keep, n = 0;
+	int i;
+
+	if (!a) {
+		for (i = 0; i < v->vol.npmaps; i++)
+			if (v->rw.bm[i].loaded)
+				n += v->rw.bm[i].bm.nfree;
+		return n;
+	}
+	at = (u64)v->vol.pmaps[a->phys].start + a->nwa;
+	keep = ((a->hdrlen + 4ULL * v->vol.pmaps[a->virt].nvat) >> v->vol.bits) + 2 + 2 * a->unit + a->gap;
+	return v->blocks > at + keep ? v->blocks - at - keep : 0;
+}
+
 /* At mount: can it be written? What that needs, loaded. */
 int start_writing(struct vol *v)
 {
@@ -89,6 +141,8 @@ int start_writing(struct vol *v)
 		}
 	if (v->sector == 512 ? v->vrp->event & VRP_EV_WRITE_PROTECTED : pkt_start(v))
 		return -U26_EROFS;
+	if (v->wo_rw)
+		return start_write_once(v);
 	err = u26_rw_setup(&v->rw, &v->vol, &v->io);
 	if (err) {
 		pkt_end(v);
@@ -167,6 +221,8 @@ int vol_sync(struct vol *v, int close)
 		one = dos_error(v, u26_rw_sync(&v->rw, &v->vol, &v->io, close && !err, sec, ns));
 	if (!one)
 		one = cache_flush(v);
+	if (!one)
+		one = pkt_commit(v);                    /* (write-once: recorded, and where it goes on) */
 	if (one)
 		err = one;
 	v->open = !(close && !err);
@@ -270,9 +326,14 @@ static int zero_tail(struct node *n)
 	struct u26_ext m;
 	u64 blk;
 	u8 *b;
+	int err;
 
-	if (!in || n->n.inicb || !u26_file_map(&n->n.f, size >> v->vol.bits, &m) || m.type != U26_EXT_RECORDED ||
-	    u26_map(&v->vol, m.pref, m.lbn, &blk))
+	if (!in || n->n.inicb || !u26_file_map(&n->n.f, size >> v->vol.bits, &m) || m.type != U26_EXT_RECORDED)
+		return 0;
+	err = u26_wmap(&v->vol, m.pref, m.lbn, &blk);
+	if (err == -U26_EROFS)
+		return E_WRITE_PROTECT;                 /* write-once: recorded in an earlier session */
+	if (err)
 		return 0;
 	b = block_put(v, blk, 0);
 	if (!b)
@@ -303,7 +364,7 @@ static int prepare_write(struct node *n)
 			if (!err)
 				err = u26_file_alloc(u, &v->rw.sp, v->vol.bs, 0, 1, &lbn, &got);
 			if (!err)
-				err = u26_map(&v->vol, u->dpref, lbn, &blk);
+				err = u26_wmap(&v->vol, u->dpref, lbn, &blk);
 			if (!err && !(b = block_put(v, blk, 1)))
 				err = -U26_EIO;
 			if (err)
@@ -336,7 +397,7 @@ int set_size(struct node *n, u32 size)
 	if (err || size == (u32)u->size)
 		return err;
 	if (size > (u32)u->size) {
-		if ((size - (u32)u->size) >> v->vol.bits > v->rw.bm[v->data_pref].bm.nfree)
+		if ((size - (u32)u->size) >> v->vol.bits > vol_free_blocks(v))
 			return E_DISK_FULL;
 		err = zero_tail(n);
 		if (err)
@@ -392,7 +453,7 @@ int write_data(struct node *n, u32 pos, const u8 *data, u32 len, u32 *done)
 			m.lbn = lbn;
 			m.pref = u->dpref;
 		}
-		err = u26_map(&v->vol, m.pref, m.lbn, &blk);
+		err = u26_wmap(&v->vol, m.pref, m.lbn, &blk);   /* (write-once: -EROFS for a recorded block) */
 		if (err)
 			break;
 		is_new = fb >= fresh && fb < fresh_end;

@@ -902,12 +902,8 @@ static int __cdecl fs_diskinfo(struct ioreq *r)
 	u64 total = v->total_blocks, free = v->free_blocks;
 	u32 per = 1, i, limit = r->flags & GDF_EXTENDED ? 0x7FFFFFFF : 65525;
 
-	if (v->writable) {
-		free = 0;
-		for (i = 0; i < (u32)v->vol.npmaps; i++)
-			if (v->rw.bm[i].loaded)
-				free += v->rw.bm[i].bm.nfree;
-	}
+	if (v->writable)
+		free = vol_free_blocks(v);
 	while (total > limit && per * v->vol.bs < 32768) {
 		total >>= 1;
 		free >>= 1;

@@ -62,6 +62,10 @@ struct vol {
 	u8 closed;                              /* a DVD-RW: to be opened again before it is written */
 	u32 end;                                /* sectors from here on were never written: in order only */
 	u32 wo;                                 /* a write-once disc: its end, in sectors (read through pkt.c); 0: not one */
+	u8 wo_rw;                               /* that disc open for writing: appended at end, never before */
+	u8 wo_gap;                              /* sectors a DVD-R's drive may skip after it stops */
+	u32 wo_top;                             /* the end of its track, in sectors */
+	u32 vat_blk;                            /* the block of the VAT's file entry, as found at mount */
 	u32 pbuffer;                            /* bytes the drive keeps */
 	u32 pmax;                               /* sectors in one command */
 	u32 sense;                              /* of the last command that failed */
@@ -150,6 +154,7 @@ void pkt_end(struct vol *v);
 void pkt_finish(struct vol *v);
 void pkt_hold(struct vol *v, int hold);
 int pkt_flush(struct vol *v);
+int pkt_commit(struct vol *v);
 int pkt_same(struct vol *v);
 int pkt_read(struct vol *v, u32 first, u32 count, u8 *buf);
 
@@ -182,6 +187,7 @@ extern struct vol_table vol_funcs;
 
 /* write.c */
 int start_writing(struct vol *v);
+u64 vol_free_blocks(struct vol *v);
 int vol_begin(struct vol *v);
 int vol_sync(struct vol *v, int close);
 int node_store(struct node *n);
