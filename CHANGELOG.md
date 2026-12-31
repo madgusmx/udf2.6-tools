@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.31 (December 2026)
 
 - **Write-once discs written by the Windows drivers**: `udf26.sys` (XP, 7 and 10, 32-bit) and `udf26.vxd` (95, 98, ME) write BD-R, DVD-R, DVD+R and CD-R themselves, appending to what is recorded (a new VAT at each sync) and never rewriting it; files of earlier sessions can be replaced or deleted, not changed in place. `udf26-tools.exe` stays installed beside them.
 - kernel/core: the append mode for write-once volumes (VAT) the drivers share: virtual blocks placed when written, the VAT recorded at each commit (in the file entry if it fits), write units counted from the track's start; tested on images by `test_kvat` and read back by `fsck.udf26` and the Linux kernel's own `udf`.

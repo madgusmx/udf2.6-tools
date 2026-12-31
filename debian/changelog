@@ -1,3 +1,15 @@
+udf26 (0.5.31-1) trixie; urgency=medium
+
+  * Write-once discs (BD-R, DVD-R, DVD+R, CD-R) written by the Windows
+    drivers themselves: udf26.sys (XP, 7, 10, 32-bit) and udf26.vxd
+    (95, 98, ME), through the shared core's append mode.
+  * mkudf26 -w --w9x-compat: the first session closed, so that Windows 98
+    and ME see a table of contents.
+  * udf26fs, fsck.udf26 and udf26-tools find the last VAT further back
+    after a session that was not finished.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Thu, 31 Dec 2026 14:43:47 -0600
+
 udf26 (0.5.30-1) trixie; urgency=medium
 
   * SuSE 7.0 to 5.3 with their own kernel (Linux 2.2 and 2.0): the udf26
