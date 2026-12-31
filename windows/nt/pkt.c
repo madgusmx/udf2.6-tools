@@ -308,11 +308,26 @@ static u64 volume_end(struct vcb *v)
 /* The open (invisible) track of a write-once disc: where it is written next. 0 if not known. */
 static u64 next_writable(struct vcb *v, u8 *b, u32 *start, u32 *size, u32 *fixed)
 {
-	static const u8 track[10] = { 0x52, 1, 0, 0, 0, 0xFF, 0, 0, 36, 0 };
-	u32 sense;
+	static const u8 disc[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 };
+	u8 track[10] = { 0x52, 1, 0, 0, 0, 0xFF, 0, 0, 36, 0 };
+	u32 sense, last;
 
 	memset(b, 0, 36);
-	if (!NT_SUCCESS(scsi(v, track, 10, 1, b, 36, 30, &sense)) || !(b[7] & 1))
+	if (!NT_SUCCESS(scsi(v, track, 10, 1, b, 36, 30, &sense))) {
+		/* some drives refuse track 0xFF on a DVD-R (24h: invalid field): the last
+		   track of the last session, by its number, is the same track */
+		memset(b, 0, 34);
+		if (!NT_SUCCESS(scsi(v, disc, 10, 1, b, 34, 30, &sense)))
+			return 0;
+		last = b[6] | (u32)b[11] << 8;
+		track[4] = (u8)(last >> 8);
+		track[5] = (u8)last;
+		memset(b, 0, 36);
+		if (!NT_SUCCESS(scsi(v, track, 10, 1, b, 36, 30, &sense)))
+			return 0;
+		trace("udf26: write-once: track %u asked by number (0xFF refused)\n", last);
+	}
+	if (!(b[7] & 1))
 		return 0;
 	if (start)
 		*start = be32(b + 8);
