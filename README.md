@@ -257,10 +257,12 @@ Panasonic UJ260 (USB).
 The same by system. The table above was made on Debian 13; on the others, the
 rewritable discs that their drivers write, with the same two drives and a
 Slimtype (USB), most of them handed to a virtual machine. Write-once discs:
-one disc of each kind gets a session from every system in turn (`udf26fs`
-writes it; where there is no FUSE, Linux 2.4 and Debian 3.1, only reads), and
-every system reads back all the sessions on it, with `udf26fs`, the kernel
-module and `fsck.udf26`:
+one disc of each kind gets a session from every system in turn, and every
+system reads back all the sessions on it. On Linux `udf26fs` writes them
+(where there is no FUSE, Linux 2.4 and Debian 3.1, the module only reads);
+on 32-bit Windows `udf26.sys`, and on Windows 95, 98 and ME `udf26.vxd`,
+write them themselves from version 0.5.31; then Linux reads the disc back
+with `udf26fs` and `fsck.udf26`:
 
 | System | BD-RE | DVD-RW | DVD+RW | DVD-RAM | CD-RW | BD-R | DVD-R | DVD+R | CD-R |
 |--------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -292,7 +294,7 @@ module and `fsck.udf26`:
 | MS-DOS (`UDF26.EXE`) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Android 13 (the app, Bliss OS x86) | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 |
 
-✅ passed with a real disc: `udf26fs`, the kernel module and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the kernel driver (the Linux module, `udf26.sys` on 32-bit Windows, or `udf26.vxd` on Windows 95, 98 and ME) and `fsck.udf26`; there is no `udf26fs` there, so it only reads · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it. · 📱 passed with the Android app (formatted or written, closed, read back on Linux by the kernel and `fsck.udf26`).
+✅ passed with a real disc: written and read back by that system's driver (`udf26fs` and the kernel module on Linux, `udf26fs` on WinFsp on 64-bit Windows, `udf26.sys` on 32-bit Windows, `udf26.vxd` on 95, 98 and ME), then checked on Linux by `udf26fs` and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the Linux kernel module and `fsck.udf26`; there is no `udf26fs` there and the module only reads write-once discs · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it. · 📱 passed with the Android app (formatted or written, closed, read back on Linux by the kernel and `fsck.udf26`).
 
 MS-DOS has not been tried with real drives yet (🔜 in every column): only
 on images and on a CD in an emulated IDE drive (see the table above).
