@@ -286,9 +286,9 @@ module and `fsck.udf26`:
 | Windows 7 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 7 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows XP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ✅ |
-| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ✅ |
-| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ✅ | ✅ |
+| Windows ME | ⚠️ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ |
+| Windows 98 | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ |
+| Windows 95 | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ |
 | MS-DOS (`UDF26.EXE`) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Android 13 (the app, Bliss OS x86) | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 | 📱 |
 
@@ -365,10 +365,10 @@ appears, before the driver is asked to mount anything (it does so with two
 different BD drives; Windows 95 writes the same disc there). It has not been
 tried on a real computer with Windows ME yet.
 
-The ⚠️ in BD-R (Windows 95, 98 and ME): not conclusive. In a virtual machine,
-with a real BD drive on USB passed through to it as a SCSI drive, Windows 95
-and 98 do not read a BD-R that Linux reads well: the drive reports a bus reset
-(95) or "not ready" (98) to the first commands, before the disc is read.
+The ❌ in BD-R (Windows 95, 98 and ME): in a virtual machine, with a real BD
+drive on USB passed through to it as a SCSI drive, Windows 95 and 98 do not
+read a BD-R that Linux reads well: Windows 95 stops at the drive's answer to
+the first commands, before the disc is read; Windows 98 does not mount it.
 The same drive reads a BD-RE there, and Windows XP reads that BD-R through
 the same drive passed through on USB. Windows ME stops with any BD drive (see
 BD-RE). It has not been tried with a BD drive on IDE or SATA, the kind these
