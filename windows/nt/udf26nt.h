@@ -215,6 +215,7 @@ void fcb_info(const struct fcb *f, struct info *i);
 void sys_time(s64 *sec, long *ns);
 NTSTATUS vol_start_writing(struct vcb *v);
 NTSTATUS vol_begin(struct vcb *v);
+u64 vol_free_blocks(struct vcb *v);
 NTSTATUS vol_sync(struct vcb *v, BOOLEAN data, BOOLEAN close);
 NTSTATUS fcb_store(struct fcb *f);
 NTSTATUS fcb_settle(struct fcb *f);

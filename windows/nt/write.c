@@ -88,6 +88,19 @@ static int mirror_is_copy(struct vcb *v, struct u26_pmap *pm)
  * partition, data in the physical one, everything appended where the drive
  * says it goes on; each commit records the VAT last (kernel/core).
  */
+/* Free blocks of a writable volume. Write-once: what is left of the track, less room for one more VAT. */
+u64 vol_free_blocks(struct vcb *v)
+{
+	struct u26_app *a = v->rw.app;
+	u64 at, keep;
+
+	if (!a)
+		return v->rw.bm[v->data_pref].bm.nfree;
+	at = (u64)v->vol.pmaps[a->phys].start + a->nwa;
+	keep = (a->hdrlen + 4ULL * v->vol.pmaps[a->virt].nvat) / v->vol.bs + 2 + 2 * a->unit + a->gap;
+	return v->blocks > at + keep ? v->blocks - at - keep : 0;
+}
+
 static NTSTATUS start_write_once(struct vcb *v, int virt)
 {
 	NTSTATUS st;
@@ -586,7 +599,7 @@ NTSTATUS set_size(struct fcb *f, PFILE_OBJECT fo, LONGLONG size)
 		}
 		ExReleaseResourceLite(&f->paging);
 	} else if (size > old) {
-		if ((u64)(size - old) >> v->vol.bits > v->rw.bm[v->data_pref].bm.nfree) {
+		if ((u64)(size - old) >> v->vol.bits > vol_free_blocks(v)) {
 			st = STATUS_DISK_FULL;
 		} else {
 			ExAcquireResourceExclusiveLite(&f->paging, TRUE);
