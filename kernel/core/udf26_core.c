@@ -316,6 +316,37 @@ int u26_map(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *block)
 	}
 }
 
+int u26_wmap(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *block)
+{
+	struct u26_app *a = vol->app;
+	struct u26_pmap *pm;
+	const struct u26_pmap *ph;
+	u32 cur;
+
+	if (!a)
+		return u26_map(vol, pref, lbn, block);
+	if (pref >= vol->npmaps)
+		return -U26_EIO;
+	pm = (struct u26_pmap *)&vol->pmaps[pref];
+	if ((int)pref == a->phys) {
+		if (lbn < a->frozen)
+			return -U26_EROFS;      /* on the disc already */
+		return u26_map(vol, pref, lbn, block);
+	}
+	if ((int)pref != a->virt || lbn >= pm->nvat)
+		return -U26_EROFS;
+	ph = &vol->pmaps[a->phys];
+	cur = pm->vat[lbn];
+	if (cur >= ph->length || cur < a->frozen) {     /* unused, or on the disc: the next writable block */
+		if (a->nwa >= ph->length)
+			return -U26_ENOSPC;
+		cur = pm->vat[lbn] = a->nwa++;
+	}
+	a->changed = 1;
+	*block = (u64)ph->start + cur;
+	return 0;
+}
+
 int u26_parse_fe(const u8 *b, unsigned bs, u32 loc, struct u26_fe *fe)
 {
 	int id = U26_G16(b, TAG_IDENT), efe;
@@ -1123,10 +1154,14 @@ int u26_dir_slot(const u8 *d, u32 n, u32 need, u32 *off)
 /* Files (K2): extents mapped, grown (with holes), truncated, encoded        */
 /* ------------------------------------------------------------------------- */
 
+static int app_alloc(struct u26_app *a, struct u26_pmap *vpm, u32 plen, u16 pref, u32 want, u32 *lbn, u32 *got);
+
 int u26_space_alloc(struct u26_space *sp, u16 pref, u32 goal, u32 want, u32 *lbn, u32 *got)
 {
 	int err;
 
+	if (sp->app)
+		return app_alloc(sp->app, sp->app_vpm, sp->app_plen, pref, want, lbn, got);
 	if (pref >= U26_MAX_PMAPS || !sp->bm[pref])
 		return -U26_EOPNOTSUPP;
 	err = u26_bm_alloc(sp->bm[pref], goal, want, lbn, got);
@@ -1137,6 +1172,15 @@ int u26_space_alloc(struct u26_space *sp, u16 pref, u32 goal, u32 want, u32 *lbn
 
 void u26_space_free(struct u26_space *sp, u16 pref, u32 lbn, u32 count)
 {
+	if (sp->app) {                  /* write-once: a virtual block goes; physical space is never reused */
+		struct u26_pmap *pm = sp->app_vpm;
+		u32 i;
+		if ((int)pref == sp->app->virt)
+			for (i = 0; i < count && lbn + i < pm->nvat; i++)
+				pm->vat[lbn + i] = U26_VAT_FREE;
+		sp->app->changed = 1;
+		return;
+	}
 	if (pref < U26_MAX_PMAPS && sp->bm[pref])
 		u26_bm_free(sp->bm[pref], lbn, count);
 }
@@ -1639,7 +1683,7 @@ static int node_ads(const struct u26_vol *vol, const struct u26_io *io, struct u
 		p32(ab, 16, 0);             /* previous allocation extent location: 0 (UDF 2.3.11) */
 		p32(ab, AED_AD_LEN, adlen);
 		u26_tag_set(ab, U26_AED, n->tagver, n->aed[j], AED_SIZE + adlen);
-		if ((err = node_block(vol, n->pref, n->aed[j], &blk)) == 0)
+		if ((err = u26_wmap(vol, n->pref, n->aed[j], &blk)) == 0)
 			err = io->write(io->ctx, blk, ab);
 	}
 	io->free(io->ctx, ab);
@@ -1658,6 +1702,11 @@ void u26_node_free_space(struct u26_node *n, unsigned bs)
 		u26_space_free(n->sp, n->pref, n->aed[j], 1);
 	n->naed = 0;
 	u26_space_free(n->sp, n->pref, n->lbn, 1);
+	if (n->sp->app) {               /* write-once: the counts of the VAT's header */
+		u32 *c = n->ftype == 4 ? &n->sp->app->ndirs : &n->sp->app->nfiles;
+		if (*c)
+			(*c)--;
+	}
 }
 
 int u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u26_node *n, u8 *b, int fresh)
@@ -1681,6 +1730,12 @@ int u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u2
 		nf.parent_pref = n->parent_pref;
 		u26_put_fe(b, bs, &nf);
 		n->ea_len = 0;
+		if (vol->app) {             /* write-once: the counts of the VAT's header */
+			if (n->ftype == 4)
+				vol->app->ndirs++;
+			else
+				vol->app->nfiles++;
+		}
 	} else if ((err = io->read(io->ctx, blk, b)) < 0) {
 		return err;
 	}
@@ -1720,6 +1775,8 @@ int u26_node_store(const struct u26_vol *vol, const struct u26_io *io, struct u2
 	}
 	p32(b, n->efe ? EFE_EA_LEN : FE_EA_LEN, n->ea_len);
 	u26_fe_finish(b, n->efe, n->tagver, n->lbn, n->ea_len, len);
+	if ((err = u26_wmap(vol, n->pref, n->lbn, &blk)) < 0)     /* (write-once: read where it was, written anew) */
+		return err;
 	return io->write(io->ctx, blk, b);
 }
 
@@ -1777,7 +1834,7 @@ static int dir_flush(const struct u26_vol *vol, const struct u26_io *io, struct 
 		u64 blk;
 		if (!u26_file_map(&dir->f, fb, &m) || m.type == U26_EXT_UNALLOCATED)
 			return -U26_EIO;
-		if ((err = node_block(vol, m.pref, m.lbn, &blk)) < 0)
+		if ((err = u26_wmap(vol, m.pref, m.lbn, &blk)) < 0)
 			return err;
 		if ((u64)(fb + 1) * bs > cap)
 			return -U26_ENOSPC;
@@ -2122,6 +2179,254 @@ static int meta_grow_cb(void *ctx, u16 pref, u32 want)
 	return u26_meta_grow(rw, want);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Write-once volumes: everything appended, the VAT recorded at each commit  */
+/* ------------------------------------------------------------------------- */
+
+#define VAT_PREV_VAT    132
+#define VAT_NUM_FILES   136
+#define VAT_NUM_DIRS    140
+
+static u32 unit_up(const struct u26_app *a, u32 start, u32 x)
+{
+	u32 u = a->unit ? a->unit : 1, abs = start + x;
+	return (abs + u - 1) / u * u - start;
+}
+
+static int app_alloc(struct u26_app *a, struct u26_pmap *vpm, u32 plen, u16 pref, u32 want, u32 *lbn, u32 *got)
+{
+	u32 i;
+
+	if (!want)
+		return -U26_EINVAL;
+	if ((int)pref == a->phys) {
+		if (a->nwa >= plen)
+			return -U26_ENOSPC;
+		*lbn = a->nwa;
+		*got = want < plen - a->nwa ? want : plen - a->nwa;
+		a->nwa += *got;
+		a->changed = 1;
+		return 0;
+	}
+	if ((int)pref != a->virt)
+		return -U26_EROFS;
+	/* new virtual blocks, each on the next writable block right away
+	 * (reads of it before it is written: the glue's zeros) */
+	if (vpm->nvat + want > a->vatcap || a->nwa + want > plen)
+		return -U26_ENOSPC;
+	*lbn = vpm->nvat;
+	for (i = 0; i < want; i++)
+		vpm->vat[vpm->nvat++] = a->nwa++;
+	*got = want;
+	a->changed = 1;
+	return 0;
+}
+
+/* The VAT's contents (header and entries) from its file entry fe. */
+static int app_read_vat(const struct u26_io *io, const struct u26_vol *vol, const struct u26_app *a, const u8 *fe,
+			u32 loc, u8 *out, u64 size)
+{
+	struct u26_fe f;
+	unsigned bs = vol->bs;
+	u32 i, pos = 0;
+	int err = 0;
+	u8 *b;
+
+	if ((err = u26_parse_fe(fe, bs, loc, &f)) < 0)
+		return err;
+	if (f.adtype == U26_AD_IN_ICB) {
+		for (i = 0; i < size; i++)
+			out[i] = fe[f.ad_off + i];
+		return 0;
+	}
+	if (f.adtype != U26_AD_SHORT || !(b = io->alloc(io->ctx, bs)))
+		return f.adtype != U26_AD_SHORT ? -U26_EOPNOTSUPP : -U26_ENOMEM;
+	for (i = 0; i + 8 <= f.ad_len && pos < size && !err; i += 8) {
+		u32 len = U26_G32(fe, f.ad_off + i) & 0x3FFFFFFFu, lbn = U26_G32(fe, f.ad_off + i + 4), k;
+		for (k = 0; k * bs < len && pos < size && !err; k++) {
+			u32 n = size - pos < bs ? (u32)(size - pos) : bs, j;
+			if ((err = io->read(io->ctx, (u64)vol->pmaps[a->phys].start + lbn + k, b)) < 0)
+				break;
+			for (j = 0; j < n; j++)
+				out[pos + j] = b[j];
+			pos += n;
+		}
+	}
+	io->free(io->ctx, b);
+	return err < 0 ? err : pos < size ? -U26_EIO : 0;
+}
+
+int u26_rw_setup_app(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io, u64 vat_blk, u64 next,
+		     u32 unit, u32 gap)
+{
+	struct u26_app *a;
+	struct u26_pmap *vpm;
+	const struct u26_pmap *ph;
+	struct u26_fe f;
+	unsigned bs = vol->bs;
+	u32 first, n, i, written;
+	int p, err;
+	u8 *t;
+
+	memset(rw, 0, sizeof(*rw));
+	rw->vol = vol;
+	rw->io = io;
+	a = &rw->app_s;
+	a->virt = a->phys = -1;
+	for (p = 0; p < vol->npmaps; p++) {
+		if (vol->pmaps[p].kind == U26_PM_VIRT) {
+			if (a->virt >= 0)
+				return -U26_EROFS;
+			a->virt = p;
+		} else if (vol->pmaps[p].kind != U26_PM_PHYS) {
+			return -U26_EROFS;      /* metadata, sparable maps with a VAT: not written */
+		}
+	}
+	if (a->virt < 0)
+		return -U26_EINVAL;
+	vpm = &vol->pmaps[a->virt];
+	a->phys = vpm->phys;
+	ph = &vol->pmaps[a->phys];
+	if (vat_blk < ph->start || vat_blk >= (u64)ph->start + ph->length)
+		return -U26_EIO;
+	a->unit = unit ? unit : 1;
+	a->gap = gap;
+	/* the VAT: its entry, its header (kept for the next ones) */
+	if (!(a->fe = io->alloc(io->ctx, bs)))
+		return -U26_ENOMEM;
+	rw->app = a;                    /* (u26_rw_release frees what follows) */
+	if ((err = io->read(io->ctx, vat_blk, a->fe)) < 0)
+		return err;
+	if ((err = u26_parse_fe(a->fe, bs, (u32)(vat_blk - ph->start), &f)) < 0)
+		return err;
+	if (f.ftype != U26_FT_VAT20 || f.size < 152 || f.size > (64u << 20))
+		return -U26_EROFS;          /* a UDF 1.50 VAT: not written */
+	if (!(t = io->alloc(io->ctx, (u32)f.size)))
+		return -U26_ENOMEM;
+	err = app_read_vat(io, vol, a, a->fe, (u32)(vat_blk - ph->start), t, f.size);
+	if (!err)
+		err = u26_vat_entries(t, f.size, &first, &n);
+	if (!err && (a->hdr = io->alloc(io->ctx, first))) {
+		for (i = 0; i < first; i++)
+			a->hdr[i] = t[i];
+		a->hdrlen = first;
+		a->nfiles = U26_G32(t, VAT_NUM_FILES);
+		a->ndirs = U26_G32(t, VAT_NUM_DIRS);
+	} else if (!err) {
+		err = -U26_ENOMEM;
+	}
+	/* the entries, as this VAT has them: ours, with room to grow (the glue's
+	 * array goes back at release) */
+	if (!err) {
+		a->vatcap = n + 4096;
+		a->orig_vat = vpm->vat;
+		a->orig_n = vpm->nvat;
+		a->own_vat = 1;
+		if (!(vpm->vat = io->alloc(io->ctx, a->vatcap * 4)))
+			err = -U26_ENOMEM;
+		for (i = 0; !err && i < n; i++)
+			vpm->vat[i] = U26_G32(t, first + 4 * i);
+		vpm->nvat = n;
+	}
+	io->free(io->ctx, t);
+	if (err)
+		return err;
+	/* appended from the block after the VAT (or the disc's next writable one), at a unit */
+	written = (u32)(vat_blk - ph->start) + 1;
+	if (next > (u64)ph->start + written && next <= (u64)ph->start + ph->length)
+		written = (u32)(next - ph->start);
+	a->nwa = a->frozen = unit_up(a, ph->start, written);
+	a->prev_vat = (u32)(vat_blk - ph->start);
+	/* unique IDs: from the integrity descriptor (open on write-once discs, never rewritten) */
+	if (vol->lvid_len && (rw->lvid = io->alloc(io->ctx, bs))) {
+		rw->lvid_blk = vol->lvid_loc;
+		if (io->read(io->ctx, rw->lvid_blk, rw->lvid) < 0 || u26_lvid_read(rw->lvid, bs, vol->lvid_loc, &rw->lv) < 0)
+			rw->lv.unique = 16;
+	}
+	rw->sp.app = a;
+	rw->sp.app_vpm = vpm;
+	rw->sp.app_plen = ph->length;
+	vol->app = a;
+	return 0;
+}
+
+/* The VAT, after everything written: its contents at nwa when they do not
+ * fit in its entry, the entry in the last block of a write unit. */
+static int app_commit(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_io *io)
+{
+	struct u26_app *a = rw->app;
+	const struct u26_pmap *vpm = &vol->pmaps[a->virt], *ph = &vol->pmaps[a->phys];
+	unsigned bs = vol->bs;
+	u32 size = a->hdrlen + 4 * vpm->nvat, i, efe, fixed, ea, room, al = 0, nb = 0, loc, flags;
+	u8 *v, *fe = a->fe;
+	int err = 0;
+
+	if (!a->changed)
+		return 0;
+	if (!(v = io->alloc(io->ctx, (size + bs - 1) / bs * bs)))
+		return -U26_ENOMEM;
+	for (i = 0; i < (size + bs - 1) / bs * bs; i++)
+		v[i] = i < a->hdrlen ? a->hdr[i] : 0;
+	p32(v, VAT_PREV_VAT, a->prev_vat);
+	p32(v, VAT_NUM_FILES, a->nfiles);
+	p32(v, VAT_NUM_DIRS, a->ndirs);
+	for (i = 0; i < vpm->nvat; i++)
+		p32(v, a->hdrlen + 4 * i, vpm->vat[i] >= ph->length ? U26_VAT_FREE : vpm->vat[i]);
+	efe = U26_G16(fe, TAG_IDENT) == U26_EFE;
+	fixed = efe ? EFE_SIZE : FE_SIZE;
+	ea = U26_G32(fe, efe ? EFE_EA_LEN : FE_EA_LEN);
+	room = bs - fixed - ea;
+	for (i = fixed + ea; i < bs; i++)
+		fe[i] = 0;
+	flags = U26_G16(fe, ICB_FLAGS) & ~7u;
+	if (size <= room) {
+		for (i = 0; i < size; i++)
+			fe[fixed + ea + i] = v[i];
+		al = size;
+		flags |= U26_AD_IN_ICB;
+	} else {
+		nb = (size + bs - 1) / bs;
+		if (a->nwa + nb + 1 > ph->length)
+			err = -U26_ENOSPC;
+		for (i = 0; i < nb && !err; i++)
+			err = io->write(io->ctx, (u64)ph->start + a->nwa + i, v + (u64)i * bs);
+		p32(fe, fixed + ea, size);  /* short_ad, recorded */
+		p32(fe, fixed + ea + 4, a->nwa);
+		al = 8;
+		flags |= U26_AD_SHORT;
+		a->nwa += nb;
+	}
+	io->free(io->ctx, v);
+	if (err)
+		return err;
+	/* the entry ends the recorded area, in the last block of its unit: readers
+	 * (Linux looks 3 blocks back) find it in the disc's last recorded block */
+	loc = unit_up(a, ph->start, a->nwa + 1) - 1;
+	if (loc >= ph->length)
+		return -U26_ENOSPC;
+	p16(fe, ICB_FLAGS, (u16)flags);
+	p64(fe, FE_INFO_LEN, size);
+	if (efe) {
+		p64(fe, 64, size);          /* object size */
+		p64(fe, EFE_BLOCKS, nb);
+	} else {
+		p64(fe, FE_BLOCKS, nb);
+	}
+	p32(fe, efe ? EFE_AD_LEN : FE_AD_LEN, al);
+	u26_tag_set(fe, U26_G16(fe, TAG_IDENT), U26_G16(fe, 2), loc, fixed + ea + al);
+	if ((err = io->write(io->ctx, (u64)ph->start + loc, fe)) < 0)
+		return err;
+	a->prev_vat = loc;
+	a->rec_end = loc + 1;
+	/* what follows starts at a unit, past the blocks a drive may skip */
+	a->nwa = a->rec_end;
+	if (a->gap && a->nwa + a->gap < ph->length)
+		a->nwa += a->gap;
+	a->frozen = a->nwa;
+	a->changed = 0;
+	return 0;
+}
+
 int u26_rw_setup(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io)
 {
 	unsigned bs = vol->bs;
@@ -2202,6 +2507,22 @@ void u26_rw_release(struct u26_rw *rw, const struct u26_io *io)
 	}
 	if (rw->lvid)
 		io->free(io->ctx, rw->lvid);
+	if (rw->app) {
+		struct u26_app *a = rw->app;
+		struct u26_vol *vol = rw->vol;
+		if (a->own_vat) {           /* the glue's array back, as long as it was */
+			struct u26_pmap *vpm = &vol->pmaps[a->virt];
+			if (vpm->vat)
+				io->free(io->ctx, vpm->vat);
+			vpm->vat = a->orig_vat;
+			vpm->nvat = a->orig_n;
+		}
+		if (a->fe)
+			io->free(io->ctx, a->fe);
+		if (a->hdr)
+			io->free(io->ctx, a->hdr);
+		vol->app = 0;
+	}
 	memset(rw, 0, sizeof(*rw));
 }
 
@@ -2244,6 +2565,9 @@ static int write_bitmap(struct u26_rw_bm *x, const struct u26_vol *vol, const st
 int u26_rw_sync(struct u26_rw *rw, const struct u26_vol *vol, const struct u26_io *io, int close, s64 sec, long nsec)
 {
 	int p, err;
+
+	if (rw->app)
+		return app_commit(rw, vol, io);     /* the integrity descriptor stays as it is (UDF 2.2.11) */
 
 	for (p = 0; p < vol->npmaps; p++)
 		if ((err = write_bitmap(&rw->bm[p], vol, io)) < 0)

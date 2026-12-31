@@ -10,7 +10,7 @@
 # so they are safe to run on the host.
 #
 # Usage: tests/run-unit.sh [--only STAGE[,STAGE...]] [variant...] [-- test-name...]
-#        stages: test_bcache test_space test_fs test_check test_kcore test_kwrite crosscheck mkfs (default: all)
+#        stages: test_bcache test_space test_fs test_check test_kcore test_kwrite test_kvat crosscheck mkfs (default: all)
 #        variants: plain asan tsan (default: all three; crosscheck and mkfs always use ASan)
 #        (test names select tests in every suite; a suite with no match runs nothing)
 #        With no argument it runs every suite in every variant.
@@ -43,7 +43,8 @@ SUITES[test_check]="${SUITES[test_fs]/test_fs.c/test_check.c} src/fs/check.c"
 SUITES[test_crypt]="tests/unit/test_crypt.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c src/crypt/xts_soft.c"
 SUITES[test_kcore]="-Itests/unit/kcore -Ikernel/core tests/unit/test_kcore.c kernel/core/udf26_core.c src/core/ondisk.c"
 SUITES[test_kwrite]="-Itests/unit/kcore -Ikernel/core tests/unit/test_kwrite.c kernel/core/udf26_core.c src/fs/inode.c src/fs/dir.c src/fs/file.c src/fs/fs.c src/fs/relocate.c src/core/vol.c src/core/space.c src/core/zones.c src/core/mkfs.c src/core/ondisk.c src/io/dev.c src/crypt/sha256.c src/crypt/argon2.c src/crypt/luks2.c src/crypt/xts_linux.c src/crypt/xts_soft.c src/io/mmc.c src/io/bcache.c"
-SUITE_ORDER=(test_crypt test_bcache test_space test_fs test_check test_kcore test_kwrite)
+SUITES[test_kvat]="${SUITES[test_kwrite]/test_kwrite.c/test_kvat.c}"
+SUITE_ORDER=(test_crypt test_bcache test_space test_fs test_check test_kcore test_kwrite test_kvat)
 stage() { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; }
 BASE="-std=c11 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Iinclude -pthread"
 

@@ -94,8 +94,10 @@ struct u26_vds {
 };
 
 /* The volume, as far as the core is concerned. */
+struct u26_app;
 struct u26_vol {
 	unsigned bs, bits;          /* block size, log2 */
+	struct u26_app *app;        /* write-once, mounted to write: every change appended (else NULL) */
 	struct u26_pmap pmaps[U26_MAX_PMAPS];
 	int npmaps;
 	u32 fsd_lbn;
@@ -153,6 +155,7 @@ int  u26_meta_extents(const u8 *b, unsigned bs, u32 loc, struct u26_ext *out, u3
 
 /* write-once volumes: the Virtual Allocation Table (UDF 2.2.11) */
 #define U26_FT_VAT20        248
+#define U26_VAT_FREE        0xFFFFFFFFu     /* VAT entry: virtual block not used */
 /* An entry at loc (physical partition) that holds a UDF 2.x VAT: 1, else 0. */
 int  u26_is_vat_fe(const u8 *b, unsigned bs, u32 loc);
 /* The VAT's contents v[0, size): where its entries start, how many. */
@@ -254,10 +257,19 @@ int  u26_dir_slot(const u8 *d, u32 n, u32 need, u32 *off);
  * where the partition is not writable. */
 struct u26_space {
 	struct u26_bitmap *bm[U26_MAX_PMAPS];
+	struct u26_app *app;        /* write-once: blocks come from the next writable one */
+	struct u26_pmap *app_vpm;   /* write-once: the virtual map */
+	u32 app_plen;               /* write-once: the physical partition's length */
 	int (*grow)(void *ctx, u16 pref, u32 want);     /* a full partition grows (metadata) */
 	void *grow_ctx;
 };
 int  u26_space_alloc(struct u26_space *sp, u16 pref, u32 goal, u32 want, u32 *lbn, u32 *got);
+/* The medium block where (pref, lbn) is to be written. As u26_map, except on
+ * a write-once volume (vol->app): a virtual block already on the disc moves
+ * to the next writable block (its VAT entry follows); a physical block on
+ * the disc is -U26_EROFS (it cannot be written again). Every write goes
+ * through it. */
+int  u26_wmap(const struct u26_vol *vol, u16 pref, u32 lbn, u64 *block);
 void u26_space_free(struct u26_space *sp, u16 pref, u32 lbn, u32 count);
 
 /* A file's extents (lengths in blocks, as parsed), in ext[0, n) of an array
@@ -364,8 +376,27 @@ struct u26_rw_bm {
 	u64 fe_blk;
 	u32 fe_lbn, fe_off;
 };
+/* Write-once (DVD-R, DVD+R, BD-R, CD-R: a virtual partition and its VAT):
+ * blocks are taken at nwa onward, in the physical partition, and nothing
+ * before frozen is written again. A commit (u26_rw_sync) appends the VAT,
+ * in the last block of a write unit, and freezes what was written: the glue
+ * then records [its frozen before the commit, rec_end) on the disc, in order
+ * (blocks it was not given: zeros), and goes on at nwa. */
+struct u26_app {
+	int virt, phys;             /* the maps: virtual, and the physical one it is in */
+	u32 nwa, frozen;            /* physical partition blocks */
+	u32 rec_end;                /* after a commit: the block after the VAT's entry */
+	u32 unit, gap;              /* write unit (blocks); blocks a drive may skip after a commit */
+	u32 prev_vat;               /* the VAT's entry on the disc (partition block) */
+	u32 nfiles, ndirs;          /* as the VAT header tells them */
+	u32 vatcap, *orig_vat, orig_n; int own_vat;  /* room in the map's vat[] (ours); the glue's array, given back */
+	u8 *fe, *hdr;               /* the VAT's file entry (a block), its header */
+	u32 hdrlen;
+	int changed;
+};
 struct u26_rw {
 	struct u26_rw_bm bm[U26_MAX_PMAPS];
+	struct u26_app app_s, *app; /* write-once (u26_rw_setup_app), or NULL */
 	struct u26_space sp;
 	struct u26_vol *vol;
 	const struct u26_io *io;
@@ -378,6 +409,12 @@ struct u26_rw {
  * (-U26_EROFS) write-once, sparable, read-only partitions and a separate
  * metadata mirror; -U26_EUCLEAN if the volume was left open. */
 int  u26_rw_setup(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io);
+/* The same for a write-once volume (one virtual map, VAT loaded): vat_blk,
+ * the medium block of the VAT's entry; next, the disc's next writable block
+ * (0: unknown, after the VAT); unit, the write unit (16 DVD, 32 BD, 1 CD...);
+ * gap, link blocks a drive may skip after a commit (DVD-R: 0 to 16). */
+int  u26_rw_setup_app(struct u26_rw *rw, struct u26_vol *vol, const struct u26_io *io, u64 vat_blk, u64 next,
+		      u32 unit, u32 gap);
 /* The metadata partition grows by at least want blocks (u26_space_alloc
  * does it by itself when the metadata partition is full): a run of the
  * physical partition, aligned to its units, added to the metadata file and
