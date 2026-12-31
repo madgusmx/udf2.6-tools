@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- **Write-once discs written by the Windows drivers**: `udf26.sys` (XP, 7 and 10, 32-bit) and `udf26.vxd` (95, 98, ME) write BD-R, DVD-R, DVD+R and CD-R themselves, appending to what is recorded (a new VAT at each sync) and never rewriting it; files of earlier sessions can be replaced or deleted, not changed in place. `udf26-tools.exe` stays installed beside them.
+- kernel/core: the append mode for write-once volumes (VAT) the drivers share: virtual blocks placed when written, the VAT recorded at each commit (in the file entry if it fits), write units counted from the track's start; tested on images by `test_kvat` and read back by `fsck.udf26` and the Linux kernel's own `udf`.
+- The Windows NT driver on a write-once disc: free space is what is left of the track; a drive that refuses READ TRACK INFO for track 0xFF (a DVD-R) is asked for the last track by number.
+- `udf26.sys` for 64-bit Windows, **UNTESTED**, on the full ISO (`WINDOWS/X64-NATIVE-UNTESTED`): the same driver built for x64. XP x64 loads it unsigned; Vista and later only with driver signature enforcement off. udf26fs (WinFsp) stays the 64-bit default.
+
 ## 0.5.30 (December 2026)
 
 - Encrypted discs where memory is short (Linux 2.4 on SuSE 7.0 to 5.3, a 486): the passphrase's derivation (Argon2id, 1 GiB by default) was "Invalid argument" there; the memory it needs is now worked out in a file in `/var/tmp` when the RAM is short (slow, and said), and the error says what it needs.

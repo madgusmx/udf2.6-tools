@@ -628,6 +628,34 @@ installers, is a plugin for Total Commander: open the zip in Total Commander
 and it installs it; Network Neighborhood then has "UDF discs", with the same
 `COMMAND` folder on a write-once disc.
 
+### Write-once discs on 32-bit Windows and on Windows 95, 98 and ME
+
+From version 0.5.31 the drivers of their own (`udf26.sys` on XP, 7 and 10
+32-bit; `udf26.vxd` on 95, 98 and ME) write BD-R, DVD-R, DVD+R and CD-R
+themselves: the disc gets a letter, and files are copied, renamed and deleted
+as on any disk. `udf26-tools.exe` stays installed beside them, for scripts.
+What to know:
+
+- Every change goes after what is recorded: a few seconds after the last
+  write (and every half minute while writing) the driver adds a new table
+  of where everything is (the VAT), a few blocks, and that is when the
+  change is on the disc. Taking the disc out before that loses only what
+  came after the last one; what was there before stays.
+- A file recorded in an earlier session can be replaced or deleted (each
+  takes new space; the old copy stays recorded, out of sight), but **not
+  changed in place**: writing into the middle of it is refused ("write
+  protected"). Copy it, change the copy, and delete the old one.
+- Deleting frees no space: a write-once disc only fills up. The free space
+  Windows shows is what is left of the disc.
+- A DVD-R loses 16 sectors (32 KB) each time the drive stops recording; a
+  DVD+R, BD-R or CD-R loses nothing.
+- A closed disc (finalized) is read only, as it should.
+- Running Windows 7 32-bit in QEMU with the drive passed through an emulated
+  USB storage device: with a blank write-once disc in the drive, Windows may
+  hang at shutdown, with or without udf26 (QEMU's `usb-storage`; being looked
+  into). Passing the drive through an emulated SCSI controller
+  (`-device mptsas1068`) avoids it.
+
 On MS-DOS (a 486 or later, 8 MB of memory are enough) it is `UDF26.EXE`, a
 32-bit program: `CWSDPMI.EXE` goes in the same directory (or another DPMI
 host, such as a Windows DOS box). DOS has no links, so the command is the
