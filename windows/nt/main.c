@@ -685,8 +685,15 @@ static NTSTATUS query_volume(struct vcb *v, PIRP irp, PIO_STACK_LOCATION sp)
 	ULONG spb = v->vol.bs / v->sector;
 	void *b = irp->AssociatedIrp.SystemBuffer;
 
-	if (v->writable)
+	if (v->writable && v->rw.app) {
+		/* write-once: what is left of the track, less room for one more VAT */
+		struct u26_app *a = v->rw.app;
+		u64 at = (u64)v->vol.pmaps[a->phys].start + a->nwa;
+		u64 keep = (a->hdrlen + 4ULL * v->vol.pmaps[a->virt].nvat) / v->vol.bs + 2 + 2 * a->unit + a->gap;
+		v->free_blocks = v->blocks > at + keep ? v->blocks - at - keep : 0;
+	} else if (v->writable) {
 		v->free_blocks = v->rw.bm[v->data_pref].bm.nfree;
+	}
 	switch ((int)sp->Parameters.QueryVolume.FsInformationClass) {
 	case FileFsVolumeInformation: {
 		FILE_FS_VOLUME_INFORMATION *o = b;

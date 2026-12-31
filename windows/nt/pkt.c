@@ -36,6 +36,7 @@ struct pkt {
 	u64 first;                      /* sector of the device */
 	u64 have;                       /* a bit per sector: data to write */
 	BOOLEAN busy;
+	BOOLEAN extra;                  /* write-once: past v->pmax, in paged memory, freed when written */
 	u8 *data;
 };
 
@@ -262,7 +263,7 @@ static NTSTATUS slow_down(struct vcb *v, u8 *b)
 }
 
 /* A CD-RW: incremental recording in fixed packets of plen blocks */
-static NTSTATUS cd_packets(struct vcb *v, u8 *b)
+static NTSTATUS write_params(struct vcb *v, u8 *b, ULONG packet)
 {
 	static const u8 get[10] = { 0x5A, 8, 5, 0, 0, 0, 0, 0, 72, 0 };
 	u8 set[10] = { 0x55, 0x10 };
@@ -281,11 +282,11 @@ static NTSTATUS cd_packets(struct vcb *v, u8 *b)
 	n = 2 + p[1];
 	p[0] &= 0x7F;
 	p[2] = (p[2] & 0x80) | 0x40;                    /* buffer underrun protection, incremental */
-	p[3] = 0xC0 | 0x20 | 5;                         /* more sessions, fixed packets, data */
+	p[3] = 0xC0 | (packet ? 0x20 : 0) | 5;          /* more sessions, fixed packets (or variable), data */
 	p[4] = 8;                                       /* mode 1, 2048 bytes */
 	p[5] = p[8] = 0;
 	p[10] = p[11] = p[12] = 0;
-	p[13] = (u8)v->plen;
+	p[13] = (u8)packet;
 	memmove(b + 8, p, n);
 	memset(b, 0, 8);
 	set[8] = (u8)(8 + n);
@@ -302,6 +303,89 @@ static u64 volume_end(struct vcb *v)
 		if ((u64)v->vol.pmaps[i].start + v->vol.pmaps[i].length > end)
 			end = (u64)v->vol.pmaps[i].start + v->vol.pmaps[i].length;
 	return end * (v->vol.bs / v->sector);
+}
+
+/* The open (invisible) track of a write-once disc: where it is written next. 0 if not known. */
+static u64 next_writable(struct vcb *v, u8 *b, u32 *start, u32 *size, u32 *fixed)
+{
+	static const u8 track[10] = { 0x52, 1, 0, 0, 0, 0xFF, 0, 0, 36, 0 };
+	u32 sense;
+
+	memset(b, 0, 36);
+	if (!NT_SUCCESS(scsi(v, track, 10, 1, b, 36, 30, &sense)) || !(b[7] & 1))
+		return 0;
+	if (start)
+		*start = be32(b + 8);
+	if (size)
+		*size = be32(b + 24);
+	if (fixed)
+		*fixed = (b[6] & 0x30) == 0x30 ? be32(b + 20) : b[6] & 0x40 ? 0 : 0xFFFFFFFFu;  /* ~0: variable packets */
+	return be32(b + 12);
+}
+
+/*
+ * A write-once disc (DVD-R, DVD+R, BD-R, CD-R) not closed: written in order
+ * from its next writable address, in packets of 16 blocks (DVD), 32 (BD, and
+ * a CD in fixed packets: a CD's track has to be written in them), counted
+ * from the track's start. A DVD-R in incremental recording (its drive may
+ * skip a linking block, 16, after it stops).
+ */
+static NTSTATUS wo_probe(struct vcb *v, u8 *b)
+{
+	static const u8 disc[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0 };
+	u32 sense, start = 0, size = 0, fixed = 0;
+	NTSTATUS st;
+	u64 nwa;
+
+	memset(b, 0, 34);
+	st = scsi(v, disc, 10, 1, b, 34, 30, &sense);
+	if (!NT_SUCCESS(st))
+		return st;
+	if ((b[2] & 3) == 2) {
+		trace("udf26: write-once disc closed: read-only\n");
+		return STATUS_NOT_SUPPORTED;
+	}
+	nwa = next_writable(v, b, &start, &size, &fixed);
+	if (!nwa || nwa < start || nwa >= (u64)start + size)
+		return STATUS_NOT_SUPPORTED;
+	v->wo = TRUE;
+	v->wo_gap = 0;
+	st = STATUS_SUCCESS;
+	switch (v->profile) {
+	case 0x09:                                      /* CD-R */
+		if (fixed == 0xFFFFFFFFu) {
+			trace("udf26: CD-R track in variable packets: read-only\n");
+			return STATUS_NOT_SUPPORTED;
+		}
+		v->plen = fixed ? fixed : 32;
+		st = write_params(v, b, v->plen);
+		break;
+	case 0x11: case 0x14: case 0x15: case 0x16:     /* DVD-R, DVD-RW sequential, DVD-R DL */
+		v->plen = 16;
+		v->wo_gap = 16;
+		st = write_params(v, b, 0);
+		break;
+	case 0x1B: case 0x2B:                           /* DVD+R, DVD+R DL */
+		v->plen = 16;
+		break;
+	default:                                        /* BD-R, sequential */
+		v->plen = 32;
+		break;
+	}
+	if (!NT_SUCCESS(st))
+		return st;
+	if (v->plen > MAX_PLEN || v->plen * v->sector > PBUF || v->plen & (v->plen - 1))
+		return STATUS_NOT_SUPPORTED;
+	v->pskew = start & (v->plen - 1);
+	v->seq_end = nwa;
+	/* Windows knows the disc up to its first session, or what it was told at mount: past that, READ(10) */
+	if (!v->wo_from)
+		v->wo_from = (u64)v->blocks * v->sector;
+	if ((u64)start + size > v->blocks)
+		v->blocks = (u64)start + size;
+	trace("udf26: write-once, profile %04x: next writable %u, track %u+%u, packets of %u, skew %u, gap %u\n",
+	      v->profile, (u32)nwa, start, size, v->plen, v->pskew, v->wo_gap);
+	return STATUS_SUCCESS;
 }
 
 /* What is in the drive, and how it is written: v->plen, v->pskew. */
@@ -352,6 +436,9 @@ static NTSTATUS probe(struct vcb *v, u8 *b)
 	case 0x43:                                      /* BD-RE */
 		v->plen = 32;
 		break;
+	case 0x09: case 0x11: case 0x14: case 0x15: case 0x16: case 0x1B: case 0x2B: case 0x41:
+		st = wo_probe(v, b);                    /* write-once */
+		return NT_SUCCESS(st) ? slow_down(v, b) : st;
 	default:
 		return STATUS_NOT_SUPPORTED;
 	}
@@ -360,7 +447,7 @@ static NTSTATUS probe(struct vcb *v, u8 *b)
 		return STATUS_NOT_SUPPORTED;
 	}
 	v->pskew = start & (v->plen - 1);
-	st = v->profile == 0x0A ? cd_packets(v, b) : STATUS_SUCCESS;
+	st = v->profile == 0x0A ? write_params(v, b, v->plen) : STATUS_SUCCESS;
 	return NT_SUCCESS(st) ? slow_down(v, b) : st;
 }
 
@@ -391,8 +478,27 @@ static struct pkt *find(struct vcb *v, u64 first, PLIST_ENTRY *next)
 static void let_go(struct vcb *v, struct pkt *p)
 {
 	RemoveEntryList(&p->link);
-	InsertHeadList(&v->pidle, &p->link);
 	v->npkts--;
+	if (p->extra) {
+		pfree(p->data);
+		pfree(p);
+		return;
+	}
+	InsertHeadList(&v->pidle, &p->link);
+}
+
+/* Write-once, everything taken: one more, in paged memory (nothing is written before a commit). */
+static struct pkt *extra_pkt(struct vcb *v)
+{
+	struct pkt *p = palloc(sizeof(*p));
+
+	if (p && !(p->data = palloc(v->plen * v->sector))) {
+		pfree(p);
+		p = NULL;
+	}
+	if (p)
+		p->extra = TRUE;
+	return p;
 }
 
 /* Data to write, gathered: from kernel memory. Waits while everything is taken. */
@@ -411,7 +517,11 @@ static NTSTATUS gather(struct vcb *v, u64 sector, const u8 *data, ULONG count)
 		ExAcquireResourceExclusiveLite(&v->pres, TRUE);
 		if (v->pstop || !NT_SUCCESS(v->pfail)) {
 			st = v->pstop ? STATUS_FILE_INVALID : v->pfail;
-		} else if ((p = find(v, first, &next)) ? p->busy : IsListEmpty(&v->pidle)) {
+		} else if (v->wo && sector < v->seq_end) {
+			/* recorded: it cannot be written again (the core never asks; if it did, nothing is spoilt) */
+			trace("udf26: write-once: sector %u is recorded (up to %u): refused\n", (u32)sector, (u32)v->seq_end);
+			st = STATUS_MEDIA_WRITE_PROTECTED;
+		} else if ((p = find(v, first, &next)) ? p->busy : IsListEmpty(&v->pidle) && !v->wo) {
 			KeClearEvent(&v->pmoved);
 			if (!p) {                       /* full (else: it is being written, only wait) */
 				v->phurry = TRUE;
@@ -422,7 +532,12 @@ static NTSTATUS gather(struct vcb *v, u64 sector, const u8 *data, ULONG count)
 			continue;
 		} else {
 			if (!p) {
-				p = CONTAINING_RECORD(RemoveHeadList(&v->pidle), struct pkt, link);
+				if (!IsListEmpty(&v->pidle)) {
+					p = CONTAINING_RECORD(RemoveHeadList(&v->pidle), struct pkt, link);
+				} else if (!(p = extra_pkt(v))) {       /* write-once only: it never waits */
+					ExReleaseResourceLite(&v->pres);
+					return STATUS_INSUFFICIENT_RESOURCES;
+				}
 				p->first = first;
 				p->have = 0;
 				p->busy = FALSE;
@@ -614,6 +729,13 @@ static void write_all(struct vcb *v)
 		bad = put(v, p);
 	if (NT_SUCCESS(bad))
 		bad = record(v);
+	if (NT_SUCCESS(bad) && v->wo && !v->plain) {
+		/* where the drive goes on: past what was written, and past a linking block it may skip (DVD-R) */
+		u64 nwa = next_writable(v, v->pbuf, NULL, NULL, NULL);
+		if (nwa > v->seq_end)
+			v->seq_end = nwa;
+		trace("udf26: write-once: recorded up to %u\n", (u32)v->seq_end);
+	}
 	KeQuerySystemTime((PLARGE_INTEGER)&t[2]);
 	for (p = NULL; NT_SUCCESS(bad) && (p = next_busy(v, p)); ) {
 		if (NT_SUCCESS(check(v, p, &from, &have, (n - ++seen) * v->plen * v->sector)))
@@ -666,8 +788,9 @@ static VOID NTAPI writer(PVOID ctx)
 		ExAcquireResourceExclusiveLite(&v->pres, TRUE);
 		KeQuerySystemTime((PLARGE_INTEGER)&now);
 		asked = v->pasked;
-		hurry = v->phurry || asked != v->pdone || v->npkts >= v->pmax / 2 ||
-			(v->npkts && now - v->poldest > PKT_AGE);
+		/* write-once: only when asked, everything committed (a packet written cannot be again) */
+		hurry = asked != v->pdone || (!v->wo && (v->phurry || v->npkts >= v->pmax / 2 ||
+						     (v->npkts && now - v->poldest > PKT_AGE)));
 		v->phurry = FALSE;
 		ExReleaseResourceLite(&v->pres);
 		if (!hurry || v->pstop)
@@ -965,6 +1088,7 @@ void pkt_end(struct vcb *v)
 	v->pmax = 0;
 	v->plen = 0;
 	v->seq_end = 0;
+	v->wo = FALSE;
 	ExDeleteResourceLite(&v->pres);
 	ExDeleteResourceLite(&v->pdisc);
 }
@@ -979,6 +1103,7 @@ NTSTATUS pkt_start(struct vcb *v)
 
 	v->pskew = 0;
 	v->seq_end = 0;
+	v->wo = FALSE;
 	v->pfail = STATUS_SUCCESS;
 	v->pstop = v->pblind = v->psuspect = v->phurry = FALSE;
 	if (b && v->plain) {

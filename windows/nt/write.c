@@ -83,6 +83,38 @@ static int mirror_is_copy(struct vcb *v, struct u26_pmap *pm)
 	return copy;
 }
 
+/*
+ * A write-once disc (virtual partition, VAT): entries in the virtual
+ * partition, data in the physical one, everything appended where the drive
+ * says it goes on; each commit records the VAT last (kernel/core).
+ */
+static NTSTATUS start_write_once(struct vcb *v, int virt)
+{
+	NTSTATUS st;
+	int err;
+
+	if (!v->cdrom || !v->vat_blk)
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	st = pkt_start(v);
+	if (!NT_SUCCESS(st))
+		return st;                              /* read-only */
+	if (!v->wo) {
+		pkt_end(v);
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	}
+	v->fe_pref = (u16)virt;
+	err = u26_rw_setup_app(&v->rw, &v->vol, &v->io, v->vat_blk, v->seq_end, v->plen, v->pskew, v->wo_gap);
+	if (err) {
+		trace("udf26: write-once: read-only: %d\n", err);
+		u26_rw_release(&v->rw, &v->io);
+		pkt_end(v);
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	}
+	trace("udf26: write-once: appended from %u (partition block)\n", v->rw.app->nwa);
+	v->writable = TRUE;
+	return STATUS_SUCCESS;
+}
+
 /* At mount: can it be written? What that needs, loaded. */
 NTSTATUS vol_start_writing(struct vcb *v)
 {
@@ -97,6 +129,9 @@ NTSTATUS vol_start_writing(struct vcb *v)
 			v->fe_pref = (u16)i;
 			v->vol.pmaps[i].dup = mirror_is_copy(v, &v->vol.pmaps[i]);
 		}
+	for (i = 0; i < v->vol.npmaps; i++)
+		if (v->vol.pmaps[i].kind == U26_PM_VIRT)
+			return start_write_once(v, i);
 	if (!v->cdrom) {
 		st = dev_ioctl(v->target, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0, TRUE);
 		if (!NT_SUCCESS(st) && st != STATUS_INVALID_DEVICE_REQUEST)
@@ -168,6 +203,10 @@ NTSTATUS vol_sync(struct vcb *v, BOOLEAN data, BOOLEAN close)
 
 	if (!v->writable || (!v->open && !v->changed))
 		return STATUS_SUCCESS;
+	/* write-once: the files' cached data always first, so that no block is
+	   recorded (as zeros) while what goes in it is still in memory */
+	if (v->wo)
+		data = TRUE;
 	v->changed = FALSE;
 	for (e = v->fcbs.Flink; e != &v->fcbs; e = e->Flink) {
 		struct fcb *f = CONTAINING_RECORD(e, struct fcb, link);
@@ -237,8 +276,9 @@ VOID NTAPI flusher(PVOID ctx)
 				/* an optical disc takes fewer rewrites, and more time */
 				if (now - v->last > (v->plen ? 8 : 3) * SECOND)
 					vol_sync(v, TRUE, TRUE);
-				else if (now - v->synced > (v->plen ? 30 : 10) * SECOND)
-					vol_sync(v, FALSE, FALSE);
+				else if (now - v->synced > (v->plen ? 30 : 10) * SECOND ||
+					 (v->wo && (u64)v->npkts * v->plen * v->sector > (64 << 20)))
+					vol_sync(v, FALSE, FALSE);   /* (write-once: more than 64 MB waiting, too) */
 			}
 			ExReleaseResourceLite(&v->res);
 		}
@@ -317,8 +357,9 @@ static NTSTATUS zero_tail(struct fcb *f)
 	struct u26_ext m;
 	u64 blk;
 
+	/* (write-once: a block already recorded keeps what it has) */
 	if (!in || f->node.inicb || !u26_file_map(&f->node.f, (u32)(valid >> v->vol.bits), &m) ||
-	    m.type != U26_EXT_RECORDED || u26_map(&v->vol, m.pref, m.lbn, &blk))
+	    m.type != U26_EXT_RECORDED || u26_wmap(&v->vol, m.pref, m.lbn, &blk))
 		return STATUS_SUCCESS;
 	return write_block(v, blk, NULL, in);
 }
@@ -362,7 +403,7 @@ static NTSTATUS alloc_range(struct fcb *f, LONGLONG off, LONGLONG end, BOOLEAN d
 		if (!err)
 			err = u26_file_alloc(&f->node.f, &v->rw.sp, bs, fb, last - fb + 1, &lbn, &got);
 		if (!err)
-			err = u26_map(&v->vol, f->node.f.dpref, lbn, &blk);
+			err = u26_wmap(&v->vol, f->node.f.dpref, lbn, &blk);
 		if (err) {
 			st = vol_status(v, err);
 			break;
@@ -461,7 +502,7 @@ NTSTATUS prepare_write(struct fcb *f)
 			if (!err)
 				err = u26_file_alloc(u, &v->rw.sp, v->vol.bs, 0, 1, &lbn, &got);
 			if (!err)
-				err = u26_map(&v->vol, u->dpref, lbn, &blk);
+				err = u26_wmap(&v->vol, u->dpref, lbn, &blk);
 			if (!err) {
 				vol_forget(v, blk, 1);
 				st = write_block(v, blk, f->node.idata, (u32)u->size);
@@ -582,6 +623,7 @@ static NTSTATUS write_data(struct fcb *f, PIRP irp, LONGLONG off, ULONG len, ULO
 	while (*at < len && NT_SUCCESS(st)) {
 		u64 pos = (u64)off + *at, blk, b;
 		u32 in = (u32)pos & (bs - 1), n = len - *at, k;
+		int err;
 		struct u26_ext m;
 
 		if (!u26_file_map(&f->node.f, (u32)(pos >> v->vol.bits), &m) || m.type != U26_EXT_RECORDED) {
@@ -595,10 +637,11 @@ static NTSTATUS write_data(struct fcb *f, PIRP irp, LONGLONG off, ULONG len, ULO
 			*at += n;
 			continue;
 		}
-		if (u26_map(&v->vol, m.pref, m.lbn, &blk))
-			return STATUS_FILE_CORRUPT_ERROR;
+		/* (write-once: a block recorded in an earlier commit cannot be written again) */
+		if ((err = u26_wmap(&v->vol, m.pref, m.lbn, &blk)) != 0)
+			return err == -U26_EROFS ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_FILE_CORRUPT_ERROR;
 		for (k = 1; k < m.len && k * bs - in < n && k * bs < 131072; k++)
-			if (u26_map(&v->vol, m.pref, m.lbn + k, &b) || b != blk + k)
+			if (u26_wmap(&v->vol, m.pref, m.lbn + k, &b) || b != blk + k)
 				break;
 		if (n > k * bs - in)
 			n = k * bs - in;

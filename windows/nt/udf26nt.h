@@ -90,6 +90,10 @@ struct vcb {
 					   to here (reads past it are zeros, writes past it fill the gap
 					   first); 0: not one */
 	u16 profile;
+	BOOLEAN wo;                     /* write-once (DVD-R, DVD+R, BD-R, CD-R): written in order from
+	                                   seq_end, only when everything is committed (the VAT last) */
+	u32 wo_gap;                     /* blocks the drive may skip after it stops (DVD-R) */
+	u64 vat_blk;                    /* write-once volume: the VAT's entry, as mounted */
 	BOOLEAN plain;                  /* a disk treated as one (tests) */
 	BOOLEAN pstop, phurry;
 	BOOLEAN pblind;                 /* the drive does not read back from the disc */
