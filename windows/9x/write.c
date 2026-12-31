@@ -240,6 +240,32 @@ int vol_sync(struct vol *v, int close)
 	return err;
 }
 
+/* A program has a file of it open. */
+int vol_in_use(struct vol *v)
+{
+	struct node *n;
+
+	for (n = v->nodes; n; n = n->next)
+		if (n->handles)
+			return 1;
+	return 0;
+}
+
+/*
+ * A write-once disc goes on to its next session only when it rests: 30 s
+ * without changes and no file open (and when it is taken out, locked, or
+ * Windows shuts down). Each session costs room (its VAT; on a DVD-R, 16
+ * sectors more), and once one is recorded Windows 9x takes the drive for
+ * another disc and mounts it again, which some of its parts do not survive
+ * (Windows 98 faults at an MS-DOS rename right after). PowerSafe = 1 in the
+ * registry: as on other discs (a few seconds after the last change, and when
+ * a program ends), and a power cut loses less.
+ */
+int wo_rests(struct vol *v)
+{
+	return v->wo_rw && !v->power_safe;
+}
+
 /* Every second while something is open: changes reach the disc by themselves. */
 void flusher(void)
 {
@@ -257,7 +283,10 @@ void flusher(void)
 		u32 t = ms_now();
 		if (v->gone || !v->open)
 			continue;
-		if (t - v->last > (v->plen ? 6000u : 3000u))
+		if (wo_rests(v)) {
+			if (t - v->last > 30000u && !vol_in_use(v))
+				vol_sync(v, 1);
+		} else if (t - v->last > (v->plen ? 6000u : 3000u))
 			vol_sync(v, 1);
 		else if (t - v->synced > (v->plen ? 30000u : 10000u) && t - v->last > 1000u)
 			vol_sync(v, 0);         /* not while a program writes: its writes do it (the cache's limit) */

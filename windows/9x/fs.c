@@ -982,6 +982,9 @@ static int __cdecl fs_ioctl(struct ioreq *r)
 		c->edx &= 0xFFFF0000;
 		return end(r, 0);
 	}
+	/* to be taken out, or unlocked: what is not on the disc yet goes now (a write-once disc: its session) */
+	if ((c->eax & 0xFF) == 0x0D && ((c->ecx & 0xFF) == 0x49 || (c->ecx & 0xFF) == 0x48) && v->open && !v->gone)
+		vol_sync(v, 1);
 	leave();
 	return fail(r, dev_ioctl(v, r));
 }

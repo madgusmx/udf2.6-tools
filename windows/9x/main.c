@@ -196,6 +196,9 @@ static int device_init(void)
 	int id;
 
 	trace("udf26: Windows %x, IFSMgr %x, IOS %x\n", vm_version(), ifs_version(), ios_version());
+#ifdef TRACE
+	trace("udf26: fs_mount at %x\n", (u32)fs_mount);       /* (with udf26.map: where a fault was) */
+#endif
 	/* Windows 95 can load this file twice: only the copy found by its name
 	 * stays, the one a program's CreateFile("\\.\UDF26") reaches too */
 	if (get_ddb("UDF26   ") != &VXD_DDB) {
@@ -327,7 +330,7 @@ int __cdecl control_c(u32 msg, u32 ebx, void *params)
 			struct vol *v;
 
 			for (v = vols; v; v = v->next)
-				if (v->open)
+				if (v->open && !wo_rests(v))
 					vol_sync(v, 1);
 			leave();
 		}

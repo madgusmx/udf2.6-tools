@@ -251,16 +251,24 @@ int pkt_same(struct vol *v)
 
 /* ---- what is in the drive ---- */
 
-/* HKLM\System\CurrentControlSet\Services\udf26\Parameters, Speed (a DWORD): 0 if there is none */
-static u32 chosen_speed(void)
+/* HKLM\System\CurrentControlSet\Services\udf26\Parameters, a DWORD: 0 if there is none */
+static u32 setting(const char *name)
 {
 	u32 key, type = 0, x = 0, n = sizeof(x);
 
 	if (_RegOpenKey(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Services\\udf26\\Parameters", &key))
 		return 0;
-	if (_RegQueryValueEx(key, "Speed", NULL, &type, &x, &n) || n != 4)
+	if (_RegQueryValueEx(key, name, NULL, &type, &x, &n) || n != 4)
 		x = 0;
 	_RegCloseKey(key);
+	return x;
+}
+
+/* Speed: as for mkudf26 (at most 64) */
+static u32 chosen_speed(void)
+{
+	u32 x = setting("Speed");
+
 	return x <= 64 ? x : 64;
 }
 
@@ -641,6 +649,8 @@ static int wo_start(struct vol *v, u8 *b)
 	v->end = nwa;
 	v->wo_top = start + size;
 	v->wo_rw = 1;
+	v->power_safe = setting("PowerSafe") != 0;     /* (see wo_rests in write.c) */
+	trace("udf26: write-once, power-safe %u\n", v->power_safe);
 	trace("udf26: write-once, profile %x: next writable %u, track %u+%u, packets of %u, gap %u\n",
 	      v->profile, nwa, start, size, v->plen, v->wo_gap);
 	return slow_down(v, b);

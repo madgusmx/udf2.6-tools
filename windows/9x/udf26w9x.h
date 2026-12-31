@@ -57,7 +57,7 @@ struct vol {
 	struct node *nodes;
 	/* optical discs (pkt.c) */
 	u8 plen;                                /* sectors in a packet; 0: not one of those */
-	u8 held, blind, suspect, flushing, failed, committing;
+	u8 held, blind, suspect, flushing, failed, committing, power_safe;
 	u16 profile;
 	u8 closed;                              /* a DVD-RW: to be opened again before it is written */
 	u32 end;                                /* sectors from here on were never written: in order only */
@@ -192,6 +192,8 @@ int vol_begin(struct vol *v);
 int vol_sync(struct vol *v, int close);
 int node_store(struct node *n);
 void flusher(void);
+int vol_in_use(struct vol *v);
+int wo_rests(struct vol *v);
 int make_file(struct vol *v, const struct parsed_path *p, const u16 *name, int dir, u32 attr, struct node **out);
 int delete_file(struct vol *v, const struct parsed_path *p, int dir);
 int rename_file(struct vol *v, const struct parsed_path *from, const struct parsed_path *to, const u16 *name);
