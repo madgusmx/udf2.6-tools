@@ -4,7 +4,8 @@
 [![Kernel module](https://img.shields.io/badge/kernel%20module-GPL%202.0--or--later-blue.svg)](kernel/COPYING)
 [![Donate](https://img.shields.io/badge/Donate-PayPal-00457C.svg?logo=paypal)](https://www.paypal.com/donate/?hosted_button_id=2X4CGCHJP4EWS)
 
-The Linux kernel reads every UDF revision but writes only up to UDF 2.01;
+The Linux kernel reads every UDF revision but writes only up to UDF 2.01.
+
 UDF 2.50 and 2.60 volumes (the ones Windows formats on disks and USB sticks,
 and the format of Blu-ray data discs) mount read-only. This project provides:
 
