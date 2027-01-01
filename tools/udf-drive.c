@@ -15,7 +15,10 @@
  *   udf-drive --format /dev/sr0      (CD-RW: format in fixed packets, ~20 min;
  *                                     BD-RE: format 31h, the whole capacity without
  *                                     spare areas, quick)
- *   udf-drive --format-full /dev/sr0 (DVD-RW: full format to restricted overwrite;
+ *   udf-drive --format-full /dev/sr0 (BD-RE, DVD-RAM: certified format 00h, hours; the
+ *                                     BD-RE then without spare areas. DVD+RW: 26h until
+ *                                     the drive has written it all. CD-RW: as --format.
+ *                                     DVD-RW: full format to restricted overwrite;
  *                                     the laser writes the whole disc once, ~15-30 min.
  *                                     Afterwards every block can be rewritten in any
  *                                     order, so damaged areas that appear later can be
@@ -249,6 +252,44 @@ static int format_bd(int fd, const char *path, bool had_spare)
     return 0;
 }
 
+/* --format-full on a BD-RE, DVD-RAM or DVD+RW: the whole surface written
+ * (and, on BD-RE and DVD-RAM, verified by the drive) once, which can bring a
+ * worn disc back; a BD-RE is then quick-formatted without spare areas, as
+ * --format leaves it. ERASES the disc. Hours. */
+static int format_full(int fd, const char *path, uint16_t profile)
+{
+    uint8_t sk[3] = { 0 };
+    uint32_t n = 0;
+    double t0 = mono();
+    int err;
+    if (profile == MMC_PROF_DVD_PLUS_RW) {
+        printf("%s: full format of the DVD+RW (26h, waiting for the whole disc; up to 2 hours)...\n", path);
+        fflush(stdout);
+        wait_begin();
+        err = udf_mmc_format_dvdplusrw_full(fd, 3 * 3600, sk);
+    } else {
+        printf("%s: full format with certification (00h: the drive writes and verifies the whole surface;\n"
+               "  a BD-RE takes hours)...\n", path);
+        fflush(stdout);
+        wait_begin();
+        err = udf_mmc_format_full_certified(fd, &n, sk);
+    }
+    wait_end();
+    if (err) {
+        close(fd);
+        fprintf(stderr, "udf-drive: %s: failed: %s (drive sense %02X/%02X/%02X)\n", path,
+                err == -EOPNOTSUPP ? "the drive offers no full format (00h) for this disc" : strerror(-err),
+                sk[0], sk[1], sk[2]);
+        return 1;
+    }
+    printf("%s: fully formatted in %.0f s%s\n", path, mono() - t0,
+           profile == MMC_PROF_BD_RE ? "; now without spare areas:" : ": mkudf26 next");
+    if (profile == MMC_PROF_BD_RE)
+        return format_bd(fd, path, false);      /* (closes fd) */
+    close(fd);
+    return 0;
+}
+
 /* CD-RW: blank (minimal) or format in fixed packets of 32 blocks;
  * DVD-RW (full): format 10h in packets of 16 blocks, the whole disc */
 static int blank_or_format(const char *path, bool format, bool full)
@@ -263,6 +304,9 @@ static int blank_or_format(const char *path, bool format, bool full)
     bool dvdrw = !err && (m.profile == MMC_PROF_DVD_RW_RO || m.profile == MMC_PROF_DVD_RW_SEQ);
     if (!err && format && !full && m.profile == MMC_PROF_BD_RE)
         return format_bd(fd, path, m.spare_areas);
+    if (!err && full && (m.profile == MMC_PROF_BD_RE || m.profile == MMC_PROF_DVD_RAM ||
+                         m.profile == MMC_PROF_DVD_PLUS_RW))
+        return format_full(fd, path, m.profile);
     if (!err && format && m.profile == MMC_PROF_DVD_PLUS_RW) {
         if (m.writable) {
             printf("%s: this DVD+RW is formatted already: mkudf26 next\n", path);

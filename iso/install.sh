@@ -11,6 +11,7 @@ deb=$(ls "$here"/LINUX/udf26_*_all.deb 2>/dev/null | tail -n 1)
 src=$(ls "$here"/LINUX/udf26-*.tar.gz 2>/dev/null | tail -n 1)
 name=$([ -r /etc/os-release ] && . /etc/os-release && echo "$PRETTY_NAME" || sed -n 1p /etc/SuSE-release 2>/dev/null || true)
 echo "${name:-Unknown system}, Linux $(uname -r), $(uname -m)"
+[ -f "$here/install-fuse2.sh" ] && . "$here/install-fuse2.sh" || fuse2() { return 0; }
 
 from_source() {
     echo "$1"
@@ -44,6 +45,8 @@ from_source() {
         echo "The kernel module did not build (log: $work/module.log)"
     fi
     echo
+    # no libfuse, or no FUSE in the kernel (Linux 2.4.21 to 2.6.13): FUSE 2 from this disc, udf26fs with it
+    [ -x "$work/build/bin/udf26fs" ] || ! fuse2 || ! command -v udf26fs > /dev/null 2>&1 || cp "$(command -v udf26fs)" "$work/build/bin/udf26fs"
     if [ -x "$work/build/bin/udf26fs" ]; then
         echo "Ready:  mkudf26 /dev/sr0   udf26fs /dev/sr0 /mnt   fsck.udf26 /dev/sr0   (man udf26fs)"
     elif [ -n "$module" ]; then
@@ -112,6 +115,8 @@ old_suse() {
     echo "SuSE with the rpm of SuSE $d: installing Linux 2.4 (k_retro24) and udf26 for it (udf26-k24)..."
     rpm -Uvh "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || rpm -q k_retro24 udf26-k24 ||
         { echo "rpm could not install them (on a damaged rpm database: rpm --rebuilddb, then again)"; exit 1; }
+    # FUSE for Linux 2.4 (built for k_retro24, on this disc): udf26fs writes write-once discs too
+    fuse2 2.4.37.11-retro || true
     echo
     echo "Ready. Restart and type linux24 at the LILO prompt (or put that entry first in /etc/lilo.conf, then lilo)."
     echo "There:  mkudf26 /dev/sr0   mount.udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26-test /dev/sr0"
@@ -142,6 +147,8 @@ else                                    # Debian 8 and older: apt takes no files
 fi
 dpkg -s udf26 2>/dev/null | grep -q '^Status: .* installed$' ||
     from_source "apt did not install the package: it found no way to bring what it needs."
+# Debian 3.1 (Linux 2.4.27 and 2.6.8) has no FUSE the package can use: FUSE 2 from this disc
+fuse2 || true
 echo
 echo "Ready:  mkudf26 /dev/sr0   udf26fs /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26top   (man udf26fs)"
 echo "To check it on a real disc:  udf26-test /dev/sr0   (it erases a rewritable disc; --help)"

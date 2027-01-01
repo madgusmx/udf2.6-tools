@@ -858,6 +858,56 @@ int udf_mmc_format_bd_nospare(int fd, uint32_t *blocks, uint8_t sense[3])
     return err;
 }
 
+int udf_mmc_format_full_certified(int fd, uint32_t *blocks, uint8_t sense[3])
+{
+    /* the size the drive offers for format type 00h (its default spare) */
+    uint8_t f[252];
+    uint8_t rf[10] = { 0x23, 0, 0, 0, 0, 0, 0, sizeof(f) >> 8, sizeof(f) & 0xFF, 0 };
+    memset(f, 0, sizeof(f));
+    int err = udf_mmc_cmd(fd, rf, sizeof(rf), 1, f, sizeof(f), MMC_TIMEOUT, sense);
+    if (err)
+        return err;
+    uint32_t n = 0;
+    for (unsigned i = 12; i + 8 <= 4u + f[3] && i + 8 <= sizeof(f); i += 8)
+        if (f[i + 4] >> 2 == 0x00) {
+            n = be32(f + i);
+            break;
+        }
+    if (!n)
+        return -EOPNOTSUPP;
+    /* header: FOV (the flags are valid), DCRT off (certify), Immed;
+     * descriptor: blocks, type 00h, block length 2048 */
+    uint8_t par[12] = { 0, 0x80 | 0x02, 0, 8,
+                        (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n,
+                        0x00, 0x00, 0x08, 0x00 };
+    uint8_t cdb[6] = { 0x04, 0x11, 0, 0, 0, 0 };
+    err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 2, par, sizeof(par), MMC_TIMEOUT, sense);
+    if (!err)
+        err = udf_mmc_wait_ready(fd, 6 * 3600, sense);      /* certification: hours on a BD-RE */
+    if (!err && blocks)
+        *blocks = n;
+    return err;
+}
+
+int udf_mmc_format_dvdplusrw_full(int fd, unsigned max_s, uint8_t sense[3])
+{
+    int err = udf_mmc_format_dvdplusrw(fd, sense);
+    if (err)
+        return err;
+    /* the background format goes on: poll READ DISC INFORMATION until it
+     * reports the format complete (status 3) */
+    for (unsigned s = 0; s < max_s; s += 5) {
+        uint8_t di[34] = { 0 };
+        uint8_t rd[10] = { 0x51, 0, 0, 0, 0, 0, 0, 0, sizeof(di), 0 };
+        if (!udf_mmc_cmd(fd, rd, sizeof(rd), 1, di, sizeof(di), MMC_TIMEOUT, NULL) && (di[7] & 3) == 3)
+            return 0;
+        if (udf_mmc_on_wait)
+            udf_mmc_on_wait(progress(fd));
+        sleep(5);
+    }
+    return -ETIMEDOUT;
+}
+
 int udf_mmc_close_track_session(int fd, uint16_t track, uint8_t sense[3])
 {
     uint8_t ct[10] = { 0x5B, 0x01, 0x01, 0, (uint8_t)(track >> 8), (uint8_t)track, 0, 0, 0, 0 };

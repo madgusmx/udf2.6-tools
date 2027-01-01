@@ -181,4 +181,14 @@ int udf_mmc_format_dvdplusrw(int fd, uint8_t sense[3]);
  * the driver does). ERASES the disc. *blocks receives the new capacity. */
 int udf_mmc_format_bd_nospare(int fd, uint32_t *blocks, uint8_t sense[3]);
 
+/* A full, certified format (BD-RE, DVD-RAM: FORMAT UNIT type 00h, the drive's
+ * default spare areas, with certification): the drive writes and verifies the
+ * whole surface, which can bring a worn or failing disc back. Hours. ERASES
+ * the disc. *blocks receives the new capacity. */
+int udf_mmc_format_full_certified(int fd, uint32_t *blocks, uint8_t sense[3]);
+
+/* DVD+RW full format: type 26h, then waits until the background format is
+ * complete (the whole disc written once), up to MAX_S seconds. ERASES it. */
+int udf_mmc_format_dvdplusrw_full(int fd, unsigned max_s, uint8_t sense[3]);
+
 #endif /* UDF_MMC_H */
