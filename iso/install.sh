@@ -58,10 +58,11 @@ from_source() {
     # SuSE 7.3 to 8.2: Linux 2.4.37 (k_retro24) beside their own kernel, with FUSE and udf26 for it
     case $(uname -r) in 2.4.*) if [ -f /etc/SuSE-release ] && command -v rpm > /dev/null 2>&1 && ls "$here"/LINUX/SUSE-7.0/k_retro24-*.rpm > /dev/null 2>&1; then
         if [ -x "$work/build/bin/udf26fs" ]; then
-            echo "Optional:  sh '$here/install.sh' --k24   adds Linux 2.4.37 (k_retro24) as a second boot entry, with udf26 and FUSE"
+            echo "Optional:  sh '$here/install.sh' --k24   adds Linux 2.4.37 (k_retro24), with udf26 and FUSE, booted by"
+            echo "  default (add --kernel-no-default to keep this system's kernel as the default)"
         else
             echo "To write write-once discs with udf26fs here:  sh '$here/install.sh' --k24   adds Linux 2.4.37 (k_retro24),"
-            echo "  which has FUSE, as a second boot entry (this system's kernel stays the default); or use udf26-tools"
+            echo "  which has FUSE, booted by default (--kernel-no-default: this system's kernel stays it); or use udf26-tools"
         fi
     fi ;; esac
     echo "To check it on a real disc:  udf26-test /dev/sr0   (it erases a rewritable disc; --help)"
@@ -112,6 +113,41 @@ native_suse() {
 # SuSE 5.3 to 7.0 on Linux 2.4 (k_retro24): the udf26 module for that kernel. The packages on this disc
 # The packages on this disc bring a Linux 2.4 for them (k_retro24, also for a 486 without FPU) and the
 # udf26 module and tools for it (udf26-k24), built with each system's own rpm.
+# k_retro24 as the default boot entry (unless --kernel-no-default): LILO's default = linux24, or GRUB's
+# default N at the entry linux24. The system's own kernel stays in the menu.
+k24_default() {
+    if [ -f /etc/lilo.conf ]; then
+        cp /etc/lilo.conf /etc/lilo.conf.k24-default-before
+        awk 'BEGIN { print "default = linux24" }
+             /^[ \t]*(image|other)[ \t]*=/ { entries = 1 }
+             !entries && /^[ \t]*default[ \t]*=/ { next } { print }' /etc/lilo.conf.k24-default-before > /etc/lilo.conf &&
+            /sbin/lilo > /dev/null && return 0
+        cp /etc/lilo.conf.k24-default-before /etc/lilo.conf; /sbin/lilo > /dev/null 2>&1; return 1
+    elif [ -f /boot/grub/menu.lst ]; then
+        n=$(awk '$1 == "title" { if ($2 == "linux24") { print i; exit } i++ }' /boot/grub/menu.lst)
+        [ -n "$n" ] || return 1
+        # the menu as it was, kept once (for --kernel-no-default); SuSE 8.2's sed has no -i
+        [ -f /boot/grub/menu.lst.k24-default-before ] || cp /boot/grub/menu.lst /boot/grub/menu.lst.k24-default-before
+        cp /boot/grub/menu.lst /boot/grub/menu.lst.k24
+        awk -v n="$n" 'BEGIN { print "default " n } $1 == "default" { next } { print }' \
+            /boot/grub/menu.lst.k24 > /boot/grub/menu.lst && rm -f /boot/grub/menu.lst.k24
+        return 0
+    fi
+    return 1
+}
+
+# --kernel-no-default after an install that made linux24 the default: the menu as it was before
+k24_undefault() {
+    if [ -f /etc/lilo.conf ] && grep -q '^default = linux24$' /etc/lilo.conf; then
+        grep -v '^default = linux24$' /etc/lilo.conf > /etc/lilo.conf.k24 && cat /etc/lilo.conf.k24 > /etc/lilo.conf &&
+            rm -f /etc/lilo.conf.k24 && /sbin/lilo > /dev/null
+    elif [ -f /boot/grub/menu.lst.k24-default-before ]; then
+        d=$(awk '$1 == "default" { print; exit }' /boot/grub/menu.lst.k24-default-before)
+        awk -v d="${d:-default 0}" '$1 == "default" { print d; next } { print }' /boot/grub/menu.lst > /boot/grub/menu.lst.k24 &&
+            cat /boot/grub/menu.lst.k24 > /boot/grub/menu.lst && rm -f /boot/grub/menu.lst.k24
+    fi
+}
+
 old_suse() {
     [ "$(id -u)" = 0 ] || { echo "It takes root: su -c \"sh '$here/install.sh'\""; exit 1; }
     case $(rpm --version 2>/dev/null | sed 's/.* //') in
@@ -133,19 +169,36 @@ old_suse() {
     # FUSE for Linux 2.4 (built for k_retro24, on this disc): udf26fs writes write-once discs too
     fuse2 2.4.37.11-retro || true
     echo
-    if [ -f /etc/lilo.conf ]; then
-        echo "Ready. Restart and type linux24 at the LILO prompt (or put that entry first in /etc/lilo.conf, then lilo)."
+    [ -z "$nodefault" ] || k24_undefault
+    if [ -z "$nodefault" ] && k24_default; then
+        echo "Ready. Restart: Linux 2.4.37 (linux24) now boots by default; the system's own kernel stays in the"
+        echo "  boot menu (linux). To keep the system's kernel as the default: sh install.sh --k24 --kernel-no-default"
+    elif [ -f /etc/lilo.conf ]; then
+        echo "Ready. Restart and type linux24 at the LILO prompt (or put default = linux24 in /etc/lilo.conf, then lilo)."
     else
         echo "Ready. Restart and choose linux24 in the GRUB menu."
     fi
     echo "There:  mkudf26 /dev/sr0   mount.udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26-test /dev/sr0"
-    echo "An IDE (ATAPI) writer needs hdX=ide-scsi in that entry's append line to be /dev/sr0 (README)."
+    if [ -f /etc/lilo.conf ]; then
+        echo "An IDE (ATAPI) writer needs hdX=ide-scsi in that entry's append line to be /dev/sr0 (README)."
+    else
+        echo "An IDE (ATAPI) writer needs hdX=ide-scsi at the end of that entry's kernel line to be /dev/sr0 (README)."
+    fi
     exit 0
 }
 
 case "$(uname -s)" in Linux) ;; *) echo "This script is for Linux; on Windows run setup.exe."; exit 1 ;; esac
-# --k24: Linux 2.4.37 (k_retro24) and udf26 for it, also on a SuSE whose own kernel works (7.3 to 8.2)
-if [ "${1:-}" = --k24 ]; then
+# --k24: Linux 2.4.37 (k_retro24) and udf26 for it, also on a SuSE whose own kernel works (7.3 to 8.2);
+# --kernel-no-default: k_retro24 only as a second entry, the system's kernel staying the default
+k24=; nodefault=
+for a in "$@"; do
+    case $a in
+        --k24) k24=1 ;;
+        --kernel-no-default) nodefault=1 ;;
+        *) echo "install.sh: unknown option $a (--k24, --kernel-no-default)"; exit 2 ;;
+    esac
+done
+if [ -n "$k24" ]; then
     command -v rpm > /dev/null 2>&1 && old_suse
     echo "k_retro24 is for SuSE Linux 5.3 to 8.2 (with rpm and the packages of LINUX/SUSE-*)."; exit 1
 fi

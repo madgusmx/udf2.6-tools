@@ -87,7 +87,7 @@ the programs and the module, without a network, with the `gcc`, `make` and
 SuSE 7.0, 6.4, 6.1 and 5.3 (from version 0.5.29; Linux 2.2 and 2.0): `install.sh`
 of the ISO installs, as root and without compiling anything, two RPMs made
 with each system's own `rpm`: `k_retro24`, a Linux 2.4.37 for that system
-(it adds a `linux24` entry to LILO; the old kernel stays as it was), and
+(it adds a `linux24` entry to LILO, booted by default; the old kernel stays in the menu), and
 `udf26-k24`, the module and the programs for it. Boot `linux24`, then
 `mount.udf26 /dev/sr0 /mnt` mounts a disc read-write; `udf26-test /dev/sr0`
 checks a real disc.
@@ -95,9 +95,11 @@ FUSE 2 on Linux 2.4.18 to 2.6.13 (next version): where the kernel has no FUSE (D
 SuSE 8.0 to 9.3, `k_retro24`), `install.sh` installs FUSE 2.5.3's module, the one on the ISO for
 that kernel or built there from its source, so that `udf26fs` writes every disc there, write-once
 ones included. FUSE 2 returns from `fusermount -u` before `udf26fs` has written everything:
-unmount with `umount.udf26`, which waits for it. SuSE 7.3 to 8.2 can also have `k_retro24` as a
-second boot entry, with its own FUSE and module: `sh install.sh --k24` (the system's kernel stays
-the default; with GRUB on 8.2, with LILO on the others). On SuSE 7.3 that is the way to FUSE.
+unmount with `umount.udf26`, which waits for it. SuSE 7.3 to 8.2 can also have `k_retro24`, with
+its own FUSE and module: `sh install.sh --k24` (GRUB on 8.2, LILO on the others). On SuSE 7.3 that
+is the way to FUSE. Where `install.sh` installs `k_retro24` (also on 7.0 to 5.3) it becomes the
+default boot entry, the system's own kernel staying in the menu; `--kernel-no-default` keeps the
+system's kernel as the default (run again with it, it gives that default back).
 Anywhere else, build from source (see [Building](#building)).
 
 ### Distributions
