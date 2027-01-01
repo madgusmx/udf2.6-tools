@@ -16,6 +16,7 @@ InstallDir "$PROGRAMFILES\udf26"
 !include "MUI2.nsh"
 !include "WinVer.nsh"
 !include "LogicLib.nsh"
+!include "manuals.nsh"
 
 VIProductVersion "${VERSION4}"
 VIAddVersionKey "ProductName" "udf2.6-tools"
@@ -65,6 +66,7 @@ Section "udf2.6-tools"
     CreateDirectory "$SMPROGRAMS\udf2.6-tools"
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\Read me.lnk" "$INSTDIR\README.txt"
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\Uninstall.lnk" "$INSTDIR\uninstall.exe"
+    !insertmacro MANUALS_INSTALL
     WriteRegStr HKLM "${UNINST}" "DisplayName" "udf2.6-tools ${VERSION}"
     WriteRegStr HKLM "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
     ; the registry to the disk now: many a Windows 98 hangs while it shuts down
@@ -78,6 +80,7 @@ Section "Uninstall"
     Delete /REBOOTOK "$SYSDIR\udf26.vxd"
     Delete "$SMPROGRAMS\udf2.6-tools\Read me.lnk"
     Delete "$SMPROGRAMS\udf2.6-tools\Uninstall.lnk"
+    !insertmacro MANUALS_UNINSTALL
     RMDir "$SMPROGRAMS\udf2.6-tools"
     Delete "$INSTDIR\README.txt"
     Delete "$INSTDIR\LICENSE.txt"

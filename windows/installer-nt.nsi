@@ -19,6 +19,7 @@ InstallDir "$PROGRAMFILES\udf26"
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "LogicLib.nsh"
+!include "manuals.nsh"
 !include "FileFunc.nsh"
 
 VIProductVersion "${VERSION4}"
@@ -95,6 +96,11 @@ Section "udf2.6-tools"
         nsExec::ExecToLog '"$SYSDIR\sc.exe" config udf26 start= system binPath= system32\drivers\udf26.sys'
         Pop $0
     ${EndIf}
+    ${If} $0 == 1072                    ; uninstalled and not restarted since: the service goes at the restart
+        MessageBox MB_OK|MB_ICONEXCLAMATION "udf2.6-tools was uninstalled and Windows has not restarted since. Restart Windows, then run this installer again." /SD IDOK
+        SetErrorLevel 2
+        Quit
+    ${EndIf}
     ${If} $0 != 0
         MessageBox MB_OK|MB_ICONSTOP "The driver could not be registered (sc.exe: $0)." /SD IDOK
         SetErrorLevel 2
@@ -130,6 +136,7 @@ Section "udf2.6-tools"
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\udf26 command prompt.lnk" "$SYSDIR\cmd.exe" '/k cd /d "$INSTDIR" & type README.txt'
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\Read me.lnk" "$INSTDIR\README.txt"
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\Uninstall.lnk" "$INSTDIR\uninstall.exe"
+    !insertmacro MANUALS_INSTALL
 
     WriteRegStr HKLM "${UNINST}" "DisplayName" "udf2.6-tools"
     WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
@@ -157,6 +164,7 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\udf2.6-tools\udf26 command prompt.lnk"
     Delete "$SMPROGRAMS\udf2.6-tools\Read me.lnk"
     Delete "$SMPROGRAMS\udf2.6-tools\Uninstall.lnk"
+    !insertmacro MANUALS_UNINSTALL
     RMDir "$SMPROGRAMS\udf2.6-tools"
     Delete "$INSTDIR\mkudf26.exe"
     Delete "$INSTDIR\udf-drive.exe"

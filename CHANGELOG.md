@@ -9,6 +9,9 @@
 - **The full format of a rewritable disc**: `mkudf26 --full-format` (and `udf26-tools format --full-format`, so also `UDF26 format` on MS-DOS and `udf26-tools.exe format` on Windows) formats the whole disc before making the volume: BD-RE and DVD-RAM certified (hours; the BD-RE then without spares), DVD+RW and DVD-RW written all over, CD-RW in fixed packets. `udf-drive --format-full` does the same on its own. The quick format stays the default.
 - `k_retro24` (the Linux 2.4.37 for SuSE 7.0 to 5.3 on the ISO) with every PC driver of Linux 2.4 as a module (1010), the way SuSE's own kernels were; it still boots in 8 MB. BD-RE tested on SuSE 6.4, 6.1 and 5.3 with it.
 
+- **Windows (all three installers): a "Manuals" entry in the Start menu.** Installed from the disc, it opens the PDF manual in the language of Windows (from the disc's `MANUALS` folder, one copy for every system; English when that language has none); installed on its own, it opens the manuals page on cdrecord.net in that language. The uninstaller removes both.
+- Windows 7 to 11: reinstalling after an uninstall, before Windows restarts, now says to restart first (the driver's service stays until then) instead of failing with a generic error.
+
 ## 0.5.31 (December 2026)
 
 - **Write-once discs written by the Windows drivers**: `udf26.sys` (XP, 7 and 10, 32-bit) and `udf26.vxd` (95, 98, ME) write BD-R, DVD-R, DVD+R and CD-R themselves, appending to what is recorded (a new VAT at each sync) and never rewriting it; files of earlier sessions can be replaced or deleted, not changed in place. `udf26-tools.exe` stays installed beside them.

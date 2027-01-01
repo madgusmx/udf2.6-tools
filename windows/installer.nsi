@@ -23,6 +23,7 @@ InstallDir "$PROGRAMFILES64\udf26"
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "LogicLib.nsh"
+!include "manuals.nsh"
 !include "WordFunc.nsh"
 !include "FileFunc.nsh"
 
@@ -182,6 +183,7 @@ Section "udf2.6-tools"
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\udf26top.lnk" "$INSTDIR\udf26top.exe"
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\Read me.lnk" "$INSTDIR\README.txt"
     CreateShortCut "$SMPROGRAMS\udf2.6-tools\Uninstall.lnk" "$INSTDIR\uninstall.exe"
+    !insertmacro MANUALS_INSTALL
 
     WriteRegStr HKLM "${UNINST}" "DisplayName" "udf2.6-tools"
     WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
@@ -214,6 +216,7 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\udf2.6-tools\udf26top.lnk"
     Delete "$SMPROGRAMS\udf2.6-tools\Read me.lnk"
     Delete "$SMPROGRAMS\udf2.6-tools\Uninstall.lnk"
+    !insertmacro MANUALS_UNINSTALL
     RMDir "$SMPROGRAMS\udf2.6-tools"
     ; only what was put there: the folder goes if nothing else is in it
     Delete "$INSTDIR\udf26fs.exe"
