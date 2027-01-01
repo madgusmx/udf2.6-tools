@@ -33,6 +33,9 @@ cannot be on this disc (they are Microsoft's): get them from
 catalog.update.microsoft.com on another computer, and bring them along.
 
 tools       in WIN64 and WIN32: the programs alone, to run without installing
+MANUALS     the manuals of the Android app (over USB and over Wi-Fi / network),
+            udf26d and udf26-remote, as PDF in 25 languages
+            (udf26-manual-es.pdf, -en, -de, -ja...)
 
 What has been tested where: https://github.com/madgusmx/udf2.6-tools
 
