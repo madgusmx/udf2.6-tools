@@ -296,7 +296,8 @@ with `udf26fs` and `fsck.udf26`:
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 7.0 (Linux 2.4 from the ISO) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔧 | 🔧 | 🔧 |
 | SuSE 6.4, 6.1 and 5.3 (Linux 2.4 from the ISO) | 🔜 | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔧 | 🔧 | 🔧 |
-| SuSE 5.3 (its own Linux 2.0) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 7.0 to 6.1 (their own Linux 2.2) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
+| SuSE 6.0 and 5.3 (their own Linux 2.0) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 11 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (64-bit, WinFsp) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Windows 10 (32-bit, own driver) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -311,8 +312,10 @@ with `udf26fs` and `fsck.udf26`:
 
 ✅ passed with a real disc: written and read back by that system's driver (`udf26fs` and the kernel module on Linux, `udf26fs` on WinFsp on 64-bit Windows, `udf26.sys` on 32-bit Windows, `udf26.vxd` on 95, 98 and ME), then checked on Linux by `udf26fs` and `fsck.udf26` · 🟠 passed with `udf26fs` (FUSE) and `fsck.udf26`; the kernel module does not read it there · ⚡ passed with the Linux kernel module and `fsck.udf26`; there is no `udf26fs` there and the module only reads write-once discs · 🔧 passed with [`udf26-tools`](#without-the-module-or-fuse-udf26-tools) (it reads every session and adds one, without the module or FUSE) and `fsck.udf26` · ⚠️ something odd: see the notes · ❌ tried, and it failed: being looked into · 🔜 not tried yet, or not finished: nothing is claimed about it. · 📱 passed with the Android app (formatted or written, closed, read back on Linux by the kernel and `fsck.udf26`).
 
-MS-DOS has not been tried with real drives yet (🔜 in every column): only
-on images and on a CD in an emulated IDE drive (see the table above).
+MS-DOS, and SuSE 7.0 to 5.3 with their own Linux 2.2 and 2.0, have not been
+tried with real drives yet (🔜 in every column): they pass on image files
+(MS-DOS also on a CD in an emulated IDE drive), but no drive controller that a
+virtual machine offers works with those systems; they wait for a real PC.
 
 The ❌: on Linux 2.6.4 to 2.6.11 (Debian 3.1, SuSE 9.1 and 9.3) the kernel
 reports a read error near the start of a DVD-RAM, outside what the test
