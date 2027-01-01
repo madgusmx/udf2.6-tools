@@ -158,6 +158,17 @@ it anew (root); when it cannot be, the disc is ejected and you are asked to
 put it back. With \-\-noeject it is never ejected (drives that throw the
 tray, tests): only what to do is said.
 .TP
+.B \-\-full\-format
+A rewritable disc is formatted whole before the volume is made: the drive
+writes every block once, which can bring a worn disc back. A BD\-RE and a
+DVD\-RAM are certified (format 00h: the drive also verifies the surface;
+hours), the BD\-RE then left without spare areas; a DVD+RW is formatted
+(26h) until the drive has written all of it, and a DVD\-RW to restricted
+overwrite over the whole disc (up to 2 hours); a CD\-RW in fixed packets
+(about 20 minutes). Without it, the quick format is used. Also
+\fBudf26\-tools format \-\-full\-format\fP, and \fBudf\-drive \-\-format\-full\fP
+on its own.
+.TP
 .B \-\-w9x\-compat
 With \-w: the first session is closed right after the volume is made, and
 the disc stays appendable. Some drives report no table of contents for a

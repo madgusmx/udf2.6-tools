@@ -122,6 +122,11 @@ static void usage(FILE *f)
         "                         with its volume key file (udf26-tools save-key). Below 64 MB a\n"
         "                         guessed passphrase costs less to try\n"
         "  -n, --dry-run          show the layout, write nothing\n"
+        "      --full-format      a rewritable disc formatted whole first, the drive writing every\n"
+        "                         block once (it can bring a worn disc back): BD-RE and DVD-RAM\n"
+        "                         certified (hours), DVD+RW and DVD-RW written all over (up to\n"
+        "                         2 hours), CD-RW in fixed packets (~20 min). Without it the\n"
+        "                         quick format is used, as always\n"
         "  -f, --force            format even if the device is mounted (dangerous)\n"
         "      --noeject          a BD-RE with spare areas (removed: the driver verifies and sets\n"
         "                         damaged zones aside itself): never eject it afterwards, when the\n"
@@ -268,6 +273,7 @@ static int set_aside(const char *path, const udf_mkfs_layout_t *L, const udf_sur
  * make the kernel read it anew) once mkudf26 is done with it, also on error */
 static bool g_noeject;
 static bool g_w9x;                              /* --w9x-compat */
+static bool g_full_format;                      /* --full-format */
 
 /* Write-once, --w9x-compat: the first session closed, so that the disc has a table of contents. */
 static int close_first_session(const char *path, bool quiet)
@@ -326,6 +332,7 @@ int main(int argc, char **argv)
         { "luks-sector", required_argument, 0, 1001 }, { "argon-memory", required_argument, 0, 'M' },
         { "force", no_argument, 0, 'f' }, { "quiet", no_argument, 0, 'q' },
         { "noeject", no_argument, 0, 1002 }, { "w9x-compat", no_argument, 0, 1003 },
+        { "full-format", no_argument, 0, 1004 },
         { "version", no_argument, 0, 'V' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 },
     };
     udf_mkfs_opts_t o = { .udf_rev = 0x0260, .uid = UINT32_MAX, .gid = UINT32_MAX };
@@ -403,6 +410,9 @@ int main(int argc, char **argv)
             break;
         case 1003:
             g_w9x = true;
+            break;
+        case 1004:
+            g_full_format = true;
             break;
         case 1001:
             if (parse_u64(optarg, &v) < 0 || v < 512 || v > 4096 || (v & (v - 1))) {
@@ -513,8 +523,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "mkudf26: --w9x-compat is for write-once discs (with -w)\n");
         return 2;
     }
+    if (g_full_format && (o.write_once || o.create)) {
+        fprintf(stderr, "mkudf26: --full-format is for rewritable discs (not with -w, nor for an image)\n");
+        return 2;
+    }
     if (!o.dry_run && !o.create && !o.write_once) {
-        int r = udf_dev_remove_spare(path, "mkudf26");
+        int r = g_full_format ? udf_dev_format_full(path, "mkudf26") : udf_dev_remove_spare(path, "mkudf26");
         if (r < 0)
             return 1;
 #if !defined(UDF_MKUDF26_ENTRY) || defined(__DJGPP__)   /* (MS-DOS: the program ends with the command) */

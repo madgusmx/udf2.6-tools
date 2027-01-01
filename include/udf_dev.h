@@ -333,6 +333,19 @@ int udf_dev_eject(const char *path);
 int udf_dev_remove_spare(const char *path, const char *who);
 
 /*
+ * The full format of a rewritable disc (mkudf26 --full-format, udf26-tools
+ * format --full-format): the drive writes the whole surface once, which can
+ * bring a worn disc back. BD-RE: certified (00h), then without spare areas
+ * (31h), hours; DVD-RAM: certified (00h), hours; DVD+RW: 26h, waiting until
+ * the drive has written it all; DVD-RW: restricted overwrite in packets of
+ * 16 blocks, the whole disc (15-30 min); CD-RW: fixed packets of 32 blocks
+ * (~20 min). ERASES the disc. Returns 1 when it formatted (then
+ * udf_dev_spare_done() as after udf_dev_remove_spare), 0 when the disc is
+ * not one of those, a negative errno on failure.
+ */
+int udf_dev_format_full(const char *path, const char *who);
+
+/*
  * After the spare areas were removed the kernel still has the old size and
  * the old place of every block: it is made to read the disc anew (root);
  * when that cannot be done, the disc is ejected and the user asked to put

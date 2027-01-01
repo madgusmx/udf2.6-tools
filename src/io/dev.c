@@ -2499,6 +2499,85 @@ int udf_dev_remove_spare(const char *path, const char *who)
     return 1;
 }
 
+int udf_dev_format_full(const char *path, const char *who)
+{
+#ifdef UDF_USBHOST
+    bool usbhost = udf_usbhost_path(path);
+#else
+    bool usbhost = false;
+#endif
+    if (!usbhost && !optical_path(path))
+        return 0;
+#ifdef UDF_USBHOST
+    int fd = usbhost ? udf_usbhost_open() : open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+#else
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+#endif
+    if (fd < 0)
+        return 0;
+    udf_mmc_info_t m;
+    uint8_t sk[3] = { 0 };
+    uint32_t n = 0;
+    int err;
+    const char *what;
+    if (udf_mmc_probe(fd, &m)) {
+        close(fd);
+        return 0;
+    }
+    uint64_t t0 = mono_ns();
+    switch (m.profile) {
+    case MMC_PROF_BD_RE:
+    case MMC_PROF_DVD_RAM:
+        what = m.profile == MMC_PROF_BD_RE ? "BD-RE" : "DVD-RAM";
+        fprintf(stderr, "%s: %s: full format of the %s with certification (00h: the drive writes and verifies\n"
+                        "  the whole surface; hours)...\n", who, path, what);
+        err = udf_mmc_format_full_certified(fd, &n, sk);
+        if (!err && m.profile == MMC_PROF_BD_RE) {
+            fprintf(stderr, "%s: %s: certified; now without spare areas (31h)...\n", who, path);
+            err = udf_mmc_format_bd_nospare(fd, &n, sk);
+        }
+        break;
+    case MMC_PROF_DVD_PLUS_RW:
+        what = "DVD+RW";
+        fprintf(stderr, "%s: %s: full format of the DVD+RW (26h, until the drive has written all of it; up to 2 hours)...\n",
+                who, path);
+        err = udf_mmc_format_dvdplusrw_full(fd, 3 * 3600, sk);
+        break;
+    case MMC_PROF_DVD_RW_SEQ:
+    case MMC_PROF_DVD_RW_RO:
+        what = "DVD-RW";
+        fprintf(stderr, "%s: %s: full format of the DVD-RW to restricted overwrite (the whole disc is written once;\n"
+                        "  15-30 min)...\n", who, path);
+        err = udf_mmc_format_packets(fd, 16, sk);
+        if (err) {                              /* an old disc can fail at the very end and still be formatted */
+            udf_mmc_info_t m2;
+            sleep_ns(5000000000ull);
+            if (!udf_mmc_probe(fd, &m2) && m2.fully_formatted)
+                err = 0;
+        }
+        break;
+    case MMC_PROF_CD_RW:
+        what = "CD-RW";
+        fprintf(stderr, "%s: %s: format of the CD-RW in fixed packets of 32 blocks (the whole disc; ~20 min)...\n",
+                who, path);
+        err = udf_mmc_format_packets(fd, 32, sk);
+        break;
+    default:
+        close(fd);
+        fprintf(stderr, "%s: %s: --full-format is for BD-RE, DVD-RAM, DVD+RW, DVD-RW and CD-RW\n", who, path);
+        return -EINVAL;
+    }
+    close(fd);
+    if (err) {
+        fprintf(stderr, "%s: %s: the full format failed: %s (drive sense %02X/%02X/%02X)\n", who, path,
+                err == -EOPNOTSUPP ? "the drive offers no full format for this disc" : strerror(-err), sk[0], sk[1],
+                sk[2]);
+        return err;
+    }
+    fprintf(stderr, "%s: %s: %s fully formatted in %.0f min\n", who, path, what, (mono_ns() - t0) / 60e9);
+    return 1;
+}
+
 int udf_dev_spare_done(const char *path, const char *who, bool noeject)
 {
     /* first make the kernel read it anew (root); only when that cannot be
