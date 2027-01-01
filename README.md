@@ -77,30 +77,73 @@ sudo sh -c 'wget -qO /usr/share/keyrings/cdrecord-net-archive-keyring.gpg http:/
 ```
 
 The package builds the programs and, with DKMS, the kernel module for the
-running kernel (it needs that kernel's headers: `sudo apt-get install
-linux-headers-$(uname -r)`); later versions come with `apt upgrade`.
-Debian 8 to 3.1 (from version 0.5.23): the package from the ISO, with `install.sh`; it
-adds the repository in the format their apt knows.
-SuSE 8.0 to 9.3, openSUSE 10 (from version 0.5.23): `install.sh` of the ISO builds
-the programs and the module, without a network, with the `gcc`, `make` and
-`kernel-source` of the system's own discs (in 8.0 also `gcc30`).
-SuSE 7.0, 6.4, 6.1 and 5.3 (from version 0.5.29; Linux 2.2 and 2.0): `install.sh`
-of the ISO installs, as root and without compiling anything, two RPMs made
-with each system's own `rpm`: `k_retro24`, a Linux 2.4.37 for that system
-(it adds a `linux24` entry to LILO, booted by default; the old kernel stays in the menu), and
-`udf26-k24`, the module and the programs for it. Boot `linux24`, then
-`mount.udf26 /dev/sr0 /mnt` mounts a disc read-write; `udf26-test /dev/sr0`
-checks a real disc.
-FUSE 2 on Linux 2.4.18 to 2.6.13 (next version): where the kernel has no FUSE (Debian 3.1,
-SuSE 8.0 to 9.3, `k_retro24`), `install.sh` installs FUSE 2.5.3's module, the one on the ISO for
-that kernel or built there from its source, so that `udf26fs` writes every disc there, write-once
-ones included. FUSE 2 returns from `fusermount -u` before `udf26fs` has written everything:
-unmount with `umount.udf26`, which waits for it. SuSE 7.3 to 8.2 can also have `k_retro24`, with
-its own FUSE and module: `sh install.sh --k24` (GRUB on 8.2, LILO on the others). On SuSE 7.3 that
-is the way to FUSE. Where `install.sh` installs `k_retro24` (also on 7.0 to 5.3) it becomes the
-default boot entry, the system's own kernel staying in the menu; `--kernel-no-default` keeps the
-system's kernel as the default (run again with it, it gives that default back).
-Anywhere else, build from source (see [Building](#building)).
+running kernel. It needs that kernel's headers:
+
+```bash
+sudo apt-get install linux-headers-$(uname -r)
+```
+
+Later versions come with `apt upgrade`.
+
+#### Older systems, from the ISO
+
+Mount the ISO and run its `install.sh` as root. It finds out which system it
+is on and installs what that system needs, with no network.
+
+**Debian 8 to 3.1** (from version 0.5.23)
+
+- `install.sh` installs the package from the ISO.
+- It adds the repository in the format their apt knows.
+
+**SuSE 8.0 to 9.3, openSUSE 10** (from version 0.5.23)
+
+- `install.sh` builds the programs and the module.
+- It uses the `gcc`, `make` and `kernel-source` of the system's own discs
+  (on 8.0 also `gcc30`).
+
+**SuSE 7.0, 6.4, 6.1 and 5.3** (from version 0.5.29; Linux 2.2 and 2.0)
+
+- `install.sh` installs two RPMs, made with each system's own `rpm`, without
+  compiling anything:
+  - `k_retro24`: a Linux 2.4.37 for that system;
+  - `udf26-k24`: the module and the programs for it.
+- It adds a `linux24` entry to LILO, booted by default. The old kernel stays
+  in the menu.
+- Boot `linux24`, then:
+
+```bash
+mount.udf26 /dev/sr0 /mnt    # mounts a disc read-write
+udf26-test /dev/sr0          # checks a real disc
+```
+
+#### FUSE 2 on Linux 2.4.18 to 2.6.13 (next version)
+
+- Where the kernel has no FUSE (Debian 3.1, SuSE 8.0 to 9.3, `k_retro24`),
+  `install.sh` installs the module of FUSE 2.5.3: the one on the ISO for that
+  kernel, or built there from its source.
+- With it, `udf26fs` writes every disc there, write-once ones included.
+- Unmount with `umount.udf26`: FUSE 2's `fusermount -u` returns before
+  `udf26fs` has written everything, and `umount.udf26` waits for it.
+
+#### `k_retro24` on SuSE 7.3 to 8.2
+
+SuSE 7.3 to 8.2 can also have `k_retro24`, with its own FUSE and module
+(GRUB on 8.2, LILO on the others). On SuSE 7.3 this is the way to FUSE.
+
+```bash
+sh install.sh --k24
+```
+
+Wherever `install.sh` installs `k_retro24` (also on SuSE 7.0 to 5.3):
+
+- it becomes the default boot entry;
+- the system's own kernel stays in the menu;
+- `--kernel-no-default` keeps the system's kernel as the default. Run again
+  with it, it gives that default back.
+
+#### Anything else
+
+Build from source (see [Building](#building)).
 
 ### Distributions
 
