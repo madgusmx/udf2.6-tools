@@ -174,7 +174,6 @@ Build from source (see [Building](#building)).
 | SuSE 6.4 and 6.1 | 2.2 (2.4 from the ISO) | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.29; tested (VMs; DVD-RW, DVD+RW, DVD-RAM, CD-RW and the write-once DVD and CD, drives on USB 2); as SuSE 7.0 |
 | SuSE 5.3 | 2.0 (2.4 from the ISO) | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.29; tested as SuSE 6.4; with its own Linux 2.0: 🔜 |
 | Kali rolling | 7.2 | ✅ | ➖ | ✅ | ✅ | ✅ | ready, tested |
-| Any other on Linux 4.9 to 7.4 (Ubuntu 24.04 and 26.04, Debian backports and sid) | 4.9–7.4 | ⬜ | ⬜ | ⬜ | 🔨 | ⬜ | the module builds on each ([docs/KERNELS.md](docs/KERNELS.md)); not run there |
 | Debian 13 on ARM, 64-bit (as a Raspberry Pi) | 6.12 | ✅ | ➖ | ✅ | ✅ | 🔜 | tested on images and the package installed, on an emulated machine with 512 MB, with memory pages of 4 KB and of 16 KB (Raspberry Pi 5); Raspberry Pi OS and a real one: not tried yet |
 | Windows 11 | | ✅ | ➖ | ✅ | ➖ | ✅ | works, tested with every kind of disc (on WinFsp; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
 | Windows 10 | | ✅ | ✅ | ✅ | ✅ | ✅ | tested with every kind of disc, real drives (VMs); 64-bit on WinFsp; 32-bit: the driver of 7 and XP, which writes write-once discs too from version 0.5.31 |
