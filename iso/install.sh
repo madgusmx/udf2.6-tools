@@ -45,7 +45,7 @@ from_source() {
         echo "The kernel module did not build (log: $work/module.log)"
     fi
     echo
-    # no libfuse, or no FUSE in the kernel (Linux 2.4.21 to 2.6.13): FUSE 2 from this disc, udf26fs with it
+    # no libfuse, or no FUSE in the kernel (Linux 2.4.18 to 2.6.13): FUSE 2 from this disc, udf26fs with it
     [ -x "$work/build/bin/udf26fs" ] || ! fuse2 || ! command -v udf26fs > /dev/null 2>&1 || cp "$(command -v udf26fs)" "$work/build/bin/udf26fs"
     if [ -x "$work/build/bin/udf26fs" ]; then
         echo "Ready:  mkudf26 /dev/sr0   udf26fs /dev/sr0 /mnt   fsck.udf26 /dev/sr0   (man udf26fs)"
@@ -55,6 +55,15 @@ from_source() {
         echo "Neither libfuse nor the module: only the tools (mkudf26, fsck.udf26, udf-inspect)."; exit 1
     fi
     [ -z "$module" ] || echo "Ready:  mkudf26 /dev/sr0   mount -t udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0"
+    # SuSE 7.3 to 8.2: Linux 2.4.37 (k_retro24) beside their own kernel, with FUSE and udf26 for it
+    case $(uname -r) in 2.4.*) if [ -f /etc/SuSE-release ] && command -v rpm > /dev/null 2>&1 && ls "$here"/LINUX/SUSE-7.0/k_retro24-*.rpm > /dev/null 2>&1; then
+        if [ -x "$work/build/bin/udf26fs" ]; then
+            echo "Optional:  sh '$here/install.sh' --k24   adds Linux 2.4.37 (k_retro24) as a second boot entry, with udf26 and FUSE"
+        else
+            echo "To write write-once discs with udf26fs here:  sh '$here/install.sh' --k24   adds Linux 2.4.37 (k_retro24),"
+            echo "  which has FUSE, as a second boot entry (this system's kernel stays the default); or use udf26-tools"
+        fi
+    fi ;; esac
     echo "To check it on a real disc:  udf26-test /dev/sr0   (it erases a rewritable disc; --help)"
     echo "To remove it:  make -C $work uninstall; rm /lib/modules/$(uname -r)/extra/udf26.*"
     exit 0
@@ -113,18 +122,33 @@ old_suse() {
     dir=$here/LINUX/SUSE-$d
     ls "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm > /dev/null 2>&1 || return 1
     echo "SuSE with the rpm of SuSE $d: installing Linux 2.4 (k_retro24) and udf26 for it (udf26-k24)..."
-    rpm -Uvh "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || rpm -q k_retro24 udf26-k24 ||
+    rc=0; rpm -Uvh "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || rc=$?
+    # rpm 3.0 crashes on a damaged database (seen on SuSE 7.3): rebuilt, and once more
+    if [ $rc -ge 128 ]; then
+        echo "rpm crashed: its database is rebuilt (rpm --rebuilddb), and the packages installed again..."
+        rpm --rebuilddb && rpm -Uvh "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || true
+    fi
+    rpm -q k_retro24 udf26-k24 > /dev/null 2>&1 ||
         { echo "rpm could not install them (on a damaged rpm database: rpm --rebuilddb, then again)"; exit 1; }
     # FUSE for Linux 2.4 (built for k_retro24, on this disc): udf26fs writes write-once discs too
     fuse2 2.4.37.11-retro || true
     echo
-    echo "Ready. Restart and type linux24 at the LILO prompt (or put that entry first in /etc/lilo.conf, then lilo)."
+    if [ -f /etc/lilo.conf ]; then
+        echo "Ready. Restart and type linux24 at the LILO prompt (or put that entry first in /etc/lilo.conf, then lilo)."
+    else
+        echo "Ready. Restart and choose linux24 in the GRUB menu."
+    fi
     echo "There:  mkudf26 /dev/sr0   mount.udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0   udf26-test /dev/sr0"
     echo "An IDE (ATAPI) writer needs hdX=ide-scsi in that entry's append line to be /dev/sr0 (README)."
     exit 0
 }
 
 case "$(uname -s)" in Linux) ;; *) echo "This script is for Linux; on Windows run setup.exe."; exit 1 ;; esac
+# --k24: Linux 2.4.37 (k_retro24) and udf26 for it, also on a SuSE whose own kernel works (7.3 to 8.2)
+if [ "${1:-}" = --k24 ]; then
+    command -v rpm > /dev/null 2>&1 && old_suse
+    echo "k_retro24 is for SuSE Linux 5.3 to 8.2 (with rpm and the packages of LINUX/SUSE-*)."; exit 1
+fi
 case "$(uname -r)-$(uname -m)" in
     2.0.*-i?86|2.2.*-i?86) native_suse || { command -v rpm > /dev/null 2>&1 && old_suse; } ;;
     2.4.37.11-retro-i?86) command -v rpm > /dev/null 2>&1 && old_suse ;;

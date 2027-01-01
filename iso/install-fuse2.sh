@@ -1,4 +1,4 @@
-# install-fuse2.sh - sourced by install.sh: FUSE 2 where the kernel has none (Linux 2.4.21 to 2.6.13), so that
+# install-fuse2.sh - sourced by install.sh: FUSE 2 where the kernel has none (Linux 2.4.18 to 2.6.13), so that
 # udf26fs runs there too (it writes every disc, write-once ones included; the kernel module of those kernels
 # only reads write-once discs).
 #
@@ -14,7 +14,7 @@
 
 fuse2_dir=$here/LINUX/FUSE2
 
-# 0 when KERNEL needs FUSE from here: Linux 2.4.21 to 2.6.13 without fuse
+# 0 when KERNEL needs FUSE from here: Linux 2.4.18 to 2.6.13 without fuse
 fuse2_needed() {
     if [ "$1" = "$(uname -r)" ]; then
         grep -qw fuse /proc/filesystems 2> /dev/null && return 1
@@ -23,7 +23,7 @@ fuse2_needed() {
     set -- $(echo "$1" | sed 's/[^0-9]/ /g')
     [ "${1:-0}" = 2 ] || return 1
     case "${2:-0}" in
-        4) [ "${3:-0}" -ge 21 ] ;;
+        4) [ "${3:-0}" -ge 18 ] ;;
         6) [ "${3:-0}" -le 13 ] ;;
         *) return 1 ;;
     esac
@@ -54,6 +54,12 @@ fuse2_build() {
     w=/usr/src/fuse-2.5.3
     echo >&2 "FUSE: building its kernel module for Linux $1, in $w..."
     rm -rf "$w"; gzip -dc "$fuse2_dir/fuse-2.5.3.tar.gz" | tar -C /usr/src -xf -
+    # Linux 2.4 before 2.4.20 (no alloc_inode): fuse-2.4-antiguo.diff (it changes nothing for the others);
+    # with this system's patch, or the static one of this disc
+    p=$(command -v patch 2> /dev/null || echo "$fuse2_dir/bin/patch")
+    if ! (cd /usr/src && "$p" -s -p1 < "$fuse2_dir/fuse-2.4-antiguo.diff"); then
+        echo >&2 "FUSE: fuse-2.4-antiguo.diff did not apply"; return 1
+    fi
     if ! (cd "$w/kernel" && ./configure --enable-kernel-module --with-kernel="$kd" && make) > "$w/module.log" 2>&1; then
         tail -n 15 "$w/module.log" >&2
         echo >&2 "FUSE: the module did not build for Linux $1 (log: $w/module.log): udf26-tools writes discs there"

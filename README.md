@@ -91,6 +91,13 @@ with each system's own `rpm`: `k_retro24`, a Linux 2.4.37 for that system
 `udf26-k24`, the module and the programs for it. Boot `linux24`, then
 `mount.udf26 /dev/sr0 /mnt` mounts a disc read-write; `udf26-test /dev/sr0`
 checks a real disc.
+FUSE 2 on Linux 2.4.18 to 2.6.13 (next version): where the kernel has no FUSE (Debian 3.1,
+SuSE 8.0 to 9.3, `k_retro24`), `install.sh` installs FUSE 2.5.3's module, the one on the ISO for
+that kernel or built there from its source, so that `udf26fs` writes every disc there, write-once
+ones included. FUSE 2 returns from `fusermount -u` before `udf26fs` has written everything:
+unmount with `umount.udf26`, which waits for it. SuSE 7.3 to 8.2 can also have `k_retro24` as a
+second boot entry, with its own FUSE and module: `sh install.sh --k24` (the system's kernel stays
+the default; with GRUB on 8.2, with LILO on the others). On SuSE 7.3 that is the way to FUSE.
 Anywhere else, build from source (see [Building](#building)).
 
 ### Distributions
