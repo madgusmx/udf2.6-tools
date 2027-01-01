@@ -285,17 +285,17 @@ with `udf26fs` and `fsck.udf26`:
 | Debian 12 to 7 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Debian 6 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Debian 5 and 4 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 3.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| Debian 3.1 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | Kali rolling | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SuSE 9.3 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
-| SuSE 9.1 | ✅ | ✅ | ✅ | ❌ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| SuSE 9.3 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| SuSE 9.1 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
 | SuSE 7.0 (Linux 2.4 from the ISO) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔧 | 🔧 | 🔧 |
-| SuSE 6.4, 6.1 and 5.3 (Linux 2.4 from the ISO) | 🔜 | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔧 | 🔧 | 🔧 |
+| SuSE 6.4, 6.1 and 5.3 (Linux 2.4 from the ISO) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔧 | 🔧 | 🔧 |
 | SuSE 7.0 to 6.1 (their own Linux 2.2) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | SuSE 6.0 and 5.3 (their own Linux 2.0) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
 | Windows 11 (64-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |

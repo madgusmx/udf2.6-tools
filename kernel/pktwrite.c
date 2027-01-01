@@ -930,6 +930,12 @@ static int pw_probe_medium(struct pw_dev *pw, unsigned int want_packet, bool aut
 		fixed = be32_at(buf + 20);
 	}
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 12)
+	/* sr of Linux 2.6.8 to 2.6.11 refuses writes to a DVD-RAM (each refused
+	 * one leaves "end_request: I/O error" in the log): by command from the start */
+	if (pw->profile == 0x12)
+		pw->by_command = true;
+#endif
 	if (pw->profile == 0x13)
 		pw_probe_order(pw, automatic);
 
@@ -1116,6 +1122,10 @@ static int pw_write_pages(struct pw_dev *pw, struct pw_packet *p)
 		err = pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet);
 		if (!err || pw->plain || !pw->lower)
 			return err;
+		/* busy rather than refused: wait and send it the same way again */
+		pw_wait_ready(pw, 60);
+		if (!pw_rw_pages(pw, REQ_OP_WRITE, p->lba, p->pages, 0, pw->packet))
+			return 0;
 	}
 	if (pw->in_order) {
 		err = pw_order_fill(pw, p->lba);
@@ -1156,6 +1166,10 @@ static int pw_sync_lower(struct pw_dev *pw)
 		err = pw_mmc_t(pw, sync, sizeof(sync), false, NULL, 0, 300 * HZ);
 		if (err)
 			pr_warn("pktwrite: %s: SYNCHRONIZE CACHE failed\n", pw->lower_name);
+		else    /* some answer at once and go on writing (a DVD-RAM, which verifies what it
+			 * writes): the next write would get "long write in progress", which
+			 * Linux 2.6.8 to 2.6.11 fail without a retry */
+			pw_wait_ready(pw, 60);
 		pw->need_sync = false;
 	}
 	return err;
@@ -1446,6 +1460,23 @@ static int pw_write_packet(struct pw_dev *pw, struct pw_packet *p)
 		err = pw_rw_pages(pw, REQ_OP_READ, p->lba, pw->scratch, 0, pw->packet);
 		if (err && pw_gone(pw))
 			return -ENOMEDIUM;      /* not unreadable: gone; never written as zeros */
+		if (err) {
+			/* the block layer gives no sense: read it again as a command, which says
+			 * why (old kernels fail a read the drive answers with "not ready, long
+			 * write in progress" while it writes its cache, and do not retry it) */
+			u8 cdb[10] = { 0x28, 0, p->lba >> 24, p->lba >> 16, p->lba >> 8, p->lba, 0,
+				       pw->packet >> 8, pw->packet, 0 };
+			int e2 = pw_mmc_rw(pw, cdb, sizeof(cdb), false, pw->vbuf, pw->packet * PW_BS);
+
+			pr_info("pktwrite: %s: reading the packet at block %llu to fill it in failed (%d); by command: %s (sense %x/%02x/%02x)\n",
+				pw->lower_name, p->lba, err, e2 ? "failed too" : "read", pw->sense[0], pw->sense[1],
+				pw->sense[2]);
+			if (!e2) {
+				for (b = 0; b < pw->packet; b++)
+					memcpy(pw_block_addr(pw->scratch, b), pw->vbuf + b * PW_BS, PW_BS);
+				err = 0;
+			}
+		}
 		for (b = 0; b < pw->packet; b++) {
 			if (p->valid & (1ULL << b))
 				continue;

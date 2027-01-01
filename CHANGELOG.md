@@ -1,5 +1,13 @@
 # Changes
 
+## Next (January 2027)
+
+- **DVD-RAM on Linux 2.6.8 to 2.6.11** (Debian 3.1, SuSE 9.1 and 9.3): the module's packet layer writes a DVD-RAM by command from the start there, as that kernel's `sr` refuses block writes to it (each refused one left "end_request: I/O error" in the kernel log; the data was right). After a SYNCHRONIZE CACHE it waits until the drive is ready, and a refused block write is tried once more before going by command.
+- `mkudf26`, `udf26fs`: after a SYNCHRONIZE CACHE they wait until the drive stops writing (a DVD-RAM in some drives answers it at once and goes on: the next read got "long write in progress").
+- **FUSE 2 on Linux 2.4.21 to 2.6.13** (Debian 3.1, SuSE 9.x, `k_retro24`): the ISO's `install.sh` installs FUSE 2.5.3's kernel module (built for those kernels, or built there from its source), `/dev/fuse`, and a static `udf26fs` and `fusermount` where there are none, so that `udf26fs` writes every disc there, write-once ones included.
+- **`udf-drive --format-full`**: a certified full format of a BD-RE (then without spares), DVD-RAM or DVD+RW. Slow (hours); the quick format stays the default.
+- `k_retro24` (the Linux 2.4.37 for SuSE 7.0 to 5.3 on the ISO) with every PC driver of Linux 2.4 as a module (1010), the way SuSE's own kernels were; it still boots in 8 MB. BD-RE tested on SuSE 6.4, 6.1 and 5.3 with it.
+
 ## 0.5.31 (December 2026)
 
 - **Write-once discs written by the Windows drivers**: `udf26.sys` (XP, 7 and 10, 32-bit) and `udf26.vxd` (95, 98, ME) write BD-R, DVD-R, DVD+R and CD-R themselves, appending to what is recorded (a new VAT at each sync) and never rewriting it; files of earlier sessions can be replaced or deleted, not changed in place. `udf26-tools.exe` stays installed beside them.

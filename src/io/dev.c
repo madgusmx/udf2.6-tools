@@ -1783,7 +1783,21 @@ static int scsi_sync_cache(int fd)
 {
     uint8_t cdb[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     uint8_t sk[3] = { 0 };
-    return udf_mmc_cmd(fd, cdb, sizeof(cdb), 0, NULL, 0, SYNC_CACHE_TIMEOUT, sk);
+    int err = udf_mmc_cmd(fd, cdb, sizeof(cdb), 0, NULL, 0, SYNC_CACHE_TIMEOUT, sk);
+    if (err)
+        return err;
+    /* Some drives answer it at once and keep writing (a DVD-RAM, which the
+     * drive verifies): a read then gets 02/04/08 long write in progress, which
+     * Linux 2.6.8 to 2.6.11 fail without retrying. Wait until the drive is
+     * ready, up to a minute, so that whoever reads next reads. */
+    for (int i = 0; i < 600; i++) {
+        uint8_t tur[6] = { 0 }, s[3] = { 0 };
+        if (udf_mmc_cmd(fd, tur, sizeof(tur), 0, NULL, 0, 10000, s) == 0 ||
+            !(s[0] == 2 && s[1] == 4 && (s[2] == 7 || s[2] == 8)))
+            break;
+        sleep_ns(100 * 1000000ull);
+    }
+    return 0;
 }
 
 int udf_dev_sync(udf_dev_t *dev)
