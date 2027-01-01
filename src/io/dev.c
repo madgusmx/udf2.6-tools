@@ -45,7 +45,7 @@ static int block_sectors(int fd, uint64_t *bytes)
     *bytes = (uint64_t)sectors << 9;
     return 0;
 }
-#elif !defined(_WIN32) && !defined(__DJGPP__)
+#elif !defined(_WIN32)
 static int block_sectors(int fd, uint64_t *bytes)
 {
     (void)fd, (void)bytes;

@@ -86,7 +86,7 @@
   drive on USB; DVD+R, BD-R and CD-R do not do this.
 - **Android: udf26 keeps running while a disc is mounted** (a notification
   says so), also on phones that end apps not on screen; see the Xiaomi note
-  in android/README.md.
+  in the app's manual (https://www.cdrecord.net/cms/manuales-udf26-en/).
 
 ## 0.5.25 (December 2026)
 

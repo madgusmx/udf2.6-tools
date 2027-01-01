@@ -11,6 +11,8 @@ WIN64       Windows 7, 10 and 11, 64-bit (on WinFsp, inside the installer)
 WIN64 NATIVE-UNTESTED   the same driver as WIN32, for x64: UNTESTED, not signed (see its README.txt)
 WIN32       Windows XP SP3, 7 and 10, 32-bit (its own driver, not signed)
 WIN9X       Windows 95, 98 and ME (its own driver)
+DOS         MS-DOS 6.22, the DOS of Windows 9x, FreeDOS: UDF26.EXE (a 486 or newer,
+            8 MB) reads and writes discs and images: see DOS\README.TXT
 @VINTAGE@WIN64       not on this free disc: the 64-bit installer comes on the full one,
 @VINTAGE@            for a donation of 5 to 15 USD (see Donations on the page below)
 LINUX       Debian 3.1 and later and relatives: the package (apt brings
@@ -22,7 +24,7 @@ LINUX/SUSE-NATIVE  SuSE 7.0 to 5.3 with their own kernel (Linux 2.2, 2.0):
             install.sh installs the package of the running kernel, with the
             udf26 module built for it (RPM, or .tar.gz with an install.sh);
             for another kernel, udf26-build-module builds the module
-LINUX/SUSE-5.3, -6.1, -7.0  the same systems with Linux 2.4 (k_retro24, also
+LINUX/SUSE-5.3, -6.1, -6.4, -7.0  the same systems with Linux 2.4 (k_retro24, also
             for a 486 without FPU) and udf26 for it (udf26-k24), by hand: rpm -U
 
 Windows 7, 64-bit: to mount discs it needs two updates of Microsoft's, KB4490628

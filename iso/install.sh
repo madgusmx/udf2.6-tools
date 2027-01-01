@@ -93,7 +93,7 @@ native_suse() {
     fi
     echo "  mkudf26 /dev/scd0   mount.udf26 /dev/scd0 /mnt   fsck.udf26 /dev/scd0   udf26-test /dev/scd0"
     echo "An IDE (ATAPI) writer needs hdX=ide-scsi max_scsi_luns=1 at boot, and modprobe ide-scsi sg (README)."
-    echo "Linux 2.4 for these systems is on this disc as well (LINUX/SUSE-5.3, -6.1, -7.0: k_retro24, udf26-k24)."
+    echo "Linux 2.4 for these systems is on this disc as well (LINUX/SUSE-5.3, -6.1, -6.4, -7.0: k_retro24, udf26-k24)."
     exit 0
 }
 
@@ -105,6 +105,8 @@ old_suse() {
     case $(rpm --version 2>/dev/null | sed 's/.* //') in
         2.4.*) d=5.3 ;; 2.5.*) d=6.1 ;; 3.0.*) d=7.0 ;; *) return 1 ;;
     esac
+    # SuSE 6.4 has the rpm 3.0 of 7.0: its own packages, built with its own rpm, when the disc has them
+    grep -q ' 6\.4' /etc/SuSE-release 2>/dev/null && [ -d "$here/LINUX/SUSE-6.4" ] && d=6.4
     dir=$here/LINUX/SUSE-$d
     ls "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm > /dev/null 2>&1 || return 1
     echo "SuSE with the rpm of SuSE $d: installing Linux 2.4 (k_retro24) and udf26 for it (udf26-k24)..."

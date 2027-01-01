@@ -46,6 +46,21 @@ The 64-bit Windows programs run on [WinFsp](https://github.com/winfsp/winfsp)
 (WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos),
 which the installer carries.
 
+### Android: udf26: CD, DVD & Blu-ray
+
+<img src="docs/images/udf26-android.png" width="96" height="96" align="left" alt="udf26 for Android">
+
+**udf26: CD, DVD & Blu-ray** brings these discs to Android phones and tablets:
+a drive on USB OTG, or one on the network through the udf26d server (a
+computer or a Raspberry Pi). It reads UDF up to 2.60 and ISO 9660, writes
+rewritable discs, formats them (encrypted too) and shares them with VLC and
+other apps. Free, ad-free, in 25 languages; its closed test on Google Play is
+open: [testers wanted](https://www.cdrecord.net/cms/probadores-android-en/).
+The app is developed separately from this repository; its manual is at
+[cdrecord.net](https://www.cdrecord.net/cms/manuales-udf26-en/).
+
+<br clear="left">
+
 ## Install
 
 Debian 13 (trixie), 64-bit:
@@ -117,7 +132,7 @@ Anywhere else, build from source (see [Building](#building)).
 | Windows 98 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25, and written from 0.5.31 (their first session closed: `mkudf26 -w --w9x-compat`); tested with DVD+RW, BD-RE, DVD+R, DVD-R and CD-R (98 SE, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 | Windows 95 | | ➖ | ✅ | ➖ | ✅ | ✅ | own driver (a VxD), new: disks read and write; rewritable discs too, from version 0.5.23; write-once discs read, every session, from 0.5.25, and written from 0.5.31; tested with DVD+RW, DVD+R, DVD-R and CD-R (95 OSR2, VM); see [docs/WINDOWS.md](docs/WINDOWS.md#windows-95-98-me) |
 | MS-DOS (6.22, 7 of Windows 9x, FreeDOS) | | ➖ | ✅ | ➖ | ➖ | 🔜 | after version 0.5.26: `UDF26.EXE` (a 486 or newer, 8 MB, with `CWSDPMI.EXE`), the commands of `udf26-tools` and `UDF26 format`; tested in a VM on images (read, write, format; each checked by `fsck.udf26` on Linux) and on a CD in an emulated IDE drive (every block the same as on Linux); real drives (IDE, or SCSI through ASPI) not tried yet: see [udf26-tools](#without-the-module-or-fuse-udf26-tools) |
-| Android 13 (Bliss OS, x86) | | ✅ | 🔨 | ➖ | ➖ | ✅ | the app ([android/README.md](android/README.md)), without root: it speaks to the drive over USB itself; every rewritable kind (BD-RE, DVD-RW, DVD+RW, DVD-RAM, CD-RW) formatted (also encrypted), written, links, repaired, the DVD-RW closed at unmount, a worn disc's damaged zone set aside; each read back on Linux (VM, drives on USB); write-once discs (BD-R, also encrypted; DVD-R, DVD+R, CD-R) formatted or written in new sessions and closed, read back by the Linux kernel |
+| Android 13 (Bliss OS, x86) | | ✅ | 🔨 | ➖ | ➖ | ✅ | the app ([manual](https://www.cdrecord.net/cms/manuales-udf26-en/)), without root: it speaks to the drive over USB itself; every rewritable kind (BD-RE, DVD-RW, DVD+RW, DVD-RAM, CD-RW) formatted (also encrypted), written, links, repaired, the DVD-RW closed at unmount, a worn disc's damaged zone set aside; each read back on Linux (VM, drives on USB); write-once discs (BD-R, also encrypted; DVD-R, DVD+R, CD-R) formatted or written in new sessions and closed, read back by the Linux kernel |
 | Android 16 and 10 | | ✅ | 🔨 | ➖ | ➖ | ⬜ | the app on emulators (16: memory pages of 16 KB): images, Rock Ridge, encrypted images; no drive there |
 | Android on ARM (phones, tablets) | | 🔨 | 🔨 | ➖ | ➖ | 🔜 | the same APK (arm64-v8a and armeabi-v7a); a real tablet next |
 
