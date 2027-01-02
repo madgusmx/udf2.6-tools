@@ -1,0 +1,65 @@
+.TH UDF26-UNLOCK 8 "enero de 2027" "udf2.6-tools" "Administración del sistema"
+.SH NOMBRE
+udf26-unlock \- monta un medio UDF cifrado con el módulo del kernel udf26
+.SH SINOPSIS
+.B udf26-unlock
+[\fB\-\-key\-file\fR \fIARCHIVO\fR] [\fB\-o\fR \fIOPCIONES\fR] \fIDISPOSITIVO\fR \fIPUNTO_DE_MONTAJE\fR
+.SH DESCRIPCIÓN
+Abre el encabezado LUKS2 de un medio cifrado (hecho con
+.B mkudf26 \-\-encrypt
+o
+.BR "cryptsetup luksFormat" )
+con una frase de paso, entrega la clave del volumen al kernel en una clave
+de tipo logon (que ningún proceso puede volver a leer) y monta el volumen UDF
+de adentro con el módulo
+.BR udf26 ,
+que lo descifra por debajo de su propio manejo de la unidad (paquetes,
+verificación). La clave se invalida en el llavero en cuanto el montaje la
+tiene. Se desmonta con
+.BR umount .
+.PP
+Un archivo de imagen: asócielo antes a un dispositivo loop
+.RB ( "losetup \-f \-\-show" ).
+.SH OPCIONES
+.TP
+.BI \-\-key\-file " ARCHIVO"
+La frase de paso es todo el contenido de
+.I ARCHIVO
+("\-": la entrada estándar). Sin ella, se pide en la terminal.
+.TP
+.BI \-o " OPCIONES"
+.B ro
+para montar sólo para lectura; las demás opciones van al módulo.
+.SH UN SOLO MONTAJE
+.B make install
+enlaza
+.B /sbin/mount.udf26
+a este programa, que
+.BR mount (8)
+ejecuta para
+.BR "\-t udf26" :
+.PP
+.nf
+mount \-t udf26 /dev/sr0 /mnt/disco
+mount \-t udf26 \-o keyfile=/root/k disco.img /mnt/disco
+/dev/sr0 /mnt/disco udf26 noauto,noatime 0 0      (fstab)
+.fi
+.PP
+Un medio cifrado pide su frase de paso (en la terminal, o con
+.B systemd\-ask\-password
+cuando no hay terminal, como al arrancar); cualquier otro se monta
+directamente. Un archivo de imagen se asocia a un dispositivo loop que
+desaparece al desmontar. Las opciones genéricas (ro, noexec, noatime...) se
+vuelven banderas de montaje,
+.BI keyfile= ARCHIVO
+es del ayudante, y el resto va al módulo.
+.SH LÍMITES
+El módulo maneja bloques de 2048 bytes: un volumen UDF con bloques de 512
+bytes dentro de un contenedor de cryptsetup sólo se monta con
+.BR udf26fs .
+.SH VÉASE TAMBIÉN
+.BR mkudf26 (8),
+.BR udf26fs (8),
+.BR cryptsetup (8)
+.SH LICENCIA
+GPL-3.0 (el módulo udf26: GPL-2.0 o posterior).

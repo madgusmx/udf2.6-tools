@@ -1,0 +1,144 @@
+.TH UDF26-TOOLS 8 "enero de 2027" "udf2.6-tools" "Administración del sistema"
+.SH NOMBRE
+udf26-tools, udf26-ls, udf26-cat, udf26-cp, udf26-add, udf26-find, udf26-mkdir, udf26-rm, udf26-rmdir, udf26-mv, udf26-df, udf26-info \- leen y escriben un disco o una imagen UDF sin el módulo del kernel ni FUSE
+.SH SINOPSIS
+.B udf26-tools
+[\fB\-d\fR \fIDISPOSITIVO\fR] \fICOMANDO\fR \fIARGUMENTOS\fR
+.br
+.B udf26-tools
+[\fB\-d\fR \fIDISPOSITIVO\fR] \fB\-\-command\fR \fICOMANDO\fR \fIARGUMENTOS\fR
+.br
+.B udf26-ls
+[\fB\-laRdh\fR] [\fIRUTA\fR...]
+.br
+.B udf26-cat
+\fIRUTA\fR...
+.br
+.B udf26-cp
+[\fB\-rv\fR] \fIORIGEN\fR... \fIDESTINO\fR
+.br
+.B udf26-add
+[\fB\-v\fR] \fIARCHIVO\fR|\fIDIRECTORIO\fR... [\fIRUTA\fR]
+.br
+.B udf26-find
+[\fIRUTA\fR] [\fB\-name\fR \fIPATRÓN\fR] [\fB\-type\fR \fBf\fR|\fBd\fR|\fBl\fR] [\fB\-ls\fR]
+.br
+.B udf26-mkdir
+[\fB\-p\fR] \fIRUTA\fR...
+.br
+.B udf26-rm
+[\fB\-rf\fR] \fIRUTA\fR...
+.br
+.B udf26-rmdir
+\fIRUTA\fR...
+.br
+.B udf26-mv
+\fIVIEJA\fR \fINUEVA\fR
+.br
+.B udf26-df
+[\fIDISPOSITIVO\fR...]
+.SH DESCRIPCIÓN
+Un solo programa que lee y escribe un volumen UDF (un disco óptico, un disco
+o una imagen) con el motor de
+.BR udf26fs (8),
+desde el espacio de usuario: para sistemas donde ni el módulo del kernel ni
+FUSE leen el disco. Actúa según el nombre con que se lo llama; los nombres
+\fBudf26-\fR\fICOMANDO\fR son enlaces simbólicos a él. Llamado como
+\fBudf26-tools\fR, el comando es su primer argumento, o el de
+\fB\-\-command\fR \fICOMANDO\fR (o \fB\-\-command=\fR\fICOMANDO\fR): para una
+copia donde no se pueden crear los enlaces, como en un medio de sólo lectura
+o un sistema de archivos sin enlaces simbólicos.
+.PP
+Una ruta en un disco es \fIDISPOSITIVO\fB:\fI/RUTA\fR, donde
+\fIDISPOSITIVO\fR es un dispositivo o una imagen que existe
+(\fB/dev/sr0:/fotos\fR, \fBdisco.img:/\fR), o \fB::\fI/RUTA\fR para el
+dispositivo dado con \fB\-d\fR \fIDISPOSITIVO\fR o en \fBUDF26_DEVICE\fR.
+Cualquier otro argumento es un archivo local.
+.PP
+Lo que un comando cambia se escribe cuando termina: el volumen se cierra
+como lo cierra
+.BR udf26fs (8).
+En un disco grabable una vez (BD-R, DVD-R, DVD+R, CD-R) cada comando que lo
+cambia graba una sesión más.
+.SH COMANDOS
+.TP
+.B ls
+Lista directorios: \fB\-l\fR formato largo, \fB\-a\fR también los nombres
+que empiezan con punto, \fB\-R\fR recursivo, \fB\-d\fR el directorio mismo,
+\fB\-h\fR tamaños en K, M, G. Sin ruta, la raíz del dispositivo por omisión.
+.TP
+.B cat
+Escribe archivos en la salida estándar.
+.TP
+.B cp
+Copia archivos hacia o desde un disco (\fB\-r\fR también directorios,
+\fB\-v\fR nombra cada uno). Con varios orígenes, \fIDESTINO\fR es un
+directorio. Se conservan las fechas. También entre dos discos, y dentro de
+un mismo disco (no un directorio dentro de sí mismo).
+.TP
+.B add
+Copia archivos y directorios a un disco: a \fIRUTA\fR si el último argumento
+es una ruta en un disco, si no a la raíz del dispositivo por omisión.
+.TP
+.B find
+Muestra las rutas bajo \fIRUTA\fR (por omisión la raíz del dispositivo por
+omisión) cuyo nombre coincide con \fIPATRÓN\fR (un patrón del shell) y del
+tipo pedido; \fB\-ls\fR las muestra como \fBls \-l\fR.
+.TP
+.B mkdir
+Crea directorios (\fB\-p\fR: también los padres que falten).
+.TP
+.B rm
+Borra archivos (\fB\-r\fR directorios con lo que contienen, \fB\-f\fR sin
+error si no existe).
+.TP
+.B rmdir
+Borra directorios vacíos.
+.TP
+.B mv
+Renombra o mueve dentro de un mismo disco.
+.TP
+.B df
+Tamaño, espacio usado y libre.
+.TP
+.B info
+Qué es un disco: etiqueta, medio, tamaño, y \fBwrite-once yes\fR o
+\fBno\fR (cada cambio a un disco grabable una vez es una sesión más).
+.SH MIDNIGHT COMMANDER
+Se instala un ayudante extfs para
+.BR mc (1)
+donde mc los busca (\fBmc \-F\fR, extfs.d; \fB/usr/lib/mc/extfs.d\fR en
+Debian): \fBcd /dev/sr0/udf26://\fR (o \fBcd disco.img/udf26://\fR) abre un
+disco como un directorio, para copiar archivos hacia adentro y hacia afuera,
+y crear y borrar directorios. En un disco grabable una vez, lo que se copia y
+los directorios creados esperan en \fB~/.cache/udf26-mc\fR, que se ven junto
+con el disco, hasta que se ejecuta \fBCOMMAND/BURN\fR (Enter sobre él):
+entonces todo se graba como una sesión. \fBCOMMAND/DISCARD\fR lo olvida;
+\fBCOMMAND/CLOSE/YES-CLOSE-THE-SESSION\fR cierra la pista y la sesión, para
+que cualquier sistema (también un reproductor) lea el disco; pueden seguir
+más sesiones, y cada cierre ocupa algo de espacio; \fBCOMMAND/README\fR (F3)
+tiene una línea sobre cada uno. mc conserva los atributos al copiar, cosa
+que un extfs no puede: avisa que no puede hacer chmod del destino, y el
+archivo se copia igual ("Ignorar todo", o desmarque "Conservar atributos").
+Si mc se instaló después, copie \fB/usr/share/udf26/mc/udf26\fR a
+\fB~/.local/share/mc/extfs.d/\fR.
+.SH ENTORNO
+.TP
+.B UDF26_DEVICE
+El dispositivo para las rutas \fB::\fR (por omisión \fB/dev/sr0\fR).
+.SH ESTADO DE SALIDA
+0 si todo salió bien, 1 si algo falló, 2 por un error de uso.
+.SH EJEMPLOS
+.nf
+udf26-add fotos/ /dev/sr0:/2026
+udf26-ls -lh /dev/sr0:/2026/fotos
+udf26-cp -r /dev/sr0:/2026/fotos copia/
+UDF26_DEVICE=disco.img udf26-find -name '*.jpg'
+.fi
+.SH VÉASE TAMBIÉN
+.BR udf26fs (8),
+.BR mkudf26 (8),
+.BR fsck.udf26 (8),
+.BR udf-drive (8)
+.SH LICENCIA
+GPL-3.0.

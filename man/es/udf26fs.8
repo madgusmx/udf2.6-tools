@@ -1,0 +1,255 @@
+.TH UDF26FS 8 "enero de 2027" "udf-fuse" "Administración del sistema"
+.SH NOMBRE
+udf26fs \- monta un sistema de archivos UDF 2.01, 2.50 o 2.60 para lectura y escritura (FUSE)
+.SH SINOPSIS
+.B udf26fs
+[\fIopciones\fR] \fIDISPOSITIVO\fR|\fIIMAGEN\fR \fIPUNTO_DE_MONTAJE\fR
+.SH DESCRIPCIÓN
+.B udf26fs
+monta un sistema de archivos UDF con lectura y escritura para las revisiones
+2.01, 2.50 y 2.60, también volúmenes con partición de metadatos como los que
+escriben Windows y
+.BR mkudf26 (8).
+El driver udf del kernel de Linux sólo escribe hasta la revisión 2.01.
+.PP
+Los cambios se guardan en la RAM y se escriben en el medio en segundo plano,
+en tramos secuenciales grandes, unos segundos después del último cambio
+(como mucho \fBcommit\fR segundos después de cualquier cambio). Escribir
+nunca espera al medio, salvo que haya más de \fBcache\fR megabytes de
+cambios pendientes. Cada confirmación deja el sistema de archivos
+consistente.
+.PP
+Mientras está montado, el volumen queda marcado como abierto; un desmontaje
+limpio lo escribe todo y lo marca como cerrado. Un volumen que se encuentra
+abierto (tras una caída o un corte de luz) se monta sólo para lectura,
+salvo que se dé \fB\-o force\fR.
+.PP
+Se llama
+.B udf26fs
+para no chocar nunca con otras herramientas UDF.
+.SH OPCIONES
+.TP
+.B \-o ro
+Monta sólo para lectura.
+.TP
+.B \-o force
+Monta para lectura y escritura aunque el volumen no se haya cerrado bien.
+.TP
+.BI "\-o speed=" N
+Velocidad de grabación óptica, en múltiplos de la velocidad base del disco
+(CD 150 KiB/s, DVD 1,32 MiB/s, BD 4,29 MiB/s): la más rápida que la unidad
+ofrece para el disco hasta \fIN\fRx; 0 deja la elección a la unidad. Por
+omisión, la más lenta que ofrece la unidad, y nunca más de 4x. A veces el
+firmware de la unidad toma un disco por más rápido de lo que es y lo arruina
+al grabarlo demasiado rápido; cuando la unidad no ofrece nada dentro del
+límite, el disco no se graba (el mensaje dice qué velocidad aceptar). En CD
+el valor por omisión no tiene el límite de 4x: la velocidad más lenta
+ofrecida, a menudo 16x. Pruebe velocidades más rápidas con sus propios
+discos antes de confiar en ellas.
+.TP
+.BR "\-o improve" [ =\fIN\fR ]
+Graba \fIN\fR pasos (por omisión 1) por encima de la velocidad más lenta que
+la unidad ofrece para el disco; el límite de 4x de DVD y BD no se aplica, una
+velocidad dada con \fB\-o speed\fR sí.
+.TP
+.B \-o save_speed
+Tras un desmontaje sin escrituras fallidas ni nada releído mal, guarda la
+velocidad usada para el identificador del medio del disco (como lo muestra
+.BR udf-drive (8))
+en \fI~/.config/udf26/media-speeds\fR; los discos con el mismo identificador
+se graban luego a esa velocidad cuando no se da ninguna
+(\fI/etc/udf26/media-speeds\fR también se lee, para todos). Una escritura
+fallida o errónea con una velocidad guardada la quita del archivo.
+.TP
+.B \-o noverify
+No relee cada confirmación para comprobarla. Por omisión, en discos ópticos,
+cada bloque escrito se relee del propio disco y se compara: los últimos 16
+MiB de cada ráfaga con Force Unit Access (pueden seguir en el búfer de la
+unidad), el resto con lecturas normales (ya salieron de él; FUA cuesta una
+vuelta del disco por comando en algunas unidades). Un bloque que se relee mal
+cuenta como escritura fallida: su zona se aparta (véase ZONAS DAÑADAS) y los
+datos se escriben en otro lugar.
+.TP
+.B \-o verify
+Relee las escrituras para comprobarlas en cualquier medio, no sólo en discos
+ópticos.
+.TP
+.B \-o verify=onerror
+No relee las escrituras hasta que falle una escritura o un vaciado; desde
+entonces, por el resto del montaje, relee todas (la fallida incluida). Para
+discos nuevos que se sabe que son buenos: se graba más rápido, pero una
+escritura mala que la unidad da por hecha no se detecta. No es el valor por
+omisión.
+.TP
+.B \-o close
+DVD-RW grabado en orden (formato rápido, sobrescritura restringida), BD-R,
+DVD\(+-R: cierra la sesión al desmontar para que otros sistemas puedan leer
+el disco (véase DISCOS ÓPTICOS).
+.TP
+.BI "\-o uid=" N ", gid=" N
+Dueño que se muestra para los archivos sin dueño grabado (por omisión, el
+usuario que monta). Los archivos nuevos son del usuario que los crea.
+.TP
+.BI "\-o commit=" SEG
+Confirma los cambios como mucho \fISEG\fR segundos después de hechos (por
+omisión 30).
+.TP
+.BI "\-o cache=" MB
+Megabytes de cambios guardados en la RAM antes de que quienes escriben
+esperen una confirmación (por omisión 512).
+.TP
+.BI "\-o spill=" DIR
+Deja que los cambios por encima del límite de RAM se desborden a un archivo
+temporal en \fIDIR\fR.
+.TP
+.B \-o noread_turns
+En discos ópticos, los archivos que se leen a la vez se turnan la unidad: un
+flujo de lecturas (cada una empieza cerca de donde terminó la anterior)
+tiene la unidad y lee por adelantado a la caché mientras los demás esperan,
+así el láser no va y viene entre ellos. El flujo conserva su turno mientras
+usa lo que leyó por adelantado. Un turno termina tras \fBread_slice\fR; antes
+sólo cuando el flujo llega al final de su archivo (los archivos chicos
+devuelven la unidad enseguida) o deja de pedir durante \fBread_idle\fR. Las
+lecturas chicas (directorios, entradas de archivo) nunca esperan. Esta opción
+lo desactiva;
+.B \-o read_turns
+lo activa en cualquier medio.
+.TP
+.B \-o sync_read
+El kernel pide un trozo de archivo a la vez en lugar de varios. Los turnos de
+lectura ya hacen que la unidad lea cada archivo en orden; esto es para
+comparar.
+.TP
+.BI "\-o read_slice=" SEG
+Turno más largo de un flujo (por omisión 10 segundos).
+.TP
+.BI "\-o read_idle=" MS
+Un flujo que se detiene antes del final de su archivo pierde el turno tras
+este tiempo (por omisión 1000 milisegundos).
+.TP
+.BI "\-o read_ahead=" MB
+Cuánto lee por adelantado el flujo que tiene la unidad (por omisión 4).
+.TP
+.BI "\-o read_near=" MB
+Una lectura así de cerca de donde terminó un flujo continúa ese flujo (por
+omisión 2).
+.TP
+.BI "\-o wait_medium=" S
+Un disco retirado, o una unidad desconectada, mientras se graba: se libera la
+unidad y se espera el mismo disco este tiempo (por omisión 3600 segundos; 0:
+sin límite). Se reconoce por su descriptor primario de volumen, en esta
+unidad o en otra, y el trabajo sigue donde estaba; no se pierde nada de lo
+escrito. No se toma otro disco. La lectura de una aplicación espera dos
+minutos. Pasada la espera, las escrituras fallan con un error de E/S.
+.TP
+.BI "\-o log=" ARCHIVO
+Agrega los mensajes a \fIARCHIVO\fR. En segundo plano, si no, se descartan.
+.TP
+.B \-o allow_other
+Permite que otros usuarios accedan al montaje (véase
+.BR fuse (8)).
+Los permisos los revisa el kernel (default_permissions). Siempre activa
+cuando udf26fs corre como root: \fBsudo udf26fs /dev/sr0 /mnt\fR queda
+abierto para todos los usuarios, como cualquier disco; con \fBsudo\fR, los
+archivos sin dueño grabado (el directorio raíz de un volumen recién creado)
+son del usuario que lo ejecutó.
+.TP
+.B \-f
+Se queda en primer plano.
+.TP
+.B \-d
+Depuración: se queda en primer plano y muestra cada petición de FUSE.
+.TP
+.BI "\-o keyfile=" ARCHIVO
+Un medio cifrado (LUKS2): la frase de paso es todo el contenido de
+.I ARCHIVO
+(como la toma
+.BR "cryptsetup \-\-key\-file" ).
+Sin ella, la frase se pide en la terminal.
+.TP
+.B \-s
+Un solo hilo.
+.TP
+.BR \-V ", " \-\-version
+Muestra la versión.
+.TP
+.BR \-h ", " \-\-help
+Muestra un resumen de las opciones.
+.SH DESMONTAJE
+.B fusermount3 \-u
+\fIPUNTO_DE_MONTAJE\fR (o
+.B umount
+como root). El proceso escribe todos los cambios pendientes y cierra el
+volumen antes de terminar; espere a que termine antes de retirar el medio.
+.B fsync
+en cualquier archivo confirma todo de inmediato.
+.SH LIMITACIONES
+No se crean nodos de dispositivo, atributos extendidos ni flujos con nombre.
+Los volúmenes grabables una vez (VAT) se escriben agregando: el espacio que se
+libera en ellos nunca se reutiliza. Un DVD-RW con formato rápido a
+sobrescritura restringida se extiende a medida que se escribe; mientras está
+abierto sólo udf26fs lo lee (véase \fB\-o close\fR).
+.SH DISCOS ÓPTICOS
+BD-RE y DVD-RW (sobrescritura restringida) se escriben directamente a través
+de la unidad (comandos SCSI), en clústeres o paquetes enteros; DVD+RW y
+DVD-RAM usan el mismo camino. Indique la unidad, p. ej.
+.BR /dev/sr0 ,
+o su nombre en
+.BR /dev/disk/by-id .
+Formatee antes el disco con
+.BR mkudf26 (8).
+Tras reformatear un disco con otra herramienta, el kernel puede conservar el
+tamaño viejo; vuelva a explorar la unidad (o expulse y vuelva a cargar el
+disco) antes de montar.
+.PP
+Un DVD-RW con formato rápido a sobrescritura restringida queda abierto
+mientras se escribe: otros sistemas no ven datos legibles hasta que se
+cierra. Móntelo con
+.B \-o close
+para cerrarlo al desmontar (cerca de un minuto; la primera vez la unidad
+rellena el disco hasta unos 127 MB), o ejecute
+.BR "udf-drive \-\-close" .
+Un disco cerrado se reabre solo (en segundos) cuando se vuelve a montar para
+lectura y escritura; no se pierde nada de lo escrito.
+.PP
+BD-R, DVD-R y DVD+R (grabables una vez, formateados con
+.BR mkudf26 )
+se escriben agregando; cada confirmación termina con una nueva tabla de
+asignación virtual. Mientras la sesión está abierta sólo udf26fs lee el
+disco;
+.B \-o close
+cierra la pista y la sesión al desmontar, y después otros sistemas lo leen.
+El siguiente montaje para lectura y escritura agrega una sesión nueva (en
+DVD-R cada sesión cerrada cuesta un borde de 12 a 56 MB; en BD-R nada).
+.PP
+Tras cerrar una sesión, el kernel puede conservar el tamaño viejo hasta que
+la unidad se registre de nuevo (o se vuelva a poner el disco).
+.SH EJEMPLOS
+.nf
+mkudf26 /dev/sdX1
+udf26fs /dev/sdX1 /mnt/usb
+cp \-a fotos /mnt/usb/
+fusermount3 \-u /mnt/usb
+.fi
+.SH "ZONAS DAÑADAS"
+Cuando una escritura falla, o se relee mal, se aparta toda la zona de
+alrededor: 1 MiB en CD, 6 MiB en DVD, 25 MiB en BD (un rayón cruza muchas
+vueltas del disco). Todo lo que los archivos tenían ahí se copia a otro
+lugar, desde la memoria o leyendo cada bloque una vez; un bloque que no se
+puede leer queda en ceros y se anotan el archivo y el rango de bytes. La zona
+se registra en el flujo de espacio no asignable del volumen, una estructura
+UDF estándar que otros sistemas también respetan, y nunca se vuelve a mandar
+la unidad ahí. El espacio libre se reduce en lo apartado.
+.PP
+En una partición con reemplazo (así formatean Windows y mkudffs los CD-RW y
+DVD-RW), primero se usa el mecanismo propio del medio: el paquete de 32
+bloques que falló se copia a un paquete de reserva libre y se anota en la
+tabla de reemplazo, que todo lector de UDF sigue; los paquetes reubicados
+antes se leen y se escriben donde dice la tabla. Las zonas se apartan como
+arriba sólo cuando se acaban los paquetes de reserva.
+.SH VÉASE TAMBIÉN
+.BR mkudf26 (8),
+.BR fusermount3 (1),
+.BR mount (8)
+.SH LICENCIA
+GPL-3.0

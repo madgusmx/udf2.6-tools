@@ -1,0 +1,205 @@
+.TH MKUDF26 8 "enero de 2027" "udf-fuse" "Administración del sistema"
+.SH NOMBRE
+mkudf26 \- crea un sistema de archivos UDF 2.01, 2.50 o 2.60
+.SH SINOPSIS
+.B mkudf26
+[\fIopciones\fR] \fIDISPOSITIVO\fR|\fIIMAGEN\fR [\fIBLOQUES\fR]
+.SH DESCRIPCIÓN
+.B mkudf26
+escribe un sistema de archivos UDF vacío en un disco duro, una memoria USB,
+una tarjeta de memoria, una partición o un archivo de imagen.
+Las revisiones 2.50 y 2.60 llevan una partición de metadatos, la estructura
+que usa Windows; los volúmenes pasan el
+.B chkdsk
+de Windows y los lee el driver udf del kernel de Linux.
+.PP
+Se llama
+.B mkudf26
+para no chocar nunca con
+.BR mkudffs (8)
+de udftools.
+.PP
+Si se da \fIBLOQUES\fR, el sistema de archivos tiene esa cantidad de bloques;
+una \fIIMAGEN\fR que no existe (o cualquier archivo normal) se crea o se
+ajusta a ese tamaño. Sin él se usa todo el dispositivo o el archivo.
+.SH OPCIONES
+.TP
+.BR \-r ", " \-\-udfrev " " \fIREV\fR
+Revisión de UDF: 2.01, 2.50 o 2.60 (por omisión 2.60).
+.TP
+.BR \-b ", " \-\-blocksize " " \fITAMAÑO\fR
+Tamaño del bloque lógico: 512, 1024, 2048 o 4096. Por omisión, el tamaño del
+sector lógico del dispositivo; 2048 en unidades ópticas y archivos de imagen.
+.TP
+.BR \-l ", " \-L ", " \-\-label " " \fITEXTO\fR
+Etiqueta del volumen (por omisión "UDF Volume"): hasta 30 caracteres Latin-1
+o 15 de otros.
+.TP
+.BR \-d ", " \-\-dup\-metadata
+Desde la 2.50: una copia aparte de todos los metadatos (el espejo de
+metadatos), al final de la partición.
+.TP
+.BR \-m ", " \-\-meta\-blocks " " \fIN\fR
+Desde la 2.50: tamaño de la partición de metadatos en bloques (por omisión
+cerca del 0,1 % del volumen, al menos 32 bloques).
+.TP
+.BR \-s ", " \-\-speed " " \fIN\fR
+Velocidad de grabación óptica: la más rápida que la unidad ofrece para el
+disco hasta \fIN\fRx. Por omisión, la más lenta ofrecida (véase
+.BR udf26fs (8),
+opción speed).
+.TP
+.BR \-\-improve [ =\fIN\fR ]
+\fIN\fR pasos (por omisión 1) por encima de la velocidad más lenta ofrecida
+(véase
+.BR udf26fs (8),
+opción improve).
+.TP
+.B \-\-save\-speed
+Guarda la velocidad usada para el identificador del medio cuando nada falló
+(véase
+.BR udf26fs (8),
+opción save_speed).
+.TP
+.BR \-w ", " \-\-write\-once
+Estructura para grabables una vez (BD-R, DVD\(+-R): una partición virtual con
+una tabla de asignación virtual (VAT). Sólo se escribe el principio del
+medio; cada cambio posterior se agrega a continuación. Se elige sola con un
+disco grabable una vez en blanco; úsela con una imagen. No se combina con \-d
+ni \-m.
+.TP
+.BR \-S ", " \-\-sparable
+Partición con reemplazo (sparable), la estructura que usa Windows en CD-RW y
+DVD-RW: una zona de reserva de paquetes de 32 bloques después del primer
+ancla y dos copias de la tabla de reemplazo. Un paquete que no se puede
+escribir se mueve a uno de reserva y se anota ahí; todo lector de UDF sigue
+la tabla. Se combina con
+.B \-r 2.50
+y
+.B 2.60
+(la partición de metadatos queda dentro de la de reemplazo). Necesita un
+medio que se reescriba en su lugar: una imagen, un CD-RW en paquetes fijos,
+un DVD-RW con formato completo; no medios grabables una vez ni un DVD-RW con
+formato rápido.
+.TP
+.BI \-\-spare\-blocks " N"
+Tamaño de la zona de reserva (implica
+.BR \-\-sparable );
+por omisión 1024 bloques (32 paquetes), redondeado a paquetes enteros.
+.TP
+.BR \-u ", " \-\-uid " " \fIUID\fR ", " \-g ", " \-\-gid " " \fIGID\fR
+Dueño y grupo del directorio raíz (por omisión sin especificar, que los
+lectores de UDF asignan al usuario que monta).
+.TP
+.B \-\-check
+Prueba la superficie antes de formatear: escribe un patrón en una de cada
+cuatro unidades de salto (cada 24 MB en un DVD, 100 MB en un BD) y lo vuelve
+a leer. Cada tramo dañado que encuentra se mide, con las unidades de cada
+lado (sus bordes son dudosos), y se anota en el volumen nuevo como espacio
+no asignable, que toda implementación de UDF respeta. Un tramo que llega al
+final del disco acorta el volumen en su lugar. El resultado se muestra como
+advertencia con el espacio que queda utilizable. Activa por omisión en los
+discos ópticos regrabables que se escriben en cualquier orden (DVD+RW, BD-RE,
+un DVD-RW con formato completo); con esta opción, también en otros medios.
+Una escritura de prueba fallida en un disco gastado puede tardar medio
+minuto; un DVD sano se revisa en pocos minutos. Un daño menor que la
+separación puede pasar desapercibido: el driver lo aparta cuando una
+escritura falla ahí.
+.TP
+.B \-\-no\-check
+No prueba la superficie.
+.TP
+.BR \-e ", " \-\-encrypt
+Cifra todo el medio: un encabezado LUKS2 (AES-256-XTS, la clave derivada de
+una frase de paso con Argon2id) y el volumen UDF dentro de la zona cifrada.
+La frase se pide dos veces en la terminal. udf26fs abre el medio con ella;
+sin nuestras herramientas lo abre
+.B cryptsetup open
+en cualquier Linux. En un medio ya cifrado,
+.B mkudf26
+sin
+.B \-\-encrypt
+pide su frase de paso y rehace el volumen dentro del mismo cifrado.
+Todavía no con
+.BR \-\-write\-once .
+.TP
+.B \-\-encrypt
+nota: un medio cifrado siempre lleva bloques de 2048 bytes (4096 en un disco
+con sectores de 4096 bytes), también en un disco duro, para que la unidad de
+cifrado y el bloque UDF coincidan y el módulo del kernel lo monte.
+.TP
+.B \-\-plain
+Formatea sin cifrar aunque el medio esté cifrado: se borra su encabezado
+LUKS2, y con él todo lo que había en la zona cifrada.
+.TP
+.BI \-\-key\-file " ARCHIVO"
+La frase de paso es todo el contenido de
+.I ARCHIVO
+("\-": la entrada estándar).
+.TP
+.BI \-\-luks\-sector " N"
+Unidad de cifrado en bytes: 512, 1024, 2048 o 4096 (por omisión el tamaño
+del bloque, como mucho 4096; 2048 en discos ópticos).
+.TP
+.BI \-\-argon\-memory " MB"
+Memoria usada para derivar la clave de la frase de paso (por omisión 1024,
+como mucho la mitad de la memoria de la máquina: abrir el medio necesita lo
+mismo).
+.TP
+.BR \-n ", " \-\-dry\-run
+Muestra la estructura, no escribe nada.
+.TP
+.BR \-f ", " \-\-force
+Formatea aunque el dispositivo esté montado. Esto destruye el sistema de
+archivos montado.
+.TP
+.B \-\-noeject
+A un BD-RE formateado con zonas de reserva (la tabla de defectos de la
+unidad; casi todos vienen así de fábrica) se le quitan primero, con un
+aviso: la unidad verificaría ella misma cada escritura, a la mitad de la
+velocidad, además de la verificación propia de este driver, que también
+aparta las zonas dañadas. Un DVD-RW en modo secuencial (grabable una vez,
+como un DVD-R) recibe primero un formato rápido de sobrescritura restringida
+(FORMAT UNIT 15h, un minuto), con un aviso. Después el tamaño del disco y el
+lugar de sus bloques cambiaron: se hace que el kernel lo lea de nuevo
+(root); cuando no se puede, se expulsa el disco y se pide volver a ponerlo.
+Con \-\-noeject nunca se expulsa (unidades que lanzan la bandeja, pruebas):
+sólo se dice qué hacer.
+.TP
+.B \-\-full\-format
+Un disco regrabable se formatea entero antes de crear el volumen: la unidad
+escribe cada bloque una vez, lo que puede recuperar un disco gastado. Un
+BD\-RE y un DVD\-RAM se certifican (formato 00h: la unidad además verifica
+la superficie; horas), y el BD\-RE queda luego sin zonas de reserva; un
+DVD+RW se formatea (26h) hasta que la unidad lo escribió todo, y un DVD\-RW a
+sobrescritura restringida en todo el disco (hasta 2 horas); un CD\-RW en
+paquetes fijos (unos 20 minutos). Sin esta opción se usa el formato rápido.
+También \fBudf26\-tools format \-\-full\-format\fP, y \fBudf\-drive
+\-\-format\-full\fP por sí solo.
+.TP
+.B \-\-w9x\-compat
+Con \-w: la primera sesión se cierra justo después de crear el volumen, y el
+disco sigue aceptando sesiones. Algunas unidades no dan tabla de contenido
+de un disco grabable una vez con la primera sesión abierta, y Windows 98 y
+ME no lo soportan (un fallo al conectar la unidad, o al abrir una ventana de
+MS\-DOS). Cuesta unos 4 MB en un DVD+R y unos 180 MB en un DVD\-R. Un disco
+ya formateado: \fBudf\-drive \-\-close\fP.
+.TP
+.BR \-q ", " \-\-quiet
+Sólo muestra los errores.
+.SH EJEMPLOS
+.TP
+.B mkudf26 -l Respaldo /dev/sdX
+UDF 2.60 en una memoria USB entera, con su tamaño de sector como bloque.
+.TP
+.B mkudf26 -r 2.50 -b 512 disco.img 2097152
+Una imagen de 1 GiB para intercambiar con Windows.
+.SH NOTAS
+Los discos ópticos regrabables (BD-RE, DVD-RW en sobrescritura restringida)
+se formatean a través de la unidad, y los BD-R/DVD\(+-R en blanco reciben la
+estructura de grabable una vez (un disco grabable una vez ya grabado no se
+puede formatear de nuevo).
+.SH VÉASE TAMBIÉN
+.BR udfinfo (1),
+.BR mkudffs (8),
+.BR mount (8)

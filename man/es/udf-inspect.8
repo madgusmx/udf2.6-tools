@@ -1,0 +1,27 @@
+.TH UDF-INSPECT 8 "enero de 2027" "udf2.6-tools" "Administración del sistema"
+.SH NOMBRE
+udf-inspect \- muestra la estructura y los conteos de espacio de un volumen UDF
+.SH SINOPSIS
+.B udf-inspect
+[\fB\-\-key\-file\fR \fIARCHIVO\fR] [\fB\-\-rw\fR] \fIDISPOSITIVO\fR|\fIIMAGEN\fR
+.SH DESCRIPCIÓN
+Muestra lo que la capa de volumen de udf2.6-tools lee de un volumen UDF, en
+líneas clave=valor: revisión, tamaño de bloque, bloques, bloques usados y
+libres, cantidad de archivos, zonas dañadas y si el medio está cifrado. Las
+claves que comparte con
+.BR udfinfo (1)
+tienen los mismos nombres y formatos.
+.SH OPCIONES
+.TP
+.BI \-\-key\-file " ARCHIVO"
+La frase de paso de un medio cifrado (LUKS2): todo el contenido de ARCHIVO.
+Sin ella, se pide en la terminal.
+.TP
+.B \-\-rw
+Además dice si el volumen se podría montar para lectura y escritura.
+.SH VÉASE TAMBIÉN
+.BR udf26fs (8),
+.BR mkudf26 (8),
+.BR udf-drive (8)
+.SH LICENCIA
+GPL-3.0.

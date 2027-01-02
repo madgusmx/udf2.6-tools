@@ -1,0 +1,125 @@
+.TH FSCK.UDF26 8 "enero de 2027" "udf2.6-tools" "Administración del sistema"
+.SH NOMBRE
+fsck.udf26 \- revisa un volumen UDF y lo repara
+.SH SINOPSIS
+.B fsck.udf26
+[\fIopciones\fR] \fIDISPOSITIVO\fR|\fIIMAGEN\fR
+.SH DESCRIPCIÓN
+Revisa un volumen UDF 2.01, 2.50 o 2.60: discos, memorias USB, discos ópticos
+regrabables y archivos de imagen, también cifrados. El volumen no debe estar
+montado.
+.PP
+Un corte de luz, o un medio retirado mientras se escribe, deja el volumen
+marcado como abierto, y desde entonces se monta sólo para lectura.
+.B fsck.udf26
+encuentra lo que el corte dejó a medias, lo repara y cierra el volumen.
+.PP
+Sin opciones no escribe nada: dice qué está mal y, en una terminal, pregunta
+si se repara. Las reparaciones se calculan en memoria y se escriben de una
+vez, con las reglas del medio (velocidad lenta, paquetes enteros, releídas y
+comparadas), y luego el volumen se revisa de nuevo.
+.SS Qué se revisa y se repara
+.IP \(bu 2
+Las anclas, las dos copias de los descriptores del volumen, el descriptor de
+integridad, el archivo de metadatos, su espejo y su mapa de bits: lo perdido
+se rehace con la copia que queda o con los archivos.
+.IP \(bu 2
+Cada entrada de directorio y de archivo. Un nombre sin entrada se quita; se
+conserva la parte sana de un directorio dañado; una lista de bloques cortada
+o que se sale del volumen termina donde todavía es correcta.
+.IP \(bu 2
+Archivos y directorios en uso que ningún directorio nombra: van a
+.IR /lost+found ,
+como
+.IR entry-NÚMERO .
+Los archivos borrados no vuelven.
+.IP \(bu 2
+Bloques reclamados dos veces: cada archivo recibe su propia copia.
+.IP \(bu 2
+Los mapas de espacio, el espacio libre, los contadores de enlaces y de
+archivos, los identificadores únicos y los números de serie de las etiquetas
+(los que el módulo del kernel hasta la 0.5.16 escribía en 0, que el
+.B chkdsk
+de Windows no acepta).
+.PP
+Una entrada que el medio no puede leer no se quita: otra unidad puede leerla.
+Los discos grabables una vez sólo se revisan: lo grabado antes del último
+cierre siempre está entero ahí.
+.SH OPCIONES
+.TP
+.BR \-n ", " \-\-no\-repair
+Sólo revisa; no pregunta nada.
+.TP
+.BR \-y ", " \-\-repair
+Repara sin preguntar.
+.TP
+.BR \-a ", " \-p ", " \-\-auto
+Repara sin preguntar, pero sólo mira los volúmenes que no se cerraron. Así lo
+llama
+.BR fsck (8)
+al arrancar el sistema (sexto campo de
+.I /etc/fstab
+distinto de 0).
+.TP
+.BR \-f ", " \-\-force
+Con
+.BR \-a :
+revisa el volumen aunque se haya cerrado.
+.TP
+.BR \-l ", " \-\-list
+Lista las zonas dañadas apartadas en el medio y los archivos con bloques en
+ellas.
+.TP
+.B \-\-scan
+Además lee una vez cada bloque en uso y nombra los archivos en bloques que no
+se pueden leer. Con
+.BR \-y ,
+esas zonas se apartan y sus archivos se mueven; lo que no se puede leer queda
+en ceros. Sólo medios que se escriben en cualquier orden.
+.TP
+.B \-\-drop\-unreadable
+Con
+.BR \-y :
+quita los nombres de los archivos cuya entrada el medio no puede leer y libera
+su espacio. Pruebe antes con otra unidad.
+.TP
+.BI "\-s, \-\-speed " N
+Velocidad de grabación óptica: la más rápida ofrecida hasta \fIN\fRx. Por
+omisión la más lenta ofrecida, como mucho 4x en DVD y BD.
+.TP
+.BI \-\-key\-file " ARCHIVO"
+La frase de paso de un medio cifrado: todo el contenido de ARCHIVO (\- para la
+entrada estándar). Sin ella, se pide en la terminal.
+.TP
+.BR \-q ", " \-\-quiet
+Sólo muestra los problemas.
+.TP
+.BR \-V ", " \-\-version ", " \-h ", " \-\-help
+.SH ESTADO DE SALIDA
+.TP
+.B 0
+Sin problemas.
+.TP
+.B 1
+Hubo problemas y todos se repararon.
+.TP
+.B 4
+Quedan problemas.
+.TP
+.B 8
+No se pudo revisar el volumen, o no se pudieron escribir las reparaciones.
+.TP
+.B 16
+Uso incorrecto.
+.SH EJEMPLOS
+.nf
+fsck.udf26 /dev/sdb1             mira, y pregunta antes de reparar
+fsck.udf26 \-y /dev/sr0           repara un disco tras un corte de luz
+fsck.udf26 \-y \-\-scan /dev/sr0    además saca los archivos de lo que falla
+.fi
+.SH VÉASE TAMBIÉN
+.BR udf26fs (8),
+.BR mkudf26 (8),
+.BR fsck (8)
+.SH LICENCIA
+GPL-3.0.

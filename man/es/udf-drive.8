@@ -1,0 +1,73 @@
+.TH UDF-DRIVE 8 "enero de 2027" "udf2.6-tools" "Administración del sistema"
+.SH NOMBRE
+udf-drive \- muestra y prepara una unidad óptica y su disco para udf2.6-tools
+.SH SINOPSIS
+.B udf-drive
+[\fB\-\-improve\fR \fIN\fR] [\fB\-\-speed\fR \fIN\fR]
+[\fB\-\-noeject\fR] [\fB\-\-close\fR|\fB\-\-reopen\fR|\fB\-\-blank\fR|\fB\-\-format\fR|\fB\-\-format\-full\fR|\fB\-\-reread\fR]
+\fIDISPOSITIVO\fR
+.SH DESCRIPCIÓN
+Sin una acción, muestra lo que el driver sabe de la unidad: el medio
+(perfil), su formato, la pista 1, su capacidad y la unidad de escritura que
+usará el driver, y si puede grabar el disco.
+.SH ACCIONES
+.TP
+.B \-\-close
+Cierra la sesión de un disco grabado en orden (DVD-RW con formato rápido,
+discos grabables una vez), para que cualquier sistema lo lea. Un DVD-RW corto
+se rellena hasta el tamaño mínimo (unos 127 MB).
+.TP
+.B \-\-reopen
+Vuelve grabable un DVD-RW cerrado (crecimiento rápido, segundos); udf26fs lo
+hace solo cuando monta un disco cerrado para lectura y escritura. No se
+pierde nada.
+.TP
+.B \-\-blank
+CD-RW: borra el disco (segundos). DVD-RW: un borrado mínimo (un minuto), que
+lo deja en modo secuencial. BORRA el disco.
+.TP
+.B \-\-format
+CD-RW: formato en paquetes fijos (unos 20 minutos), para escribirlo en su
+lugar como un DVD-RW.
+BD-RE: formato 31h, toda la capacidad sin zonas de reserva y sin
+certificación (rápido). Casi todos los BD-RE vienen de fábrica con zonas de
+reserva: la unidad entonces verifica ella misma cada escritura, a la mitad de
+la velocidad, además de la verificación propia del driver; sin ellas, la
+verificación del driver y sus zonas dañadas hacen ese trabajo. BORRA el
+disco. Después se hace que el kernel lea el disco de nuevo (véase
+\-\-reread); cuando no se puede (sin root), se expulsa el disco y se pide
+volver a ponerlo.
+DVD-RW en modo secuencial: formato rápido 15h a sobrescritura restringida
+(un minuto): desde entonces se escribe en orden y se extiende a medida que
+se llena (mkudf26 lo hace solo). BORRA el disco.
+.TP
+.B \-\-noeject
+Nunca expulsa el disco después de quitar las zonas de reserva de un BD-RE,
+cuando no se puede hacer que el kernel lo lea de nuevo: sólo dice qué hacer
+(unidades que lanzan la bandeja, pruebas).
+.TP
+.B \-\-format\-full
+DVD-RW: formato completo a sobrescritura restringida (15 a 30 minutos):
+después cada bloque se puede reescribir en cualquier orden, así que las zonas
+dañadas que se encuentren más tarde se pueden saltar. BORRA el disco.
+.TP
+.BI \-\-speed " N"
+Velocidad de grabación para la acción, en x (por omisión la más lenta que
+ofrece la unidad).
+.TP
+.B \-\-reread
+Hace que el kernel lea el disco de nuevo (su tamaño y sus bloques): se quita
+el dispositivo SCSI y se vuelve a explorar su controlador, sin expulsar. Se
+hace solo después de cada acción anterior, que cambian lo que tiene el
+disco: hasta entonces el udf del kernel, el módulo udf26, blkid y la caché
+de páginas usarían el tamaño viejo, y tras un formato 31h el lugar viejo de
+cada bloque, y lo que escribieran se perdería al leer el disco de nuevo.
+Necesita root; sin él, udf-drive dice qué ejecutar (o saque el disco y
+vuelva a ponerlo). También después de que udf26fs reabrió solo un DVD-RW
+cerrado.
+.SH VÉASE TAMBIÉN
+.BR mkudf26 (8),
+.BR udf26fs (8),
+.BR udf-inspect (8)
+.SH LICENCIA
+GPL-3.0.

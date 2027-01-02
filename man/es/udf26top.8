@@ -1,0 +1,77 @@
+.TH UDF26TOP 8 "enero de 2027" "udf2.6-tools" "Administración del sistema"
+.SH NOMBRE
+udf26top \- mira en vivo lo que hacen los drivers udf26
+.SH SINOPSIS
+.B udf26top
+[\fB\-d\fR \fISEGUNDOS\fR] [\fB\-\-once\fR] [\fIDISPOSITIVO\fR|\fIPUNTO_DE_MONTAJE\fR]
+.SH DESCRIPCIÓN
+Con un \fIDISPOSITIVO\fR (p. ej. /dev/sr1) o un \fIPUNTO_DE_MONTAJE\fR sólo
+se muestra ese montaje. La línea de arriba muestra la unidad (fabricante,
+modelo, firmware, de sysfs) y la revisión UDF del volumen.
+.PP
+Muestra, actualizado cada segundo, cada montaje de
+.BR udf26fs (8)
+y cada dispositivo de paquetes del módulo del kernel
+.BR udf26 :
+.TP
+.B medio
+el dispositivo, el disco o la imagen, el volumen y si es de lectura y
+escritura; si el disco está o se fue (retirado, la unidad desconectada) y
+cuántas veces se fue y volvió; el espacio usado.
+.TP
+.B velocidad
+lo que se escribe y se lee del medio por segundo, con una gráfica de los
+últimos minutos; en udf26fs también lo que escriben y leen las aplicaciones.
+.TP
+.B caché y lo que falta
+lo que espera ser escrito, cuánto de la ráfaga actual ya está en el medio y
+cuándo estará el resto (tiempo estimado, a la velocidad reciente); en
+udf26fs los bloques sucios, los que se están confirmando, la RAM y el
+archivo de desborde que ocupan y la caché de lectura; en el módulo los
+paquetes reunidos.
+.TP
+.B comandos y errores
+las lecturas, escrituras y vaciados de caché del medio con su tiempo
+promedio, las operaciones del sistema de archivos más frecuentes con su
+ritmo; errores del medio, bloques releídos mal tras escribirlos,
+confirmaciones fallidas, operaciones respondidas con error, rechazos en
+zonas dañadas, esperas por lugar en la caché.
+.TP
+.B mensajes
+los últimos mensajes del driver, en colores: errores en rojo, un disco que
+se fue o volvió en magenta, advertencias en amarillo.
+.SH OPCIONES
+.TP
+.BR \-d ", " \-\-delay " " \fISEGUNDOS\fR
+Actualiza cada \fISEGUNDOS\fR (por omisión 1).
+.TP
+.BR \-1 ", " \-\-once
+Muestra el estado una vez como texto simple y termina (también cuando la
+salida no es una terminal).
+.TP
+.BR \-V ", " \-\-version
+Muestra la versión.
+.SH TECLAS
+.TP
+.B q
+Salir.
+.TP
+.BR Tab ", " \(<- ", " \(-> ", " 1 ... 9
+Otro montaje u otro dispositivo de paquetes.
+.TP
+.B p
+Pausa (la pantalla se queda como está).
+.SH DÓNDE MIRA
+Cada udf26fs escucha en el socket Unix abstracto
+.I @udf26fs.PID
+(nada en el sistema de archivos) y sólo responde a root, a su propio usuario
+y al dueño del montaje. Los dispositivos de paquetes del módulo se leen de
+.IR /sys/class/pktwrite/stats ,
+sus mensajes de
+.I /dev/kmsg
+(root, o donde dmesg no está restringido).
+.SH VÉASE TAMBIÉN
+.BR udf26fs (8),
+.BR mkudf26 (8),
+.BR udf26\-unlock (8),
+.BR udf\-drive (8)
