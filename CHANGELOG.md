@@ -1,9 +1,10 @@
 # Changes
 
-## Unreleased
+## 0.5.33 (January 2027)
 
 - **SuSE 8.1 and 8.2**: `install.sh` also installs `k_retro24` there, as the default boot entry (their kernel's USB storage loses a writer after an error, seen with a CD-R); the module and FUSE 2 for their own kernel are installed as before, and `--kernel-no-default` keeps that kernel as the default.
 - **SuSE 7.0**: `install.sh` installs `udf26-k24` next to `udf26-suse70` (both carry the same programs and man pages), so the RPMs go in with `--replacefiles`.
+- **The manuals on the ISO and on cdrecord.net**: a fourth manual, udf2.6-tools on Linux: the command line step by step, with examples for every task (format, write, mount, sessions, speed, repair, rescue, encryption, recipes and troubleshooting), in 25 languages; the PDF in `MANUALS` now carries it first.
 - **Media table**: on SuSE 7.0, 6.4, 6.1 and 5.3 (Linux 2.4 from the ISO) `udf26fs` writes and reads back BD-R, DVD-R, DVD+R and CD-R.
 
 ## 0.5.32 (January 2027)

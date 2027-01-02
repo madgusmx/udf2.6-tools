@@ -1,3 +1,11 @@
+udf26 (0.5.33-1) trixie; urgency=medium
+
+  * SuSE 8.1 and 8.2: install.sh installs k_retro24 as the default boot entry.
+  * SuSE 7.0: udf26-k24 and udf26-suse70 install together (--replacefiles).
+  * Manuals: udf2.6-tools on Linux, the command line step by step, in 25 languages.
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Sat, 02 Jan 2027 00:30:00 -0600
+
 udf26 (0.5.32-1) trixie; urgency=medium
 
   * Linux 2.4: the module reads a CD-R with an open track (its packet
