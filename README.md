@@ -141,6 +141,10 @@ Wherever `install.sh` installs `k_retro24` (also on SuSE 7.0 to 5.3):
 - `--kernel-no-default` keeps the system's kernel as the default. Run again
   with it, it gives that default back.
 
+> **Note:** with `k_retro24`, plug a USB drive into a USB 2 port. On a USB 1.1
+> port (UHCI), in our tests, `udf26fs` read one session wrong, with no error,
+> and everything was 5 to 10 times slower; on USB 2 every test passed.
+
 #### Anything else
 
 Build from source (see [Building](#building)).
