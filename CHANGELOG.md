@@ -1,6 +1,6 @@
 # Changes
 
-## Next (January 2027)
+## 0.5.32 (January 2027)
 
 - **DVD-RAM on Linux 2.6.8 to 2.6.11** (Debian 3.1, SuSE 9.1 and 9.3): the module's packet layer writes a DVD-RAM by command from the start there, as that kernel's `sr` refuses block writes to it (each refused one left "end_request: I/O error" in the kernel log; the data was right). After a SYNCHRONIZE CACHE it waits until the drive is ready, and a refused block write is tried once more before going by command.
 - `mkudf26`, `udf26fs`: after a SYNCHRONIZE CACHE they wait until the drive stops writing (a DVD-RAM in some drives answers it at once and goes on: the next read got "long write in progress").
@@ -8,11 +8,11 @@
 - **`install.sh --k24`** on SuSE 7.3 to 8.2: `k_retro24` (Linux 2.4.37, with FUSE and the udf26 module) beside the system's own kernel. Wherever `install.sh` installs it (also SuSE 7.0 to 5.3) it is now the default boot entry; `--kernel-no-default` keeps, or gives back, the system's kernel as the default; GRUB (8.2) as well as LILO; SuSE's own modutils 2.4 are kept. On SuSE 7.3 (Linux 2.4.10, whose kernel lacks what FUSE needs) that is the way to `udf26fs`. When `rpm` crashes on a damaged database (seen on 7.3), `install.sh` rebuilds it and installs again.
 - **The full format of a rewritable disc**: `mkudf26 --full-format` (and `udf26-tools format --full-format`, so also `UDF26 format` on MS-DOS and `udf26-tools.exe format` on Windows) formats the whole disc before making the volume: BD-RE and DVD-RAM certified (hours; the BD-RE then without spares), DVD+RW and DVD-RW written all over, CD-RW in fixed packets. `udf-drive --format-full` does the same on its own. The quick format stays the default.
 - `k_retro24` (the Linux 2.4.37 for SuSE 7.0 to 5.3 on the ISO) with every PC driver of Linux 2.4 as a module (1010), the way SuSE's own kernels were; it still boots in 8 MB. BD-RE tested on SuSE 6.4, 6.1 and 5.3 with it.
-
 - **CD-R on Linux 2.4** (SuSE 7.3 to 9.0, `k_retro24`): the module read the directories of a CD-R with an open track but gave an I/O error on the files' data. Linux 2.4 takes such a disc for one block, and the module's own reading of the disc (which asks the drive where it is recorded, as for DVD-R, DVD+R and BD-R) did not count the CD-R among the write-once discs. It also finds the last recorded block by asking the drive when the kernel cannot tell, and says which block failed when a read fails.
 - `udf-drive --close`, `--blank` and `--format` on Linux 2.4 with a CD-R: the kernel refuses to open the drive for writing there ("Read-only file system"); they now open it read-only, as `mkudf26` and `udf26fs` do (the drive's commands need no more).
 - **Windows (all three installers): a "Manuals" entry in the Start menu.** Installed from the disc, it opens the PDF manual in the language of Windows (from the disc's `MANUALS` folder, one copy for every system; English when that language has none); installed on its own, it opens the manuals page on cdrecord.net in that language. The uninstaller removes both.
 - Windows 7 to 11: reinstalling after an uninstall, before Windows restarts, now says to restart first (the driver's service stays until then) instead of failing with a generic error.
+- **The manuals on the ISO**: a `MANUALS` folder with the manuals of the Android app (over USB and over Wi-Fi / network), `udf26d` and `udf26-remote` as PDF in 25 languages, one copy for every system.
 
 ## 0.5.31 (December 2026)
 

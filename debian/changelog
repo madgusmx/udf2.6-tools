@@ -1,3 +1,15 @@
+udf26 (0.5.32-1) trixie; urgency=medium
+
+  * Linux 2.4: the module reads a CD-R with an open track (its packet
+    layer counts the CD-R among the write-once discs); udf-drive --close,
+    --blank and --format open the drive read-only where 2.4 refuses it.
+  * DVD-RAM on Linux 2.6.8 to 2.6.11 written by command from the start.
+  * mkudf26 --full-format (and udf26-tools format --full-format): the
+    whole rewritable disc formatted before the volume is made.
+  * FUSE 2 for Debian 3.1 and old SuSE on the ISO (install.sh).
+
+ -- madgusmx <madgusmx@users.noreply.github.com>  Fri, 01 Jan 2027 20:41:30 -0600
+
 udf26 (0.5.31-1) trixie; urgency=medium
 
   * Write-once discs (BD-R, DVD-R, DVD+R, CD-R) written by the Windows
