@@ -329,7 +329,8 @@ rewritable discs that their drivers write, with the same two drives and a
 Slimtype (USB), most of them handed to a virtual machine. Write-once discs:
 one disc of each kind gets a session from every system in turn, and every
 system reads back all the sessions on it. On Linux `udf26fs` writes them
-(where there is no FUSE, Linux 2.4 and Debian 3.1, the module only reads);
+(also on Linux 2.4, Debian 3.1 and SuSE 9.3 and 9.1 from the next version, with
+the FUSE 2 that `install.sh` installs there; before it, the module only read them);
 on 32-bit Windows `udf26.sys`, and on Windows 95, 98 and ME `udf26.vxd`,
 write them themselves from version 0.5.31; then Linux reads the disc back
 with `udf26fs` and `fsck.udf26`:
@@ -340,15 +341,16 @@ with `udf26fs` and `fsck.udf26`:
 | Debian 12 to 7 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Debian 6 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Debian 5 and 4 (64-bit and 32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Debian 3.1 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| Debian 3.1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Kali rolling | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | openSUSE 10.3 and 10.2 (32-bit) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SuSE 9.3 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
-| SuSE 9.1 | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
-| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
-| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
-| SuSE 8.1 and 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
-| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ⚡ | ⚡ | 🔧 | 🔧 |
+| SuSE 9.3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SuSE 9.1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ |
+| SuSE 8.1 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ |
+| SuSE 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SuSE 7.0 (Linux 2.4 from the ISO) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔧 | 🔧 | 🔧 |
 | SuSE 6.4, 6.1 and 5.3 (Linux 2.4 from the ISO) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔜 | 🔧 | 🔧 | 🔧 |
 | SuSE 7.0 to 6.1 (their own Linux 2.2) | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 | 🔜 |
@@ -433,6 +435,12 @@ SuSE 7.0 to 5.3 with the system's own kernel (Linux 2.2 and 2.0, version
   with both installed, the second goes in with `rpm -i --replacefiles`.
 - The kernel SuSE 6.4 installs does not emulate the FPU: it does not boot on
   a 486SX. A kernel that boots there emulates it, and that is enough.
+
+The ⚠️ in CD-R (SuSE 8.2 and 8.1): not conclusive. In a virtual machine, with
+the drive on USB, the USB storage driver of Linux 2.4.20 and 2.4.19 lost the
+drive after an error ("host_reset() requested but not implemented") before
+anything was mounted; Linux 2.4.21 (SuSE 9.0) and 2.4.18 (SuSE 8.0) read and
+wrote the same disc in the same drive.
 
 The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
 real BD drive passed through to it, Windows ME stops as soon as the drive
