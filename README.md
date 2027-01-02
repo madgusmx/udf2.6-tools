@@ -164,11 +164,11 @@ Build from source (see [Building](#building)).
 | openSUSE 10.2 | 2.6.18 | 🔜 | ✅ | ✅ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); with libfuse 2.6; built by `install.sh` |
 | SuSE 9.3 | 2.6.11 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; BD-RE, DVD-RW and CD-RW, drives on USB); its kernel has no FUSE: the module; built by `install.sh` |
 | SuSE 9.1 | 2.6.4 | 🔜 | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW and BD-RE, drives on USB); its kernel has no FUSE: the module; built by `install.sh` |
-| SuSE 9.0 | 2.4.21 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, DVD+RW and BD-RE, drives on USB); a module of its own for Linux 2.4; no FUSE; built by `install.sh` |
-| SuSE 8.2 | 2.4.20 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW and BD-RE, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh` |
-| SuSE 8.1 | 2.4.19 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, drive on USB); the module for Linux 2.4; no FUSE; built by `install.sh` |
-| SuSE 8.0 | 2.4.18 | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, drive on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
-| SuSE 7.3 | 2.4.10 | ➖ | ✅ | ➖ | ✅ | ✅ | after version 0.5.23; tested (VMs; DVD-RW and CD-RW, drives on USB); the module for Linux 2.4; no FUSE; built by `install.sh`, with its package `gcc30` |
+| SuSE 9.0 | 2.4.21 | ➖ | ✅ | 🔜 | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW, DVD+RW and BD-RE; with the next version also DVD+R and CD-R; drives on USB); a module of its own for Linux 2.4; FUSE 2 from the next version; built by `install.sh` |
+| SuSE 8.2 | 2.4.20 | ➖ | ✅ | 🔜 | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD+RW and BD-RE; with the next version also DVD+R; drives on USB); the module for Linux 2.4; FUSE 2 from the next version; built by `install.sh` |
+| SuSE 8.1 | 2.4.19 | ➖ | ✅ | 🔜 | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW; with the next version also BD-R and DVD+R; drives on USB); the module for Linux 2.4; FUSE 2 from the next version; built by `install.sh` |
+| SuSE 8.0 | 2.4.18 | ➖ | ✅ | 🔜 | ✅ | ✅ | from version 0.5.23; tested (VMs; DVD-RW; with the next version also BD-R, DVD+R and CD-R; drives on USB); the module for Linux 2.4; FUSE 2 from the next version; built by `install.sh`, with its package `gcc30` |
+| SuSE 7.3 | 2.4.10 | ➖ | ✅ | 🔜 | ✅ | ✅ | after version 0.5.23; tested (VMs; DVD-RW and CD-RW; with the next version also DVD-R, DVD+R and CD-R; drives on USB); the module for Linux 2.4; FUSE 2 with `k_retro24` from the next version; built by `install.sh`, with its package `gcc30` |
 | SuSE 7.2 and 7.1 | 2.4 | ➖ | 🔜 | ➖ | 🔜 | 🔜 | next |
 | SuSE 7.0 | 2.2 (2.4 from the ISO) | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.29; tested (VMs; BD-RE, BD-R, DVD-RW, DVD+RW, DVD-RAM, CD-RW and the write-once DVD and CD, drives on USB 2); Linux 2.4.37 (`k_retro24`) and the module as RPMs from `install.sh` |
 | SuSE 6.4 and 6.1 | 2.2 (2.4 from the ISO) | ➖ | ✅ | ➖ | ✅ | ✅ | from version 0.5.29; tested (VMs; DVD-RW, DVD+RW, DVD-RAM, CD-RW and the write-once DVD and CD, drives on USB 2); as SuSE 7.0 |

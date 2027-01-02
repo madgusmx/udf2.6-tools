@@ -55,6 +55,7 @@ struct pkt {
 	int minor;
 	struct semaphore lock;
 	u32 blocks;                             /* of the disc */
+	u32 nfailed;                            /* requests that failed (the first ones are told) */
 	u16 profile;
 	u8 plen;                                /* sectors in a packet */
 	u8 writable, blind, suspect, flushing, failed, gone, known, wrote;
@@ -447,7 +448,7 @@ static void probe_order(struct pkt *p, u8 *b)
 }
 
 /*
- * A write-once DVD or BD (DVD-R, DVD-RW sequential, DVD+R, BD-R): Linux 2.4
+ * A write-once disc (CD-R, DVD-R, DVD-RW sequential, DVD+R, BD-R): Linux 2.4
  * knows of it only its first track (the size it read, CDROM_LAST_WRITTEN and
  * the multi-session ioctls), and the sessions after it, with the virtual
  * allocation table at the end of the last one, lie beyond. Its end, from the
@@ -528,6 +529,7 @@ static int probe(struct pkt *p, int write)
 	case 0x43:                                      /* BD-RE */
 		p->plen = 32;
 		break;
+	case 0x09:                                      /* CD-R (its open track: the kernel took it for 1 block) */
 	case 0x11: case 0x14: case 0x15: case 0x16:     /* DVD-R, DVD-RW sequential, DVD-R DL */
 	case 0x1B: case 0x2B: case 0x41: case 0x42:     /* DVD+R, DVD+R DL, BD-R */
 		wo = wo_end(p, b);
@@ -899,6 +901,9 @@ static int pkt_request(request_queue_t *q, int rw, struct buffer_head *bh)
 		data = (u8 *)kmap(bh->b_page) + bh_offset(bh);
 		for (i = 0; !err && i < n; i++)
 			err = one_sector(p, rw == WRITE, s + i, data + i * SECT);
+		if (err && p->nfailed++ < 8)          /* (Linux 2.4 has no printk_ratelimit) */
+			printk(KERN_WARNING "udf26: %s of block %u failed (sense %x; recorded to %u, %u blocks)\n",
+			       rw == WRITE ? "write" : "read", s + i - 1, p->sense, p->end, p->blocks);
 		kunmap(bh->b_page);
 		leave(p, was);
 	}

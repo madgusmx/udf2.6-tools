@@ -112,9 +112,19 @@ static double mono(void)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-static int close_or_reopen(const char *path, bool do_close)
+/* O_RDWR, or O_RDONLY where the kernel refuses it for the medium (Linux 2.4 with a CD-R, a
+ * DVD-RW in restricted overwrite): the drive's commands need only an open descriptor. */
+static int open_drive(const char *path)
 {
     int fd = open(path, O_RDWR | O_NONBLOCK);
+    if (fd < 0 && (errno == EROFS || errno == EACCES))
+        fd = open(path, O_RDONLY | O_NONBLOCK);
+    return fd;
+}
+
+static int close_or_reopen(const char *path, bool do_close)
+{
+    int fd = open_drive(path);
     if (fd < 0) {
         fprintf(stderr, "udf-drive: %s: %s\n", path, strerror(errno));
         return 1;
@@ -294,7 +304,7 @@ static int format_full(int fd, const char *path, uint16_t profile)
  * DVD-RW (full): format 10h in packets of 16 blocks, the whole disc */
 static int blank_or_format(const char *path, bool format, bool full)
 {
-    int fd = open(path, O_RDWR | O_NONBLOCK);
+    int fd = open_drive(path);
     if (fd < 0) {
         fprintf(stderr, "udf-drive: %s: %s\n", path, strerror(errno));
         return 1;

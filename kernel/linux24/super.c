@@ -6,6 +6,7 @@
 #include <linux/blkdev.h>
 #include <linux/cdrom.h>
 #include <linux/init.h>
+#include <linux/smp_lock.h>
 
 #define UDF26_MAGIC 0x15013346          /* the value of the in-tree udf: the same format */
 
@@ -110,12 +111,83 @@ static u64 device_blocks(struct super_block *sb)
  */
 #define LW_SHORT 8
 
+/* A read command to the drive (CDROM_SEND_PACKET); 0 when it answered */
+static int drive_read(struct super_block *sb, const u8 *cdb, u8 *buf, u32 len)
+{
+	struct cdrom_generic_command c;
+	struct request_sense sense;
+	int r;
+
+	memset(&c, 0, sizeof(c));
+	memset(&sense, 0, sizeof(sense));
+	memset(buf, 0, len);
+	memcpy(c.cmd, cdb, 10);
+	c.buffer = buf;
+	c.buflen = len;
+	c.sense = &sense;
+	c.data_direction = CGC_DATA_READ;
+	c.quiet = 1;
+	c.timeout = 20 * HZ;
+	lock_kernel();
+	r = ioctl_by_bdev(sb->s_bdev, CDROM_SEND_PACKET, (unsigned long)&c);
+	unlock_kernel();
+	return r;
+}
+
+/*
+ * CDROM_LAST_WRITTEN of Linux 2.4 as the drive answers it when asked in full:
+ * the kernel asks for the header of the disc information alone first, which
+ * some drives (and USB bridges) refuse, and then falls back on the TOC, which
+ * a CD-R with an open track does not have yet. Same arithmetic as the kernel,
+ * so LW_SHORT still holds. 0: not known.
+ */
+static long last_written_asked(struct super_block *sb)
+{
+	u8 di[34], ti[48], cdb[10];
+	u32 track, start, size, free;
+
+	memset(cdb, 0, sizeof(cdb));
+	cdb[0] = 0x51;                          /* READ DISC INFORMATION */
+	cdb[8] = sizeof(di);
+	if (drive_read(sb, cdb, di, sizeof(di)))
+		return 0;
+	track = (u32)di[11] << 8 | di[6];       /* last track in the last session */
+	while (track > 0) {
+		memset(cdb, 0, sizeof(cdb));
+		cdb[0] = 0x52;                  /* READ TRACK INFORMATION, by track number */
+		cdb[1] = 1;
+		cdb[4] = (u8)(track >> 8);
+		cdb[5] = (u8)track;
+		cdb[8] = sizeof(ti);
+		if (drive_read(sb, cdb, ti, sizeof(ti)))
+			return 0;
+		if (!(ti[6] & 0x40))            /* not blank */
+			break;
+		track--;                        /* a blank one: the one before */
+	}
+	if (!track)
+		return 0;
+	if (ti[7] & 0x02)                       /* last recorded address valid */
+		return (long)((u32)ti[28] << 24 | (u32)ti[29] << 16 | (u32)ti[30] << 8 | ti[31]);
+	start = (u32)ti[8] << 24 | (u32)ti[9] << 16 | (u32)ti[10] << 8 | ti[11];
+	free = (u32)ti[16] << 24 | (u32)ti[17] << 16 | (u32)ti[18] << 8 | ti[19];
+	size = (u32)ti[24] << 24 | (u32)ti[25] << 16 | (u32)ti[26] << 8 | ti[27];
+	if (free && start + size > free + 7)
+		return (long)(start + size - (free + 7));
+	return free ? 0 : (long)(start + size);
+}
+
 /* The last recorded block: the drive's last written address, or the device's end */
 static u64 last_block(struct super_block *sb)
 {
 	long lw = 0;
 
-	if (!SBI(sb)->pkt && !ioctl_by_bdev(sb->s_bdev, CDROM_LAST_WRITTEN, (unsigned long)&lw) && lw > 0)
+	if (SBI(sb)->pkt)
+		return device_blocks(sb) - 1;
+	if ((ioctl_by_bdev(sb->s_bdev, CDROM_LAST_WRITTEN, (unsigned long)&lw) || lw <= 0) &&
+	    device_blocks(sb) <= 256 + 1)       /* the kernel took the disc for (nearly) empty */
+		lw = last_written_asked(sb);
+	if (lw > 0)
 		return (u64)lw - 1;
 	return device_blocks(sb) - 1;
 }

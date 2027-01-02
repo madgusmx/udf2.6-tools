@@ -425,8 +425,14 @@ static int get_block(struct inode *in, long iblock, struct buffer_head *bh, int 
 		err = vol_map(in->i_sb, m.pref, m.lbn, &blk);
 		if (!err && blk >> 32)
 			err = -EFBIG;
-		if (err)
+		if (err) {
+			static int told;
+
+			if (told++ < 8)
+				printk(KERN_WARNING "udf26: block %ld of inode %lu: partition %u, block %u: not mapped (%d)\n",
+				       iblock, in->i_ino, m.pref, m.lbn, err);
 			goto out;
+		}
 		bh->b_dev = s->dev;
 		bh->b_blocknr = (unsigned long)blk;
 		set_bit(BH_Mapped, &bh->b_state);
