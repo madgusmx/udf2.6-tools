@@ -164,11 +164,11 @@ old_suse() {
     dir=$here/LINUX/SUSE-$d
     ls "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm > /dev/null 2>&1 || return 1
     echo "SuSE with the rpm of SuSE $d: installing Linux 2.4 (k_retro24) and udf26 for it (udf26-k24)..."
-    rc=0; rpm -Uvh "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || rc=$?
+    rc=0; rpm -Uvh --replacefiles "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || rc=$?
     # rpm 3.0 crashes on a damaged database (seen on SuSE 7.3): rebuilt, and once more
     if [ $rc -ge 128 ]; then
         echo "rpm crashed: its database is rebuilt (rpm --rebuilddb), and the packages installed again..."
-        rpm --rebuilddb && rpm -Uvh "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || true
+        rpm --rebuilddb && rpm -Uvh --replacefiles "$dir"/k_retro24-*.rpm "$dir"/udf26-k24-*.rpm || true
     fi
     rpm -q k_retro24 udf26-k24 > /dev/null 2>&1 ||
         { echo "rpm could not install them (on a damaged rpm database: rpm --rebuilddb, then again)"; exit 1; }
