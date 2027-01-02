@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- **SuSE 8.1 and 8.2**: `install.sh` also installs `k_retro24` there, as the default boot entry (their kernel's USB storage loses a writer after an error, seen with a CD-R); the module and FUSE 2 for their own kernel are installed as before, and `--kernel-no-default` keeps that kernel as the default.
+
 ## 0.5.32 (January 2027)
 
 - **DVD-RAM on Linux 2.6.8 to 2.6.11** (Debian 3.1, SuSE 9.1 and 9.3): the module's packet layer writes a DVD-RAM by command from the start there, as that kernel's `sr` refuses block writes to it (each refused one left "end_request: I/O error" in the kernel log; the data was right). After a SYNCHRONIZE CACHE it waits until the drive is ready, and a refused block write is tried once more before going by command.

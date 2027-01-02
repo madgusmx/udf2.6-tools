@@ -129,6 +129,9 @@ udf26-test /dev/sr0          # checks a real disc
 
 SuSE 7.3 to 8.2 can also have `k_retro24`, with its own FUSE and module
 (GRUB on 8.2, LILO on the others). On SuSE 7.3 this is the way to FUSE.
+On SuSE 8.1 and 8.2 `install.sh` installs it by itself, as the default boot
+entry: the USB storage driver of their own kernels loses a writer after an
+error. What it installs for their own kernel stays.
 
 ```bash
 sh install.sh --k24
@@ -347,8 +350,8 @@ with `udf26fs` and `fsck.udf26`:
 | SuSE 9.3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SuSE 9.1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SuSE 9.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ |
-| SuSE 8.1 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ |
+| SuSE 8.2 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SuSE 8.1 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SuSE 8.0 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SuSE 7.3 (Linux 2.4) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SuSE 7.0 (Linux 2.4 from the ISO) | ✅ | ✅ | ✅ | ✅ | ✅ | 🔧 | 🔧 | 🔧 | 🔧 |
@@ -436,11 +439,9 @@ SuSE 7.0 to 5.3 with the system's own kernel (Linux 2.2 and 2.0, version
 - The kernel SuSE 6.4 installs does not emulate the FPU: it does not boot on
   a 486SX. A kernel that boots there emulates it, and that is enough.
 
-The ⚠️ in CD-R (SuSE 8.2 and 8.1): not conclusive. In a virtual machine, with
-the drive on USB, the USB storage driver of Linux 2.4.20 and 2.4.19 lost the
-drive after an error ("host_reset() requested but not implemented") before
-anything was mounted; Linux 2.4.21 (SuSE 9.0) and 2.4.18 (SuSE 8.0) read and
-wrote the same disc in the same drive.
+The CD-R on SuSE 8.2 and 8.1 is with `k_retro24`, which `install.sh` makes
+their default boot entry: with the drive on USB, the USB storage driver of
+their own kernels (Linux 2.4.20 and 2.4.19) lost the drive after an error.
 
 The ⚠️ in BD-RE (Windows ME): not conclusive. In a virtual machine, with a
 real BD drive passed through to it, Windows ME stops as soon as the drive

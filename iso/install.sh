@@ -57,6 +57,12 @@ from_source() {
     [ -z "$module" ] || echo "Ready:  mkudf26 /dev/sr0   mount -t udf26 /dev/sr0 /mnt   fsck.udf26 /dev/sr0"
     # SuSE 7.3 to 8.2: Linux 2.4.37 (k_retro24) beside their own kernel, with FUSE and udf26 for it
     case $(uname -r) in 2.4.*) if [ -f /etc/SuSE-release ] && command -v rpm > /dev/null 2>&1 && ls "$here"/LINUX/SUSE-7.0/k_retro24-*.rpm > /dev/null 2>&1; then
+        case $(uname -r) in 2.4.19*|2.4.20*)
+            # SuSE 8.1 and 8.2: their kernel's USB storage loses a writer after an error (no host reset): Linux 2.4.37
+            # as well, booted by default (what was installed for this kernel stays); --kernel-no-default keeps it
+            echo "SuSE 8.1 and 8.2: Linux 2.4.37 (k_retro24) as well, as their kernel's USB storage loses a writer after an error."
+            old_suse || true ;;
+        esac
         if [ -x "$work/build/bin/udf26fs" ]; then
             echo "Optional:  sh '$here/install.sh' --k24   adds Linux 2.4.37 (k_retro24), with udf26 and FUSE, booted by"
             echo "  default (add --kernel-no-default to keep this system's kernel as the default)"
